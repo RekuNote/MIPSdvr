@@ -1,163 +1,263 @@
-# OpenTiVo
+# MIPSdvr
 
-**Initial release:** OpenTiVo Desktop **0.2.3** · Media Creation Tool **release 25** (`0.1.4+e8bd11c77dd8`)
+**Initial public release: Release 48**  
 
-> **OpenTiVo does not install on TiVo boxes.**
-> It turns an ordinary modern **64-bit (amd64/x86-64) computer**, such as an old laptop or a small PC, into a makeshift TiVo. Your TV channels, recordings, movies and shows come from **Jellyfin**.
+Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
-OpenTiVo is an unofficial fan project and isn't affiliated with TiVo.
+This is an unofficial fan project, unaffiliated with TiVo. It installs on a compatible PC, not a TiVo box, and does not reactivate an original TiVo or provide a replacement subscription service for one.
 
----
+## How it works
 
-## What it is
+The original MIPS `tivoapp` executable and supporting firmware processes run through a process-level instruction translation layer on Debian. Project-written adapters connect them to the PC's display, audio, network, storage and input devices. You supply the supported Premiere VHD; the tool reads it without changing it.
 
-OpenTiVo runs the **original TiVo Premiere software and interface** on a normal PC. You get the real TiVo experience: TiVo Central, My Shows, the guide, the mini guide, the info banner, the sounds and the remote. Behind the scenes, OpenTiVo supplies it with content from your Jellyfin server:
+Jellyfin supplies the content:
 
-| On the TiVo | Comes from |
-|---|---|
-| **Live TV & Guide** | Jellyfin Live TV channels and their programme listings (EPG) |
-| **On Demand** | Jellyfin movies and TV shows |
-| **My Shows** | Your DVR recordings |
-| **Music & Photos** | Jellyfin music/photos, plus folders shared from your Windows PCs |
-| **My Shows → Devices** | Videos shared from your Windows PCs |
+| Screen or feature | Content source |
+| --- | --- |
+| Live TV, Guide and mini guide | Jellyfin Live TV channels and programme listings |
+| Browse TV & Movies / On Demand | Movies and series available to your selected Jellyfin accounts and libraries |
+| My Shows | Native DVR recordings and explicitly completed local Jellyfin downloads |
+| Music & Photos | Jellyfin music/photos and enabled PC shares |
+| My Shows → Devices | Videos shared by your PCs |
 
-The computer boots straight into the TiVo interface and behaves like a set-top box, including going into standby.
-
-## How it works (briefly)
-
-- The original TiVo software runs on the PC through a **translation layer**, so it thinks it's running on its own hardware.
-- **Adapters** connect it to the PC's real hardware: screen, sound, network, Wi-Fi, storage and USB IR receivers.
-- **Bridges** connect it to Jellyfin, so channels, listings, recordings and your library appear in the TiVo's own menus.
-- A **companion service** lets the OpenTiVo Desktop app on your Windows PC browse, control and share with it over your home network.
-
----
+The appliance boots into the original television interface. Jellyfin remains necessary for incoming live streams, recording those streams, new guide data and remote On Demand playback. Completed recordings and downloaded copies are stored locally, Plex support is planned alongside existing Jellyfin support.
 
 ## What you need
 
-- **A 64-bit (amd64) computer** to become your OpenTiVo, connected to a TV or with its own screen.
-  - Wi-Fi or Ethernet.
-  - A fresh install sets the computer up as an OpenTiVo, so **back up anything on it first**.
-- **A USB stick** for the installer.
-- **A Jellyfin server** on your network.
-  - Add your movies and TV libraries for On Demand.
-  - Set up Live TV (tuner or M3U playlist plus an XMLTV guide) for Live TV and the Guide.
-  - **The server must be running whenever you use OpenTiVo.** Set it to start with Windows; Jellyfin's tray app has a Startup apps entry.
-- **A Windows PC** to run the Media Creation Tool and, optionally, OpenTiVo Desktop.
-- **Optional:** a supported **USB IR receiver** (for example a Windows Media Center/eHome receiver) to use a real remote.
+| Component | Requirements |
+| --- | --- |
+| Installation PC | Windows 10 or 11, x64, to run the Media Creation Tool. Administrator access is needed when writing installation media. |
+| Appliance PC | A compatible amd64/x86-64 computer with UEFI boot, a display, networking and storage. The release targets at least 8 GB RAM and 32 GB storage; recordings and downloads need additional space. |
+| Original image | A supported TiVo Premiere **20.7.4d.RC15 VHD** that you supply. Arbitrary TiVo images are not interchangeable. |
+| Debian installer | **Debian Live 13.8.0 LXDE amd64**. Choose an existing ISO or let the MCT download it. Allow about 4 GB of free space for the download. |
+| Installer USB | At least 8 GB, with enough capacity for the selected ISO and installation files. |
+| Jellyfin | A reachable server and account with access to the libraries and Live TV sources you want to use. Multiple servers are supported. |
+| Optional controls | A supported USB IR receiver, a keyboard, or the paired Desktop remote. |
+| Optional companion | A Windows x64 PC on the same local network. The generated Desktop executable includes its .NET runtime. |
 
----
+Internet access is needed to download Debian and installation packages. Jellyfin Live TV must already have channels and guide data configured, whether supplied by a tuner or an IPTV playlist and programme guide.
 
-## Media Creation Tool (release 25)
+Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Being able to boot into the USB installer environment is usually a good sign for compat 
 
-`OpenTiVo Media Creation Tool.exe` builds the OpenTiVo USB installer and software updates. It's a single self-contained Windows program.
+## Media Creation Tool
 
-### Installing OpenTiVo
+`MIPSdvr Media Creation Tool.exe` is a self-contained Windows application. It creates installation media, can prepare a signed software-update package, and generates your personal Desktop companion.
 
-1. Run **OpenTiVo Media Creation Tool.exe** on your Windows PC.
-2. Choose your USB stick and let it write the installer.
-3. Boot the target computer from the USB stick.
-4. Follow the installer:
-   - connect to the internet (Wi-Fi or Ethernet);
-   - install OpenTiVo onto the computer.
-5. Remove the USB stick and restart. The computer boots into OpenTiVo, then into TiVo Central.
-6. In **Settings → OpenTiVo settings**, use **Add Jellyfin Server** to connect your Jellyfin server.
+### Install MIPSdvr
 
-### Updating
+1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
+2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
+3. Select the intended USB destination and review its displayed identity and capacity. Whole-drive creation erases the selected USB drive.
+4. Choose **Create Installer USB**, then boot the appliance PC using the USB drive's UEFI entry.
+5. Follow the installer to connect to the network and install MIPSdvr. A fresh installation uses the selected target disk, so back up its contents first.
+6. Remove the installer USB when prompted and restart. MIPSdvr starts automatically.
+7. Open **Settings → MIPSdvr settings → Manage Jellyfin Servers** to configure your server accounts and content sources.
 
-- Newer Media Creation Tool releases can produce a **verified USB software update**. Insert it into your OpenTiVo, and the TiVo checks the update and asks you to confirm it.
-- **Update mode** keeps your settings, recordings and data.
+The VHD selected at startup is reused throughout the main interface and Desktop generation. You are not asked to choose it again there.
 
-### Self-check
+The optional ISO download uses the supported release at the supplied Debian mirror. Existing destination files are not overwritten; cancelled or failed downloads remove their own partial file. If Debian's moving download directory no longer contains that release, choose a local supported ISO instead. The downloader does not silently substitute a different Debian version. It verifies the published checksum over HTTPS; PGP signature verification is not implemented.
 
-The tool can check its own bundled files before you use it (`--verify-bundle`). Release 25 passes 153/153.
+### USB partition mode
 
----
+**Options → Use an existing USB partition** targets an eligible empty FAT32 volume or replaces a recognized Linux installer. Other partitions are preserved; this mode does not shrink, repartition or format the drive. Some computers boot only the first USB partition, so hardware support still matters. Whole-drive mode is the straightforward installation path.
 
-## Using OpenTiVo
+### Software-update support
 
-### Remote control
+The MCT can prepare a verified USB software update. The appliance checks the update and asks for confirmation before installation. Update mode preserves settings, recordings and data. Release 48 is the initial public release; this capability is included for maintenance and subsequent compatible software packages.
 
-- **USB IR receiver:** set it up in **Settings → Remote Control Setup → IR Remote Setup**, and press each button when asked.
-  - Most remote types work, including TiVo-style remotes.
-  - Holding a button repeats it. Remotes that resend their signal rapidly no longer cause double presses.
-- **Keyboard:** **Keyboard Binding Setup** lets you assign keys. Keyboard and IR bindings are kept separately, so setting up one never removes the other.
-- **OpenTiVo Desktop** also includes an on-screen remote.
+### Building the Desktop Companion Application
 
-### Live TV and the Guide
+After selecting the VHD, open **Desktop companion → Save Desktop...**. No ISO, USB drive, administrator elevation or developer SDK is needed for this step.
 
-- Channels and listings come from Jellyfin Live TV.
-- **OK/Select** opens the **mini guide** on the channel you're watching. During My Shows recordings and On Demand titles, it opens on the last channel you picked.
-- **Hide Unavailable Channels** (Settings → Channels) hides channels whose streams don't work or that have no listings. If your Jellyfin server is offline, your channels are not all hidden.
+The personal executable receives its original logo and related assets from your VHD. It uses the established Helvetica Neue Roman/Bold font pair; Desktop fonts are not taken from the VHD. The MCT uses Helvetica Neue Light. The bundled Desktop template contains no TiVo logo or firmware, and a ready-made personalized Desktop executable is not distributed separately.
 
-### On Demand
+The MCT also offers a `--verify-bundle` self-check. That verifies bundled files; it does not write a USB drive or prove a complete installation on your hardware.
 
-- Your Jellyfin movies and shows.
-- Titles that Jellyfin's metadata providers couldn't identify (stray uploads, unmatched files) are hidden.
+## Live TV and guide
 
-### My Shows
+Channels and listings come from Jellyfin Live TV and appear in the original full Guide, mini guide and programme banner.
 
-- **My Shows** holds your DVR recordings.
-- **Devices** lists your shared Windows PCs. Open one to browse its videos and choose **Transfer** to copy one into My Shows.
+- Channel numbers stay stable when the imported lineup changes.
+- Programme titles, descriptions, channel logos and supplied episode information populate the original interface. Missing or conflicting provider metadata can still leave gaps.
+- Provider access and current guide information are checked in the background at ten-minute intervals. This does not guarantee that every upstream playlist or missing programme listing can be refreshed successfully.
+- A provider outage retains its last complete guide cache while other providers can continue refreshing.
+- **OK/Select** opens the mini guide during supported playback. For recordings and On Demand, it uses the last selected live channel.
+- The mini guide uses the original recording indicator for a programme that is recording.
 
-### Music & Photos
+### Pause, rewind and fast-forward
 
-- Jellyfin music and photos, plus PC folders shared from OpenTiVo Desktop, listed under each PC's own name.
-- Music plays in the original TiVo music player, which is a full-screen black page by design. Press **Info** to show the track banner.
+Native Live TV buffering supports pause/resume, rewind, multiple forward-scan speeds and frame advance. Rewind is limited to material accumulated on that tuner since tuning. Forward scan stops at the live edge; it cannot skip beyond incoming television.
 
-### Other
+Changing channel starts a new channel buffer. Seeking can briefly expose an incomplete picture until a suitable keyframe arrives. A running buffer is not a substitute for scheduling a recording you want to retain.
 
-- **Standby:** puts the computer to sleep. The TiVo button wakes it.
-- **Settings:** Discovery bar, external USB storage, system lights, network, and the remote setup above.
-- **Network:** if the computer has had no internet for 10 minutes, OpenTiVo's **Connect to the Internet** page opens by itself so you can pick a network.
+### Channel selection and availability
 
----
+Use the original **Channel List** settings to make personal channel selections. **Hide Unavailable Channels** can automatically hide channels with unusable streams or inadequate listings, while respecting manual choices. It restores channels it hid itself only after fresh recovery evidence. A Jellyfin outage should not cause the whole lineup to be hidden.
 
-## OpenTiVo Desktop (0.2.3)
+## Native DVR and My Shows
 
-`OpenTiVo Desktop 0.2.3.exe` is a single Windows program, with nothing to install. Run it on a PC on the same network as your OpenTiVo.
+The original TiVo scheduler and recorder manage local DVR recordings. Supported flows include recording a guide item, creating OnePass selections, creating auto-recording WishLists, viewing recordings in My Shows, and playing saved material with pause, rewind and fast-forward.
 
-### Getting started
+Scheduling and matching depend on the guide data supplied by Jellyfin. Missing episode identifiers, incorrect times and ambiguous titles can affect repeat handling and recording results. Native DVR remains experimental: long-running workloads, precise recording endpoints and compatibility across providers are not fully certified.
 
-1. Open OpenTiVo Desktop. It searches your local network for TiVo and OpenTiVo devices.
-2. Choose your OpenTiVo from the device list (bottom left) and **pair** it when asked.
+### Recording and folder information
 
-### Tabs
+My Shows uses programme metadata from the guide and, where available, your Jellyfin server's metadata providers. A programme can receive show-level artwork and details even when it is not in that server's library; a correct external match is not guaranteed.
 
-- **Now Playing**
-  - **My Shows** and **What to Watch Now** (On Demand), each with a large preview banner.
-  - The banner shows **what the TiVo is playing right now**, with its artwork. If nothing is playing it says "Nothing playing".
-  - Click a title to preview it instead. Click **Now Playing** again to go back to what the TiVo is playing.
-  - Buttons:
-    - **Play on TiVo:** starts the selected recording, title or channel on the TiVo.
-    - **Stream on this PC:** watches it on your computer.
-    - **Transfer to this PC:** downloads it.
-    - **Details:** extra actions such as Watchlist, WishList and Download to TiVo.
-- **TV Guide:** your channel listings. **Play on TiVo** switches the TiVo to that channel.
-- **PC Media Library:** share folders on this PC (movies, TV shows, music, photos) with your OpenTiVo.
-  1. Add your folders.
-  2. Click **Share with selected OpenTiVo**.
-  3. Your PC then appears under its real name in the TiVo's **Music & Photos** and **My Shows → Devices**.
-  - Turning a folder off or removing it stops sharing it.
-  - Keep OpenTiVo Desktop running while you're using what you've shared.
-- **Settings & Messages:** messages and software updates from your OpenTiVo.
-- **Remote Control:** an on-screen TiVo remote. Keyboard shortcuts work while this tab is open.
-- **Apps / Manage:** launch apps such as YouTube on the TiVo, and manage saved devices.
+| Selection | Information shown when available |
+| --- | --- |
+| A recording or completed download | Artwork, description, duration, age rating, season/episode information and the recorded or associated channel logo |
+| A series folder | Series artwork, genres, episode count and known HD episode total |
+| A folder row | Its title followed by the item count in square brackets, including `[1]` |
 
-### Artwork
+Release years are hidden by default and can be enabled in My Shows Options. Artwork uses a text-aware 4:3 presentation: it tries to keep the title visible and uses a full-image fit when it cannot establish a safe crop. Ratings, episode numbers, HD totals and channel logos require the corresponding source information; they are not invented when absent.
 
-Thumbnails use the **same 4:3 artwork the TiVo shows**. For live TV, if a programme has no artwork, OpenTiVo uses, in order:
-1. a snapshot of the TiVo's picture, if that channel is the one playing;
-2. the channel's logo;
-3. a card showing the channel number and name.
+`Manual:` is the original firmware's label for manual or live-buffer saves. It is not added to ordinary OnePass or WishList titles by the custom code.
 
----
+Completed Jellyfin downloads appear alongside recordings in the normal all-recordings view. Some native filtered views retain their original inventory and do not merge those downloads.
 
-## Known limitations & additional info (initial release)
+## On Demand: Browse TV & Movies
 
-- **Jellyfin must be running** for Live TV, the Guide and On Demand.
-- Titles from a slow or remote extra Jellyfin server may fail to start.
-- **Play on TiVo** can take several seconds. The TiVo may briefly open My Shows first.
-- Live **channel changes from the Desktop app** use the TiVo's own number keys, so the TiVo shows Live TV first.
-- **PCs only appear on the TiVo while OpenTiVo Desktop is running** on them.
-- If your router is slow to give the computer a network address after a restart, OpenTiVo waits and connects once it does. In the meantime, Live TV and On Demand are unavailable.
-- OpenTiVo was built with **AI assistance**. That's not how I usually work, so I want to be upfront about it. Test it yourself, and report anything that doesn't behave as described.
+On Demand browses the movies and shows available to your configured accounts and selected libraries, rather than adding the entire Jellyfin catalogue to My Shows.
+
+- **Featured**, **Movies** and **TV Shows** use Jellyfin's supplied community rating, with a normalized critic score as the fallback. Unrated entries follow rated titles.
+- **Recently Added** keeps date order; **Top Rated** provides a rating-focused selection.
+- The original three-column grid has larger titled artwork and a details preview. Title-bearing provider images and 4:3 crops aim to keep lettering legible at television viewing distance.
+- Known missing, inaccessible, virtual and unsupported entries are omitted. Empty series are excluded using the available episode counts. Availability can change after browsing.
+- Titles without a usable metadata match can be omitted from these browsable selections.
+
+### Playback, information and tracks
+
+Supported On Demand playback uses the original player and programme banner. **Info** opens programme information during supported playback. Audio and subtitle selections are routed to the active renderer where supported by the source.
+
+**Autoplay Next Episode** is available in settings and is off by default. It is intended to continue after natural completion only when an unambiguous next episode is available in the same series, server and selected library.
+
+Autoplay and subtitle controls have fixture coverage, but complete on-device behavior across sources still needs validation. A reported square glyph in subtitles remains unresolved. Do not assume every subtitle format, provider or source version works identically.
+
+### Download to My Shows
+
+Permitted movie and episode versions can be downloaded locally. Where a title has multiple versions, the selection menu shows known format, resolution, file size, duration and audio details so you can distinguish them. Those labels describe the provider's files; they cannot correct a provider that labels an extra or alternate cut as the main film.
+
+The source must remain available until the download completes. Completed copies retain their own source/playback metadata and can supply a description, duration and Info banner. The device account and source must permit the action; not every item offers download.
+
+### Disc-image sources
+
+There is an experimental Blu-ray ISO path that selects a duration-checked playlist and uses its selected video, audio and PGS tracks. It can read authenticated server byte ranges or a completed local ISO download. DVD sources are unsupported.
+
+Sustained visible film playback, audio, seeking and subtitle changes for disc images have not been demonstrated reliably. Treat this as an experimental path, not a promise of general Blu-ray ISO compatibility.
+
+## Music, photos and PC media
+
+Jellyfin music/photos and enabled Desktop shares appear in the original Music & Photos interface. Shared PCs use their configured names.
+
+Music uses the original TiVo music player, whose full-screen black background is normal. **Info** opens the track banner during supported playback.
+
+Videos shared from a PC appear under **My Shows → Devices**. Browse that PC and use **Transfer** to copy a supported video into My Shows. Direct streaming from that original Devices menu is not offered by this path. Keep Desktop running on the sharing PC while using its libraries.
+
+## Applications
+
+| Application or menu | Release 48 status |
+| --- | --- |
+| YouTube | Custom full-screen integration with remote navigation and working playback. Occasional display-frame loss remains. |
+| Original Netflix client | Not operational with the supplied image; valid device provisioning is absent. |
+| Vudu / Opera TV Store | Original launchers may appear when their client files exist; provider playback is unverified. |
+| Showcases | The original screen can open, but the bundled catalogue is empty. |
+
+The presence of an original app's files or launcher does not establish that its online service accepts the device. Working third-party service accounts and retired-client compatibility are not included with this release.
+
+## Controls and appliance settings
+
+### Remotes and keyboard
+
+**Remote Control Setup** includes **IR Remote Setup** for learning a supported USB receiver's buttons and **Keyboard Binding Setup** for assigning keys. IR and keyboard bindings are kept separately. Repeat handling is included for supported receivers, but receiver compatibility and wake support vary.
+
+The paired Desktop app supplies an on-screen remote as another input method. A theme picker and an authentic Virgin Media UK remote-buttontip selector are not included in release 48.
+
+### Server, display, sound and storage options
+
+| Option | Purpose |
+| --- | --- |
+| Manage Jellyfin Servers | Add and manage server connections, account access and available content sources. |
+| Live TV From | Choose the Live TV source when multiple servers are configured. |
+| Hide Unavailable Channels | Apply the channel-availability policy described above. |
+| Restart & Refresh Channels | Request an explicit runtime restart and channel refresh. A restart interrupts active playback and splits an in-progress recording. |
+| Connect Desktop | Open the device pairing flow for the companion. |
+| Autoplay Next Episode | Enable the optional On Demand continuation behavior; default off. |
+| Show Battery Percentage | Show battery percentage and level on supported portable PCs, including HD menus and the Guide. The indicator follows modal dimming. |
+| 4K Support (Experimental) | Raise the decoder's resolution limit; default off. It does not promise a 4K interface, 4K source compatibility or 60 fps playback. |
+| External Storage | Choose storage for **new My Shows downloads**. Existing files stay where they are; this does not migrate all DVR recordings. |
+| Reboot to Linux Desktop | Leave appliance use and reboot into the Linux desktop mode. |
+
+Available menu entries depend on the hardware and configuration. Network and Discovery bar settings are also provided.
+
+Connected, available HDMI/DisplayPort audio takes priority at startup and when outputs change. Other working audio is the fallback. Route changes preserve the existing volume and mute state.
+
+Native standby can request host suspend when power management is supported and sleep is enabled. Waking a suspended PC depends on the PC, receiver and USB wake configuration; a TiVo remote cannot be promised to wake every system.
+
+If internet connectivity is absent for ten minutes, the appliance can open its Connect to the Internet page. This helps reconnect the PC; it cannot fix an unavailable Jellyfin server or upstream channel provider.
+
+## Desktop Companion Application 0.2.3
+
+Generate the .exe from the MCT's Desktop companion page, open it on a Windows PC on the same network, select your DVR and pair using the code shown by the appliance. Saved pairing credentials are protected for your Windows account.
+
+| Area | Capabilities |
+| --- | --- |
+| Now Playing | View current activity and artwork, browse recordings exposed by the device, and preview a selected item. Return to Now Playing to restore the current-item preview. |
+| What to Watch Now | Browse available On Demand content, inspect details and select episodes or source versions. |
+| Item actions | Device-advertised Play on TiVo, Stream on this PC, Transfer to this PC, Watchlist, WishList and Download to TiVo actions. Not every device or item offers every action. |
+| TV Guide | Browse channel listings and send a selected channel to the appliance. |
+| PC Media Library | Add, name, scan, enable, disable and remove movie, TV, music and photo folders; share them with the selected MIPSdvr. |
+| Remote Control | Use the on-screen remote, keyboard shortcuts and Remote Display. |
+| Settings & Messages / Manage | Read device messages, manage saved devices and pairing, configure Discord activity and send compatible update packages for confirmation on the appliance. |
+| Apps | Launch supported apps such as YouTube on the appliance. |
+
+Play on TiVo may take several seconds and can briefly open My Shows. Desktop live-channel changes use the original number-key tuning path. PC playback depends on the exposed format and installed Windows codecs; some fragmented streams do not support seeking. Native My Shows browsing, streaming and transfer have not all been verified through Desktop, even though native activity reporting has separate device evidence.
+
+For live programmes without their own artwork, Desktop can fall back to a picture from the currently playing channel, its channel logo, or a channel name/number card. Availability and a matching current playback state determine which is usable.
+
+Desktop also contains discovery, network remote control and supported TiVoConnect recording operations for compatible original TiVo devices. Recording access requires the device's Media Access Key and certificate trust where applicable. Protected recordings can be unavailable, and transferred `.TiVo` files retain their encryption. This does not install MIPSdvr on those devices or establish compatibility with every TiVo model.
+
+### Remote Display
+
+Choose **Remote Control → Remote Display...** to open the DVR's actual screen in a separate window. Menus, overlays and the currently presented video are captured together.
+
+- Targets **30 fps**, at up to **1280×720**, with about **200 ms** of client buffering.
+- Keeps a small bounded queue and drops stale queued frames rather than allowing delay to keep growing after a slowdown.
+- Shows the measured presentation rate and PC receipt-to-presentation buffering. Capture, network travel and the original stream's latency are additional.
+- Supports the usual remote keyboard commands while focused; **F11** toggles full screen, and **Escape** leaves full screen before acting as Back.
+- Carries **picture only**. Opening it does not unmute the appliance or change the TV's playback.
+- Supports one active display stream per DVR and requires a connected, running appliance display. Closing the window stops capture.
+
+An actual test showed roughly 30 fps with 245 ms of client buffering. This is an observation from the test setup, not a guaranteed total delay on every network.
+
+### Discord activity
+
+**Manage → Discord activity** controls Rich Presence through the Discord desktop client on the same PC. Sharing is enabled for paired devices by default and can be switched off.
+
+The current programme and active recordings can appear together. Idle, offline, unavailable or unpaired states clear the activity. Descriptions, artwork, server addresses, media URLs and account tokens are not included in the shared activity. Local IPC fixtures passed; publication on an actual Discord profile has not been verified.
+
+## Validation and known limits
+
+Release 48 is a user-test release. The following observations describe their measured scope:
+
+| Check | Result |
+| --- | --- |
+| Full MCT | Bundled files, signed software export, supported-VHD UI and actual Desktop generation passed verification. |
+| Clean public source | Both Windows application projects built; 349 selected offline checks passed across Desktop, VHD reading, ISO downloading and selected display/catalogue/artwork fixtures. This was not the entire Linux or hardware test suite. |
+| Native DVR | Guide recording, OnePass and auto-recording WishList flows, saved playback and native Live TV controls have on-device evidence. All four native inputs started successfully on the test laptop. |
+| VOD cadence | Steady 24 and 29.97 fps samples had no additional audio drops in their measured intervals. |
+| Live TV cadence | Settled BBC Two samples held its source 50 fps without additional audio drops. This does not certify every channel. |
+| YouTube | A 60 fps sample decoded and transferred all 1,200 frames over about 20 seconds; the display path averaged about 59.2 fps and still replaced occasional frames. |
+| Remote Display | Actual appliance picture at about 30 fps, with the shorter client buffer described above. |
+
+Some live feeds still return upstream timeouts or HTTP 503 errors. Slow additional servers can fail to start media, and provider metadata may be incomplete or incorrect. The full Debian ISO was not downloaded during the downloader's validation; metadata checks and controlled offline transfer/checksum tests were used.
+
+Other open limits include long-running DVR reliability and recording endpoints, subtitle behavior and the square glyph, complete autoplay validation, sustained disc-image playback, Desktop's native recording inventory/transfer coverage, and legacy app provisioning. The retained native source also has a documented legacy NIM diagnostic-read issue; see the source status notes before changing that adapter.
+
+A configured frame-rate target, decoded-frame count and physical display refresh are different measurements. Playback retains source cadence where possible; 24 fps content is not automatically converted into genuine 30 or 60 fps material.
+
+## Source distribution and reporting problems
+
+The separate Git-ready source ZIP includes the project-written runtime adapters and services, MCT, Desktop, tests, build guidance, `AGENTS.md` and plaintext import/commit notes. It excludes TiVo firmware and extracted proprietary assets, font binaries, Linux OS images, compiled products/dependencies, personal settings and credentials. A full production installer requires the documented external inputs. The normal compiled MCT contains its installation payloads.
+
+The project was developed with AI assistance. When reporting a problem, include **release 48**, the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
