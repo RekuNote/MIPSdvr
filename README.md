@@ -72,7 +72,7 @@ The optional ISO download uses the supported release at the supplied Debian mirr
 
 Use the arrow keys to move through the original SD setup menus and on-screen keyboard. **Enter/OK** selects the highlighted item or character. When a letter such as **A** is highlighted, Enter types that letter; select the on-screen **Continue** button to finish the field. You can also type directly with the physical keyboard, use **Backspace** to delete, and **Escape** to return to the previous setup step.
 
-Keyboard navigation, text entry and setup updates remain available while the PC is waiting to connect to Wi-Fi. Build 49 preserves the installer's internal connection when disconnected from a network, preventing the reproduced freeze after about a minute. Internet access is still needed to download installation packages and finish installation. This fix does not increase the stated hardware requirements.
+Keyboard navigation, text entry and setup updates remain available while the PC is waiting to connect to Wi-Fi. Build 49 and above preserves the installer's internal connection when disconnected from a network, preventing the reproduced freeze after about a minute. Internet access is still needed to download installation packages and finish installation. This fix does not increase the stated hardware requirements.
 
 ### USB partition mode
 
@@ -275,4 +275,4 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **49**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **50**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
