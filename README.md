@@ -40,6 +40,14 @@ Internet access is needed to download Debian and installation packages. Jellyfin
 
 Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Booting the USB installer is a useful first compatibility check.
 
+## Screenshots
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/34ce59c6-e8c4-4091-930e-029191a74931" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/2dcacc37-b590-4916-a668-682109363bbb" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/325654eb-5bf4-4db8-a208-414d5044e8e2" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/acac5297-92ac-4c26-a130-e6585f562651" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/6481f474-3f14-4a0e-9bf5-1f720bf45237" />
+
+
 ## Media Creation Tool
 
 `MIPSdvr Media Creation Tool.exe` is a self-contained Windows application. It creates installation media, can prepare a signed software-update package, and generates your personal Desktop companion.
