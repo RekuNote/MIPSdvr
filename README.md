@@ -1,7 +1,6 @@
 # MIPSdvr
 
-**Initial public release: Release 49**  
-**Current Media Creation Tool: corrected test build 49 · MIPSdvr Desktop 0.2.3**
+**Latest public release: Release 50**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
