@@ -1,7 +1,7 @@
 # MIPSdvr
 
-**Initial public release: Release 48**  
-**Current Media Creation Tool: corrected test build 49 · OpenTiVo Desktop 0.2.3**
+**Initial public release: Release 49**  
+**Current Media Creation Tool: corrected test build 49 · MIPSdvr Desktop 0.2.3**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -54,7 +54,7 @@ Use MCT build 49 to create installation media. If your USB was created with buil
 4. Choose **Create Installer USB**, then boot the appliance PC using the USB drive's UEFI entry.
 5. Follow the installer to connect to the network and install MIPSdvr. A fresh installation uses the selected target disk, so back up its contents first.
 6. Remove the installer USB when prompted and restart. MIPSdvr starts automatically.
-7. Open **Settings → OpenTiVo → Manage Jellyfin Servers** to configure your server accounts and content sources.
+7. Open **Settings → MIPSdvr → Manage Jellyfin Servers** to configure your server accounts and content sources.
 
 The VHD selected at startup is reused throughout the main interface and Desktop generation. You are not asked to choose it again there.
 
@@ -74,7 +74,7 @@ Keyboard navigation, text entry and setup updates remain available while the PC 
 
 The MCT can prepare a verified USB software update. The appliance checks the update and asks for confirmation before installation. Update mode preserves settings, recordings and data. Release 48 is the initial public release; this capability is included for maintenance and subsequent compatible software packages.
 
-### Generate OpenTiVo Desktop
+### Generate MIPSdvr Desktop
 
 After selecting the VHD, open **Desktop companion → Save Desktop...**. No ISO, USB drive, administrator elevation or developer SDK is needed for this step.
 
@@ -190,7 +190,7 @@ The paired Desktop app supplies an on-screen remote as another input method. A t
 | Live TV From | Choose the Live TV source when multiple servers are configured. |
 | Hide Unavailable Channels | Apply the channel-availability policy described above. |
 | Restart & Refresh Channels | Request an explicit runtime restart and channel refresh. A restart interrupts active playback and splits an in-progress recording. |
-| Connect OpenTiVo Desktop | Open the device pairing flow for the companion. |
+| Connect MIPSdvr Desktop | Open the device pairing flow for the companion. |
 | Autoplay Next Episode | Enable the optional On Demand continuation behavior; default off. |
 | Show Battery Percentage | Show battery percentage and level on supported portable PCs, including HD menus and the Guide. The indicator follows modal dimming. |
 | 4K Support (Experimental) | Raise the decoder's resolution limit; default off. It does not promise a 4K interface, 4K source compatibility or 60 fps playback. |
@@ -205,7 +205,7 @@ Native standby can request host suspend when power management is supported and s
 
 If internet connectivity is absent for ten minutes, the appliance can open its Connect to the Internet page. This helps reconnect the PC; it cannot fix an unavailable Jellyfin server or upstream channel provider.
 
-## OpenTiVo Desktop 0.2.3
+## MIPSdvr Desktop 0.2.3
 
 Generate the .exe from the MCT's Desktop companion page, open it on a Windows PC on the same network, select your DVR and pair using the code shown by the appliance. Saved pairing credentials are protected for your Windows account.
 
