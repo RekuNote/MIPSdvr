@@ -835,20 +835,31 @@ static void present_native_primary(const struct Surface *source, const struct Su
         (destination->settings.format != surface_format_yuyv &&
          destination->settings.format != surface_format_argb8888))
         goto done;
-    const int full_canvas = source->settings.format == surface_format_argb8888 &&
+    const int whole_source = source->settings.format == surface_format_argb8888 &&
         !from.x && !from.y && !to.x && !to.y &&
         from.width == source->settings.width && from.height == source->settings.height &&
         ((from.width == 1280 && from.height == 720) || (from.width == 720 && from.height == 480));
-    if (full_canvas && ((to.width == 1280 && to.height == 720) ||
-                        (to.width == 720 && to.height == 480))) {
-        __atomic_store_n(&visible[0], to.width, __ATOMIC_RELEASE);
-        __atomic_store_n(&visible[1], to.height, __ATOMIC_RELEASE);
+    /* A 1080i output gives the primary a 1280x1080 surface, and the original
+     * compositor then scales its whole 1280x720 canvas onto all of it. Treat
+     * that as the same full-canvas commit; otherwise no HD canvas is
+     * selected and Guide/miniguide/Settings fall back to the 720x480 copy. */
+    const int scaled = whole_source && (to.width != from.width || to.height != from.height) &&
+        to.width == destination->settings.width && to.height == destination->settings.height;
+    const int full_canvas = whole_source && (scaled || (to.width == from.width && to.height == from.height));
+    if (full_canvas) {
+        __atomic_store_n(&visible[0], from.width, __ATOMIC_RELEASE);
+        __atomic_store_n(&visible[1], from.height, __ATOMIC_RELEASE);
     }
     uint32_t width=__atomic_load_n(&visible[0], __ATOMIC_ACQUIRE);
     uint32_t height=__atomic_load_n(&visible[1], __ATOMIC_ACQUIRE);
+    /* Dirty-region copies are in destination coordinates, which are scaled
+     * when the primary is larger than the visible canvas. */
+    const int primary_scaled = width < destination->settings.width || height < destination->settings.height;
+    const uint32_t limit_x = primary_scaled ? destination->settings.width : width;
+    const uint32_t limit_y = primary_scaled ? destination->settings.height : height;
     if (!((width == 1280 && height == 720) || (width == 720 && height == 480)) ||
         width > destination->settings.width || height > destination->settings.height ||
-        to.x < 0 || to.y < 0 || to.x >= (int)width || to.y >= (int)height)
+        to.x < 0 || to.y < 0 || to.x >= (int)limit_x || to.y >= (int)limit_y)
         goto done;
     uint32_t pixels=destination->pixels,pitch=destination->pitch;
     if (destination->settings.format == surface_format_yuyv) {

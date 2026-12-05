@@ -36,6 +36,7 @@ class NativeNavigation(unittest.TestCase):
         self.controller=first_run.FirstRun(self.root/'settings.ini',self.root)
         self.clock=Clock();self.controller.done=self.clock
         self.controller.NATIVE_ENTRY_TIMEOUT=2
+        self.controller.NATIVE_ENTRY_STARTUP_TIMEOUT=6
         self.controller.NATIVE_ENTRY_ACK_TIMEOUT=1
         self.remote=Remote(self.clock);self.connections=[]
     def session(self,identity='boot-new',ready=True,selected=True):
@@ -66,6 +67,16 @@ class NativeNavigation(unittest.TestCase):
             self.assertGreaterEqual(after-before,(2 if index in (0,6) else .7)-1e-9)
         self.assertIn('native_navigation=entered',output)
         self.assertNotIn('entry_timeout',output)
+    def test_slow_first_boot_waits_for_its_session_before_timing_readiness(self):
+        state={'polls':0}
+        def appear():
+            state['polls']+=1
+            if state['polls']==40:self.session()
+            self.acknowledge_after_route()
+        output=self.run_navigation(appear)
+        self.assertIn('native_navigation=entered',output)
+        self.assertNotIn('readiness_timeout',output)
+
     def test_stale_selected_session_never_sends_keys(self):
         old=self.session();self.controller.created=old.stat().st_ctime+1
         output=self.run_navigation()

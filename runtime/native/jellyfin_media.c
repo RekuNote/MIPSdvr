@@ -1419,8 +1419,11 @@ static int opente3_decrypt_machine_key(void *wrapped,void *key)
 
 __attribute__((constructor)) static void install_machine_keys(void)
 {
-    const char *tuners=getenv("OPENTE3_NATIVE_TUNERS");
-    if(!getenv("OPENTE3_LINUX_USER") || !tuners || strcmp(tuners,"1"))return;
+    /* Not only for the native tuner DVR: a fresh install's VHD can hold the
+     * original box's recordings, and loading the schedule cache computes
+     * their DRM signatures (GenerateMasterHmacSha1) with these keys. With
+     * null keys myworld crashed and rebooted forever on "Almost there". */
+    if(!getenv("OPENTE3_LINUX_USER"))return;
     const uintptr_t create=0x26ba0c8,decrypt=0x26ba0ac;
     if((uintptr_t)dlsym(RTLD_DEFAULT,"_ZN12ScramblerKey16CreateMachineKeyER13TmkByteStringS1_")!=create ||
        (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN12ScramblerKey17DecryptMachineKeyER13TmkByteStringS1_")!=decrypt)return;

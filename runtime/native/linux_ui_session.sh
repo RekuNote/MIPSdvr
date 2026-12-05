@@ -30,7 +30,10 @@ status=0
 /tvbin/tivosh /etc/opente3-check-sql-schema.tcl
 /tvbin/tivosh /etc/opente3-configure-image-base.tcl
 if [ "${OPENTE3_FIRST_RUN_NATIVE:-0}" = 1 ]; then
-    /tvbin/tivosh /etc/opente3-select-ui-mode.tcl 2 1
+    # First run: the classic UI makes SiHost the main UI, so its first screen
+    # entry opens setup. The HD shell waits forever on a fresh database
+    # (no headend/channels yet without Jellyfin) and nothing could navigate.
+    /tvbin/tivosh /etc/opente3-select-ui-mode.tcl 0 1
 else
     /tvbin/tivosh /etc/opente3-select-ui-mode.tcl 1 1
 fi

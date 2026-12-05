@@ -30,6 +30,9 @@ class EpisodeList(list):
         self.total=total
 
 
+DOWNLOAD_STATES={'queued':'scheduled','started':'inProgress','completed':'complete','failed':'deleted','cancelled':'cancelled'}
+
+
 class OnDemand:
     def __init__(self, source):
         self.source = source
@@ -197,7 +200,10 @@ class OnDemand:
         if row:
             offer['mostRecentDownloadForOfferId']={'type':'download','downloadId':f'tivo:dl.{key}',
                 'offerId':offer['offerId'],'assetId':asset['assetId'],
-                'state':'completed' if row['state']=='completed' else 'deleted' if row['state'] in ('failed','cancelled') else 'started',
+                # Trio DownloadState enum: scheduled, inProgress, complete, deleted,
+                # cancelled, contentDeleted, reset. Other values fail the whole
+                # reply (Search showed "results are temporarily unavailable").
+                'state':DOWNLOAD_STATES.get(row['state'],'inProgress'),
                 'percentComplete':min(100,int(100*row.get('bytes',0)/max(1,row.get('total',0))))}
         return offer
 

@@ -14,6 +14,9 @@ class FirstRun:
     QUICK_POLL_INTERVAL=5
     QUICK_LIFETIME=600
     NATIVE_ENTRY_TIMEOUT=600
+    # A fresh install's first boot prepares storage/firmware before any
+    # session exists; that wait must not consume the readiness budget.
+    NATIVE_ENTRY_STARTUP_TIMEOUT=4*3600
     NATIVE_ENTRY_ACK_TIMEOUT=20
     NATIVE_ENTRY_KEY_INTERVAL=.7
     NATIVE_ENTRY_TRANSITION_INTERVAL=2
@@ -71,13 +74,16 @@ class FirstRun:
         def report(result):
             print('OPENTIVO_SETUP native_navigation='+result,flush=True)
         print('OPENTIVO_SETUP waiting_for_native_navigation',flush=True)
-        deadline=time.monotonic()+self.NATIVE_ENTRY_TIMEOUT
+        deadline=time.monotonic()+self.NATIVE_ENTRY_STARTUP_TIMEOUT;seen=None
         while True:
             reason=stopped()
             if reason:report(reason);return
             selected=current_session()
             if selected is not None:
                 session,directory=selected
+                if seen!=session:
+                    # Readiness is bounded from when this session started.
+                    seen=session;deadline=min(deadline,time.monotonic()+self.NATIVE_ENTRY_TIMEOUT)
                 try:
                     with (directory/'firmware.log').open('rb') as log:
                         log.seek(max(0,log.seek(0,2)-262144));ready=b'Screen Done Loading at Screen' in log.read()

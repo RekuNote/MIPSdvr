@@ -7,6 +7,7 @@ writable runtime directories and bounded execution, with an honest report.
 import argparse,hashlib,json,os,platform,re,resource,select,shlex,shutil,socket,subprocess,sys,threading,time
 from pathlib import Path
 from setup_linux_translation import data_root
+from native_tuners import active as native_tuners_active
 from linux_host import viewer_path
 from inspect_native_runtime import inspect
 
@@ -27,7 +28,7 @@ def prepare_native_genres(session,data):
 def prepare_native_live_buffer(session,data):
     """Use the original live cache whenever the native DVR is authorized."""
     marker=session/'run/opente3-native-live-experiment'
-    enabled=((data/'native-tuners').is_file() and
+    enabled=(native_tuners_active(data) and
              (session/'run/opente3-jellyfin-live-tv-authorized').is_file() and
              not (data/'native-live-ip-fallback').is_file())
     if enabled:marker.touch()
@@ -55,7 +56,7 @@ def build_command(session,tool,trace=False,adapter=False,clock=False,linux_adapt
         base.mkdir(parents=True,exist_ok=True)
     command+=['--ro-bind',str(session/'firmware.log'),'/run/firmware.log']
     # Native tuner DVR (experimental): present the original 4-input section.
-    if (data_root()/'native-tuners').is_file():
+    if native_tuners_active(data_root()):
         # TvHwCap's original overrides (IDA libhwcap 0xe2e8/0xe738): four
         # inputs, the TiVo Premiere family maximum (Premiere 4 / XL4).
         # Exported by native/linux_ui_session.sh once the early tivosh steps
@@ -72,7 +73,7 @@ def build_command(session,tool,trace=False,adapter=False,clock=False,linux_adapt
               '--setenv','primary_drive','sda','--setenv','internal_drive','sda',
               '--setenv','TIVO_HWCAP_NUM_CABLE_CARD_SLOTS','1',
               '--chdir','/tmp']
-    if (data_root()/'native-tuners').is_file():
+    if native_tuners_active(data_root()):
         # Placeholder /dev/nimN, answered by native/linux_user_disk.c.
         nim=session/'nim-device';nim.touch();nim.chmod(0o666)
         for index in range(8):command+=['--bind',str(nim),f'/dev/nim{index}']

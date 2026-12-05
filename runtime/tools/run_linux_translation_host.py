@@ -2,6 +2,7 @@
 import fcntl,json,os,shutil,subprocess,sys,time
 from pathlib import Path
 from setup_linux_translation import ROOT,data_root
+from native_tuners import active as native_tuners_active,storage_cap_gib
 from linux_host import runtime_account,user_command
 
 STORAGE_STARTUP_TIMEOUT=180
@@ -34,7 +35,7 @@ def main():
             storage_log=(data/'storage-process.log').open('wb')
             storage=subprocess.Popen([sys.executable,str(ROOT/'tools/linux_vhd_storage.py'),str(source),
                 str(store/'premiere-overlay.sqlite3'),str(disk_mount),'--stats',str(data/'storage-stats.json'),
-                '--max-gib','64' if (data/'native-tuners').is_file() else '1'],
+                '--max-gib',str(storage_cap_gib(store,(data/'native-tuners').is_file()))],
                 stdout=storage_log,stderr=subprocess.STDOUT)
             wait_storage_mount(storage,disk_mount)
         before=set((target/'sessions').iterdir())
@@ -49,9 +50,6 @@ def main():
                 # OsCommit80211Params segfaults and the firmware reboot-loops on
                 # "Almost there" (Release52: fresh install, no Jellyfin yet).
                 backend.start('wifi-bridge','wifi_bridge.py')
-                # Native DVR tuners: HpkTsSwitch threads assert (and reboot)
-                # without their transport-stream feeder.
-                if (data/'native-tuners').is_file():backend.start('tuner-feeder','tuner_feeder.py')
                 bridge_args=[]
             else:
                 from repair_linux_channel_duplicates import repair
@@ -66,7 +64,7 @@ def main():
                     # Leave pending original journals to original SQLite. The
                     # managed post-boot worker refills tuning rows in-session.
                     print('OPENTE3_DVR_LINEUP_OFFLINE_SKIPPED',flush=True)
-                if (data/'native-tuners').is_file():
+                if native_tuners_active(data):
                     # Never let the prior viewer JSON select an old runtime.
                     # Keep root's existing namespace-entry privilege and drain
                     # the worker's bounded original Tcl operation on teardown.

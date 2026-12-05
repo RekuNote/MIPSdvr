@@ -446,6 +446,44 @@ class LiveStream:
 VOD_BYTES_PER_MS = 4000
 
 
+# (server, disc item) -> (expiry, (plain item, sources)) after a disc-index miss.
+_disc_fallbacks={}
+
+
+SLOW_SERVER_VIDEO_BITRATE=4_000_000
+
+
+def plain_sibling(client,identity,expected=0):
+    """(id, sources) of another version of this movie/episode on the same
+    server whose media is not a disc image, preferring the largest file."""
+    from library_transport import disc_image
+    item=client.get(f'Items/{identity}',userId=client.user_id)
+    kind=item.get('Type');name=item.get('Name')
+    if kind not in ('Movie','Episode') or not name:return None
+    query=dict(userId=client.user_id,searchTerm=name,includeItemTypes=kind,recursive='true',limit=40,fields='MediaSources,ProductionYear')
+    best=None
+    for row in client.get('Items',**query).get('Items') or []:
+        if row.get('Id')==item.get('Id') or row.get('Name')!=name:continue
+        if item.get('ProductionYear') and row.get('ProductionYear')!=item.get('ProductionYear'):continue
+        if kind=='Episode' and (row.get('SeriesName'),row.get('ParentIndexNumber'),row.get('IndexNumber'))!=(item.get('SeriesName'),item.get('ParentIndexNumber'),item.get('IndexNumber')):continue
+        # The search already returns media sources; a slow server's
+        # PlaybackInfo (which probes files) can take over 15 seconds.
+        sources=row.get('MediaSources') or []
+        if not sources or disc_image(sources[0]):continue
+        size=int(sources[0].get('Size') or 0)
+        if size<64<<20:continue  # clips, samples and empty stream files
+        # Prefer a version whose known runtime matches the title's; folders of
+        # loose disc clips have many unrelated files under the same name.
+        runtime=int(sources[0].get('RunTimeTicks') or row.get('RunTimeTicks') or 0)
+        expected=expected or int(item.get('RunTimeTicks') or 0)
+        match=(2 if abs(runtime-expected)<=expected*.2 else 0) if expected and runtime else 1
+        if runtime and size*8/(runtime/1e7)>1.5*SLOW_SERVER_VIDEO_BITRATE:continue  # too fast for a slow server
+        rank=(match,size)
+        if best is None or rank>best[0]:best=(rank,row['Id'],sources)
+    # With a known title runtime, only a matching full-length version counts.
+    return (best[1],best[2]) if best and best[0][0]>=(2 if expected else 1) else None
+
+
 class LibraryStream(LiveStream):
     """User-authorized library media, remuxed without a second video decode."""
     def __init__(self,client,identity,ffmpeg,start_ms=0,*,native_controls=True):
@@ -471,29 +509,64 @@ class LibraryStream(LiveStream):
             if not sources:raise MediaError('No library media source')
             from library_transport import disc_image,disc_tracks
             disc=disc_image(sources[0])
+            remembered=None if local else _disc_fallbacks.get((client.url,identity))
+            slow_transcode=False
+            if disc and remembered and remembered[0]>time.monotonic():
+                # The firmware retries an open that took too long; go straight
+                # to what this disc already fell back to.
+                if remembered[1]=='transcode':slow_transcode=True
+                else:identity,sources=remembered[1]
+                disc=None
             track_source=sources[0]
             if disc:
                 # Validate the selected playlist before publishing native menu
                 # labels, including languages missing from server metadata.
-                from bluray_stream import BluRayInput
+                from bluray_stream import BluRayInput,BluRayError
                 from disc_track_mapping import map_tracks,enrich_languages,input_options as disc_input_options,video_options as disc_video_options
                 reader_options={'start_ms':start_ms}
                 if local:reader_options['local_path']=local
-                self.disc_reader=BluRayInput(client,identity,sources[0],**reader_options)
-                self.disc_reader.open()
-                disc_mapping=map_tracks(sources[0],self.disc_reader.metadata)
-                track_source=enrich_languages(sources[0],self.disc_reader.metadata)
+                try:
+                    self.disc_reader=BluRayInput(client,identity,sources[0],**reader_options)
+                    self.disc_reader.open()
+                    disc_mapping=map_tracks(sources[0],self.disc_reader.metadata)
+                    track_source=enrich_languages(sources[0],self.disc_reader.metadata)
+                except BluRayError as error:
+                    # A slow server can miss the disc-index budget. Play the
+                    # same title's non-disc version from that server instead
+                    # of leaving the player on the previous (live) picture.
+                    if local:raise
+                    try:sibling=plain_sibling(client,identity,int(sources[0].get('RunTimeTicks') or 0))
+                    except (OSError,ValueError):sibling=None
+                    choice=sibling or 'transcode'
+                    print(f'OPENTE3_MEDIA_DISC_FALLBACK reason={error} using={"plain" if sibling else "server_transcode"}',flush=True)
+                    _disc_fallbacks[(client.url,identity)]=(time.monotonic()+6*3600,choice)
+                    if self.disc_reader:self.disc_reader.close()
+                    self.disc_reader=None;disc=None
+                    if sibling:identity,sources=sibling
+                    else:slow_transcode=True
+                    track_source=sources[0]
             from jellyfin_tracks import Tracks
             self.tracks=Tracks(client,identity,disc_tracks(track_source) if disc else track_source,native_controls=native_controls)
             self.duration_ms=int(sources[0].get('RunTimeTicks') or 0)//10_000
             query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
             path=str(local) if local else f'{client.url}/Videos/{identity}/stream?{query}'
             server_overlay=self.tracks.server_overlay()
-            server_transport=disc or server_overlay
+            server_transport=disc or server_overlay or slow_transcode
             if disc:
                 # Libbluray chooses the branching title and seeks its timeline.
                 # Only its M2TS output reaches FFmpeg, never the raw ISO bytes.
                 path='pipe:0'
+            elif slow_transcode:
+                # The server reads its own disc image; send a stream sized for
+                # a slow link instead of the original Blu-ray bit rate.
+                query=urlencode({'static':'false','mediaSourceId':sources[0]['Id'],
+                    'videoCodec':'h264','audioCodec':'aac','startTimeTicks':start_ms*10_000,
+                    'allowVideoStreamCopy':'false','videoBitRate':SLOW_SERVER_VIDEO_BITRATE,
+                    'audioBitRate':192_000,'maxAudioChannels':2,
+                    # Jellyfin doubled a 23.976p disc to 47.95 fps, which the
+                    # player could not keep up with; keep the film rate.
+                    'maxFramerate':30})
+                path=f'{client.url}/Videos/{identity}/stream.ts?{query}'
             elif server_overlay:
                 query=urlencode({'static':'false','mediaSourceId':sources[0]['Id'],
                     'videoCodec':'h264','audioCodec':'aac','subtitleMethod':'Encode',

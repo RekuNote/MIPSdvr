@@ -10,6 +10,27 @@ ROOT=Path(__file__).resolve().parents[1]
 # Helpers the firmware reconnects to on its own; restart them if they exit.
 RESTARTABLE=('guide','media','decoder','audio','mind','system-info','tuner-feeder','guide-policy')
 
+# The startup guide import runs before the UI starts. Creating a station is
+# slow (about 18 per minute), so on a fresh database a full lineup kept the
+# first boot on "Almost there" for over an hour. Import every already-known
+# channel plus at most this many new ones; native_epg_refresher imports the
+# rest (channels without listings are always due) once the UI is running.
+STARTUP_NEW_CHANNELS=60
+FRESH_OVERLAY_BYTES=256<<20   # a new TiVo database: every station is new
+
+
+def startup_epg_channels(entries,existing,fresh_database=False):
+    if fresh_database:existing=set()
+    numbers=[];new=0
+    for entry in sorted(entries,key=lambda e:e['number']):
+        key=(entry['number'][0],max(0,entry['number'][1] if len(entry['number'])>1 else 0))
+        if key not in existing:
+            if new>=STARTUP_NEW_CHANNELS:continue
+            new+=1
+        numbers.append(entry['number'][0])
+    return numbers
+
+
 class Backend:
     def __init__(self,data):
         self.data=data;self.children=[];self.specs={};self.stopping=threading.Event();self.supervisor=None;self.graceful_waits={}
@@ -128,8 +149,9 @@ class Backend:
         epg=folder/'native-epg-startup.tcl'
         try:
             from prepare_native_epg import prepare as prepare_epg
-            report=prepare_epg(source,epg,hours=6,
-                channel_numbers=[e['number'][0] for e in sorted(entries,key=lambda e:e['number'])])
+            overlay=self.data/'storage/premiere-overlay.sqlite3'
+            fresh=not overlay.is_file() or overlay.stat().st_size<FRESH_OVERLAY_BYTES
+            report=prepare_epg(source,epg,hours=6,channel_numbers=startup_epg_channels(entries,existing,fresh))
             if report['channels']:
                 print('Prepared native guide metadata:',report['channels'],
                       'channels,',report['programmes'],'programmes',flush=True)

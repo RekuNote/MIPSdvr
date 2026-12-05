@@ -107,7 +107,7 @@ class _Ranges:
         with self.lock:
             if entry.phase=='index':
                 if self.index_gets>=64 or self.index_bytes+entry.size>16*1024*1024:_fail('disc_index_budget')
-                self.index_gets+=1;timeout=min(6,INDEX_TIMEOUT-(self.clock()-self.started))
+                self.index_gets+=1;timeout=min(10,INDEX_TIMEOUT-(self.clock()-self.started))
                 if timeout<=0:_fail('disc_index_timeout')
         deadline=self.clock()+timeout;connection.timeout=timeout
         if connection.sock:connection.sock.settimeout(timeout)

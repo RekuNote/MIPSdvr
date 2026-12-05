@@ -7,6 +7,9 @@ def main():
     host=host_settings();stopped=threading.Event()
     data=Path(os.environ.get('OPENTE3_TRANSLATION_DATA','/var/lib/opente3'))
     data.mkdir(parents=True,exist_ok=True);stop_file=data/'debian-service-stop.flag'
+    # Native TiVo-disk DVR is the default (opt out: data/native-tuners-disabled).
+    from native_tuners import enable_default
+    if enable_default(data):print('OPENTE3_NATIVE_TUNERS_ENABLED default',flush=True)
     def stop(signum,frame):stopped.set();stop_file.touch()
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     from desktop_session import desktop_session

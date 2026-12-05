@@ -54,7 +54,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 52 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 53 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -77,6 +77,8 @@ Keyboard navigation, text entry and setup updates remain available while the PC 
 Build 51 also corrects a post-install startup race that could leave **Almost there** displayed while menu sounds continued. The display handoff retains completed original menu frames until their firmware process is identified, including on slower systems.
 
 Build 52 fixes first boot without a configured Jellyfin server, which could stay on **Almost there** while menu sounds repeated. On Wi-Fi systems the firmware's wireless setup now has its supporting service during setup, and the original **Add Jellyfin Server** screen opens automatically.
+
+Build 53 fixes new installations staying on **Almost there**: the original setup screen now opens within about 30 seconds. It also makes the native TiVo-disk DVR the default, keeps the Guide and Settings at full HD after 1080i output changes, and plays Blu-ray images from slow servers.
 
 ### USB partition mode
 
@@ -269,7 +271,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 52. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 53. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
