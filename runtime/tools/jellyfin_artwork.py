@@ -163,6 +163,41 @@ class Artwork:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.port = self.server.server_address[1]
 
+    def channel_partner_png(self,major):
+        """A recording's channel logo letterboxed to the 32x32 partner-logo size."""
+        if type(major) is not int or not 1<=major<=65535:return None
+        with self.lock:
+            cache=self.__dict__.setdefault('channel_partner_logos',{})
+            if major in cache:return cache[major]
+        path=self.local_logo_root/(str(major)+'.png');data=None
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>262144:raise FileNotFoundError
+            from PIL import Image,ImageOps
+            with Image.open(path) as opened:
+                if opened.format!='PNG' or max(opened.size)>4096:raise ValueError('Invalid channel logo')
+                opened.load();small=ImageOps.contain(opened.convert('RGBA'),(32,32),Image.Resampling.LANCZOS)
+            canvas=Image.new('RGBA',(32,32));canvas.paste(small,((32-small.width)//2,(32-small.height)//2))
+            output=io.BytesIO();canvas.save(output,format='PNG');data=output.getvalue()
+        except (OSError,ValueError):data=None
+        if data:
+            with self.lock:self.channel_partner_logos[major]=data
+        return data
+
+    def channel_partner_logo(self,major):
+        """partnerSourceLogo image for a DVR recording's channel, or None.
+
+        Served through the existing /provider-logo/ route so a provider hot
+        reload (which keeps the original HTTP handler) can publish it."""
+        data=self.channel_partner_png(major)
+        if not data:return None
+        key=hashlib.sha256(('channel\0'+str(major)).encode()).hexdigest()[:32]
+        with self.lock:
+            state=self.__dict__.setdefault('provider_logos',{}).setdefault(
+                key,dict(data=None,checked=0,loading=False,disk_checked=True))
+            state['data']=data
+        return dict(type='image',imageType='partnerSourceLogo',width=32,height=32,
+                    imageUrl=f'http://10.0.2.2:{self.port}/provider-logo/{key}.png')
+
     def provider_logo(self,client,section):
         """Return cached original provider branding; queue network off UI threads."""
         server=getattr(client,'url',None)

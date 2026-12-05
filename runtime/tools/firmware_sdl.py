@@ -254,7 +254,7 @@ class Viewer:
         for name, (result, arguments) in signatures.items():
             fn = getattr(sdl, name)
             fn.restype, fn.argtypes = result, arguments
-        # Crisp scaling (SDL >= 2.0.12). Missing functions keep the old path.
+        # Smooth scaling (SDL >= 2.0.12). Missing functions keep the old path.
         sharp_api = True
         for name, result, arguments in (
                 ('SDL_SetTextureScaleMode', ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
@@ -309,32 +309,12 @@ class Viewer:
             texture = sdl.SDL_CreateTexture(renderer, 0x16862004, 1, 1280, 720)
             texture_size = (1280,720)
             latest_size = texture_size
-            # The firmware's UI plane is a fixed 1280x720. Scaling it straight
-            # to a 1080p or 2240x1400 panel either blurs (linear) or makes
-            # uneven pixels (nearest at 1.5x/1.75x). "Sharp bilinear": enlarge
-            # by the next whole factor with nearest, then smooth-scale that
-            # down to the window. Whole-multiple displays stay pixel-exact.
-            sharp={'target':None,'factor':0,'output':None}
-            def sharp_target():
-                if not sharp_api:return None
-                w=ctypes.c_int();h=ctypes.c_int()
-                if sdl.SDL_GetRendererOutputSize(renderer,ctypes.byref(w),ctypes.byref(h)):return None
-                output=(w.value,h.value,*texture_size)
-                if output==sharp['output']:return sharp['target']
-                sharp['output']=output;sharp['factor']=0 if sharp.get('size')!=texture_size else sharp['factor']
-                sharp['size']=texture_size
-                scale=min(w.value/texture_size[0],h.value/texture_size[1])
-                factor=max(1,min(4,int(-(-scale//1))))
-                if sharp['target'] and factor==sharp['factor']:return sharp['target']
-                if sharp['target']:sdl.SDL_DestroyTexture(sharp['target']);sharp['target']=None
-                if factor==1:return None
-                target=sdl.SDL_CreateTexture(renderer,0x16362004,2,texture_size[0]*factor,texture_size[1]*factor)
-                if not target:return None
-                sdl.SDL_SetTextureBlendMode(target,1);sdl.SDL_SetTextureScaleMode(target,1)
-                sharp.update(target=target,factor=factor)
-                print(f'OPENTE3_VIEWER_SHARP_SCALE output={output[0]}x{output[1]} factor={factor}',flush=True)
-                return target
-            if sharp_api:sdl.SDL_SetTextureScaleMode(texture,0)
+            # Original UI planes can be 720x480 or 1280x720. A nearest-neighbour
+            # enlargement before filtering preserves visible blocks, especially
+            # on SD Settings/Guide. Sample the original pixels directly with
+            # linear filtering instead of magnifying each pixel into a block.
+            if sharp_api:sdl.SDL_SetTextureScaleMode(texture,1)
+            print('OPENTE3_VIEWER_UI_SCALE filter=linear',flush=True)
             if not texture:
                 raise OSError(sdl.SDL_GetError().decode())
             sdl.SDL_SetTextureBlendMode(texture,1)
@@ -522,7 +502,7 @@ class Viewer:
                         texture = sdl.SDL_CreateTexture(renderer, 0x16862004, 1, *size)
                         if not texture: raise OSError(sdl.SDL_GetError().decode())
                         sdl.SDL_SetTextureBlendMode(texture,1)
-                        if sharp_api:sdl.SDL_SetTextureScaleMode(texture,0)
+                        if sharp_api:sdl.SDL_SetTextureScaleMode(texture,1)
                         texture_size = size
                     if sdl.SDL_UpdateTexture(texture, None, ctypes.c_char_p(raw), pitch):
                         raise OSError(sdl.SDL_GetError().decode())
@@ -537,24 +517,12 @@ class Viewer:
                         sdl.SDL_UpdateTexture(status_texture,None,ctypes.c_char_p(central_status.pixels),1280*4)
                     redraw=True
                 if redraw:
-                    target=sharp_target()
                     if sharp_api:sdl.SDL_SetRenderDrawColor(renderer,0,0,0,255)
                     sdl.SDL_RenderClear(renderer)
                     if video and video['visible'] and video_texture:
                         rect=Rect(*presentation_rect(video,osd_aperture,latest_size))
                         sdl.SDL_RenderCopy(renderer,video_texture,None,ctypes.byref(rect))
-                    if target and not sdl.SDL_SetRenderTarget(renderer,target):
-                        # Exact copy (alpha included) at the whole factor, then
-                        # one blended, smooth scale to the window.
-                        sdl.SDL_SetRenderDrawColor(renderer,0,0,0,0);sdl.SDL_RenderClear(renderer)
-                        sdl.SDL_SetTextureBlendMode(texture,0)
-                        sdl.SDL_RenderCopy(renderer,texture,None,None)
-                        sdl.SDL_SetTextureBlendMode(texture,1)
-                        sdl.SDL_SetRenderTarget(renderer,None)
-                        sdl.SDL_SetRenderDrawColor(renderer,0,0,0,255)
-                        sdl.SDL_RenderCopy(renderer,target,None,None)
-                    else:
-                        sdl.SDL_RenderCopy(renderer, texture, None, None)
+                    sdl.SDL_RenderCopy(renderer, texture, None, None)
                     if status_texture:sdl.SDL_RenderCopy(renderer,status_texture,None,None)
                     present_started=time.perf_counter()
                     sdl.SDL_RenderPresent(renderer)

@@ -288,14 +288,24 @@ static int suspended;
 static void set_mode(unsigned int hd)
 {
     uint32_t *mode = NEXUS_OffsetToCachedAddr(86388);
+    if (!mode) return;
     if (!hd) {
+        /* Encore can suspend after SiHost has already selected its canvas.
+         * Clearing that completed handover enables the 480-line checkpoint
+         * fallback and hides the original HD Guide/miniguide. Only release
+         * Encore's ownership; never erase a compositor's newer selection.
+         */
+        uint32_t previous=__atomic_load_n(mode,__ATOMIC_ACQUIRE);
+        do {
+            if ((previous&255)==2 && (previous>>8)) return;
+        } while (!__atomic_compare_exchange_n(mode,&previous,0,0,
+                                              __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE));
         uint32_t *visible=NEXUS_OffsetToCachedAddr(86392);
         if (visible) {
             __atomic_store_n(&visible[0],0,__ATOMIC_RELEASE);
             __atomic_store_n(&visible[1],0,__ATOMIC_RELEASE);
         }
-    }
-    if (mode) __atomic_store_n(mode, hd, __ATOMIC_RELEASE);
+    } else __atomic_store_n(mode, hd, __ATOMIC_RELEASE);
 }
 
 static void publish_host(void *lock, const int32_t *region)

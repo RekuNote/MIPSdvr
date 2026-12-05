@@ -44,6 +44,14 @@ def main():
             backend=Backend(data)
             if first_run:
                 backend.start('audio','linux_audio.py','--stats',data/'audio-stats.json')
+                # On a Wi-Fi host, native/network_wifi.c presents eth0 as an
+                # 802.11 adapter; its wpa_supplicant socket must be answered or
+                # OsCommit80211Params segfaults and the firmware reboot-loops on
+                # "Almost there" (Release52: fresh install, no Jellyfin yet).
+                backend.start('wifi-bridge','wifi_bridge.py')
+                # Native DVR tuners: HpkTsSwitch threads assert (and reboot)
+                # without their transport-stream feeder.
+                if (data/'native-tuners').is_file():backend.start('tuner-feeder','tuner_feeder.py')
                 bridge_args=[]
             else:
                 from repair_linux_channel_duplicates import repair

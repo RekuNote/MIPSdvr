@@ -581,6 +581,22 @@ class OnDemand:
         result['hasBroadbandOffers']=bool(variants)
         if not offers and item['Type']=='Series':
             result['hasBroadbandOffers']=any((self.known_episode_count(self.items[n]) or 0)>0 for n in variants)
+            if result['hasBroadbandOffers'] and hasattr(self.source,'client'):
+                # The My Shows discovery flyout uses this fast path, and its
+                # info box reads availability from the offer group only.
+                # Without one, a playable series showed "Not currently
+                # available". Prefer the cached first episode; otherwise one
+                # bounded page (cache-backed, no retry on this fast path).
+                first_episodes=self.__dict__.setdefault('_first_episode',{})
+                episode=first_episodes.get(item['Id'])
+                if episode is None:
+                    page=self.episode_page(item,0,1)
+                    episode=(page.get('Items') or [None])[0]
+                    if episode:first_episodes[item['Id']]=episode
+                if episode:
+                    first=self.remember({**episode,'SeriesId':item['Id'],'SeriesName':item['Name']})
+                    result['broadbandOfferGroupForCollectionId']=[{'type':'offerGroup',
+                        'count':max(1,self.known_episode_count(item) or 1),'example':self.offer(first)}]
         if not offers and item['Type']=='Movie' and variants and hasattr(self.source,'client'):
             # The flyout reads this note, not hasBroadbandOffers alone. This
             # exact cached movie needs no edition search or network request.
@@ -591,11 +607,20 @@ class OnDemand:
             # Encore marks a collection available from its offer group; a
             # series is available through its first playable library episode.
             groups=[];known_available=False
+            # A transient episode-page failure (e.g. Jellyfin busy during
+            # Refresh Guide) left the offer group empty, and the info screen
+            # then showed "Not currently available" for a playable series.
+            # Retry once, then reuse the last first episode seen for it.
+            first_episodes=self.__dict__.setdefault('_first_episode',{})
             for variant in variants:
                 series=self.items[variant];page=self.episode_page(series,0,1)
+                if page.get('Pending'):time.sleep(.3);page=self.episode_page(series,0,1)
                 known_available|=bool(page.get('Pending') and (self.known_episode_count(series) or 0)>0)
-                if page.get('Items'):
-                    first=self.remember({**page['Items'][0],'SeriesId':series['Id'],'SeriesName':series['Name']})
+                episode=(page.get('Items') or [None])[0]
+                if episode:first_episodes[series['Id']]=episode
+                elif page.get('Pending'):episode=first_episodes.get(series['Id'])
+                if episode:
+                    first=self.remember({**episode,'SeriesId':series['Id'],'SeriesName':series['Name']})
                     groups.append({'type':'offerGroup','count':max(1,int(page.get('TotalRecordCount') or 1)),
                                    'example':self.offer(first)})
             result['broadbandOfferGroupForCollectionId']=groups
@@ -1159,7 +1184,7 @@ class OnDemand:
         self.ensure_item(number);item=self.items[number];record=self.bookmarks[str(number)]
         if item['Type']=='Series':record.pop('contentId',None)
         return bookmark_projection(number,item,record,body_id,
-            collection=self.collection(number,offers=False) if item['Type']=='Series' else None,
+            collection=self.collection(number,offers=False),
             episode_count=self.known_episode_count(item) if item['Type']=='Series' else None)
 
     def bookmark_rows(self,body_id):

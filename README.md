@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 51**
+**Latest public release: 0.1.5 · Release 52**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -54,7 +54,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 51 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 52 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -75,6 +75,8 @@ Use the arrow keys to move through the original SD setup menus and on-screen key
 Keyboard navigation, text entry and setup updates remain available while the PC is waiting to connect to Wi-Fi. Build 49 and above preserves the installer's internal connection when disconnected from a network, preventing the reproduced freeze after about a minute. Internet access is still needed to download installation packages and finish installation. This fix does not increase the stated hardware requirements.
 
 Build 51 also corrects a post-install startup race that could leave **Almost there** displayed while menu sounds continued. The display handoff retains completed original menu frames until their firmware process is identified, including on slower systems.
+
+Build 52 fixes first boot without a configured Jellyfin server, which could stay on **Almost there** while menu sounds repeated. On Wi-Fi systems the firmware's wireless setup now has its supporting service during setup, and the original **Add Jellyfin Server** screen opens automatically.
 
 ### USB partition mode
 
@@ -267,7 +269,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 51. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 52. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |

@@ -3,7 +3,7 @@
 Only the firmware renders setup. This service performs network/authentication
 work and persists literal settings; passwords and tokens are never logged.
 """
-import configparser,json,os,socket,threading,time,uuid
+import configparser,json,os,re,socket,threading,time,uuid
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.error import HTTPError
@@ -13,6 +13,10 @@ from setup_http import AnyCancel,Cancelled,request_json
 class FirstRun:
     QUICK_POLL_INTERVAL=5
     QUICK_LIFETIME=600
+    NATIVE_ENTRY_TIMEOUT=600
+    NATIVE_ENTRY_ACK_TIMEOUT=20
+    NATIVE_ENTRY_KEY_INTERVAL=.7
+    NATIVE_ENTRY_TRANSITION_INTERVAL=2
     def __init__(self,config_path,data_root,user=None,add_server=False,rename_only=False):
         # add_server: Settings > MIPSdvr > Add Jellyfin Server. Saves another
         # [jellyfin.N] section (any number); the primary server is untouched.
@@ -22,6 +26,7 @@ class FirstRun:
         self.created=time.time();self.lock=threading.RLock();self.revision=0;self.phase='internet';self.title='Testing Internet Connection';self.value='Connecting...';self.editable=False;self.secret=False
         self.server_url='';self.username='';self.token='';self.user_id='';self.inputs=[];self.done=threading.Event();self.busy=False;self.internet_started=False
         self.saved=False
+        self.entered=threading.Event();self.native_navigation_started=False
         self.quick_enabled=False;self.quick_cancel=threading.Event()
         self.connection_cancel=threading.Event()
         self._generation=0;self._work=threading.local()
@@ -35,21 +40,76 @@ class FirstRun:
         starts the native host. The session-only adapter selects its SD entry.
         The viewer keeps the original boot image until that entry has drawn.
         """
-        print('OPENTIVO_SETUP waiting_for_native_navigation',flush=True)
-        while self.active.exists() and not self.done.wait(.5):
+        with self.lock:
+            if self.native_navigation_started:return
+            self.native_navigation_started=True
+        session=None
+        def current_session():
             try:
-                sessions=self.root/'linuxfs/sessions';p=max(sessions.iterdir(),key=lambda p:p.name)
-                if p.stat().st_ctime<self.created:continue
-                if b'Screen Done Loading at Screen' not in (p/'firmware.log').read_bytes():continue
-                print('OPENTIVO_SETUP navigating_to_original_sd_entry',flush=True)
-                time.sleep(2)
-                for key in ('DOWN','DOWN','SELECT','SELECT'):
-                    if self.done.is_set():return
-                    with socket.create_connection(('127.0.0.1',31340),timeout=2) as remote:
-                        remote.sendall(('IRCODE '+key+'\r\n').encode())
-                    time.sleep(.6)
-                return
-            except (OSError,ValueError):continue
+                view=json.loads((self.root/'viewer-session.json').read_text())
+                identity=view.get('session_id','')
+                if view.get('running') is not True or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',identity):return None
+                directory=self.root/'linuxfs/sessions'/identity
+                # Kernel file times use a coarse clock (can trail time.time() by ms).
+                if directory.stat().st_ctime<self.created-.5:return None
+                return identity,directory
+            except (OSError,ValueError,TypeError):return None
+        def stopped():
+            if self.entered.is_set():return 'entered'
+            if self.done.is_set() or not self.active.exists():return 'cancelled'
+            if session is not None:
+                selected=current_session()
+                if selected is None or selected[0]!=session:return 'session_changed'
+            return None
+        def wait(seconds):
+            deadline=time.monotonic()+seconds
+            while not stopped():
+                left=deadline-time.monotonic()
+                if left<=0:return None
+                self.done.wait(min(.1,left))
+            return stopped()
+        def report(result):
+            print('OPENTIVO_SETUP native_navigation='+result,flush=True)
+        print('OPENTIVO_SETUP waiting_for_native_navigation',flush=True)
+        deadline=time.monotonic()+self.NATIVE_ENTRY_TIMEOUT
+        while True:
+            reason=stopped()
+            if reason:report(reason);return
+            selected=current_session()
+            if selected is not None:
+                session,directory=selected
+                try:
+                    with (directory/'firmware.log').open('rb') as log:
+                        log.seek(max(0,log.seek(0,2)-262144));ready=b'Screen Done Loading at Screen' in log.read()
+                except OSError:ready=False
+                if ready:break
+            if time.monotonic()>=deadline:report('readiness_timeout');return
+            self.done.wait(min(.1,max(0,deadline-time.monotonic())))
+        print('OPENTIVO_SETUP navigating_to_original_sd_entry',flush=True)
+        # Anchor at Central: its current Premiere menu has six rows, with
+        # Settings & Messages last. The previous two-Down route opened Manage
+        # Recordings instead, leaving SiHost (and the held setup frame) idle.
+        keys=('TIVO',)+('DOWN',)*5+('SELECT','SELECT')
+        try:
+            reason=stopped()
+            if reason:report(reason);return
+            with socket.create_connection(('127.0.0.1',31340),timeout=2) as remote:
+                for index,key in enumerate(keys):
+                    reason=stopped()
+                    if reason:report(reason);return
+                    remote.sendall(('IRCODE '+key+'\r\n').encode('ascii'))
+                    if index<len(keys)-1:
+                        # A cold Central or Settings & Messages can take
+                        # longer than an ordinary focus change to accept keys.
+                        delay=self.NATIVE_ENTRY_TRANSITION_INTERVAL if index in (0,len(keys)-2) else self.NATIVE_ENTRY_KEY_INTERVAL
+                        reason=wait(delay)
+                        if reason:report(reason);return
+        except OSError:
+            report('transport_failed');return
+        # Sending the keys is not proof of entry. Only the original SD
+        # TvSetupEnterName::Enter callback posts /entered. Do not repeat a
+        # route when a slow firmware callback has not acknowledged it yet.
+        report(wait(self.NATIVE_ENTRY_ACK_TIMEOUT) or 'entry_timeout')
     def _current(self):
         generation=getattr(self._work,'generation',self._generation)
         cancel=getattr(self._work,'cancel',None)
@@ -391,6 +451,7 @@ class FirstRun:
                     if self.path=='/submit':state.submit(raw.decode('utf-8'))
                     elif self.path=='/entered':
                         (state.root/'first-run-rendered').touch(mode=0o644)
+                        state.entered.set()
                         if not state.internet_started:
                             state.internet_started=True
                             if state.rename_only:state.begin_rename()

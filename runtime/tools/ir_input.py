@@ -66,6 +66,31 @@ def rc5_frame(durations):
         data=(data<<1)|int(not first)
     command=(data&63)|(0 if data&4096 else 64)
     return (((data>>6)&31)<<8)|command,(data>>11)&1
+def rc5_clipped_frame(durations):
+    """Recover one observed eHome pulse/space loss, never a general fuzzy decode.
+
+    A short interior pulse followed by a one-half-bit space can lose part of
+    that pulse and one space half. Every other edge must still form a complete
+    strict RC5 frame. Dispatch additionally requires two matching frames and
+    an existing learned scancode; learning never accepts repaired input.
+    """
+    if rc5_frame(durations) is not None:return None
+    clipped=[at for at,(pulse,us) in enumerate(durations)
+             if pulse and RAW_GLITCH<=us<889*.75]
+    if len(clipped)!=1:return None
+    at=clipped[0]
+    if at==0 or at+2>=len(durations):return None
+    pulse,space=durations[at+1]
+    if pulse or abs(space-889)>889*.25:return None
+    repaired=list(durations)
+    repaired[at]=(True,889);repaired[at+1]=(False,space+889)
+    return rc5_frame(repaired)
+def same_button(held,fingerprint):
+    """Hold identity match; 'scan:S' equals any 'rc5:S:T' (one learned scan)."""
+    if held==fingerprint:return True
+    pair={held.split(':')[0],fingerprint.split(':')[0]}
+    if pair!={'scan','rc5'}:return False
+    return held.split(':')[1]==fingerprint.split(':')[1]
 def lirc_node(sysfs):
     match=re.search(r'(.*/rc/rc\d+)(/|$)',sysfs)
     if not match:return None
@@ -100,7 +125,7 @@ class InputLoop(threading.Thread):
     def __init__(self,account):
         super().__init__(name='Native USB IR input',daemon=True);self.account=account;self.devices={};self.remote=RemoteControl(31340,timeout=.2)
         self.last_scan=0;self.last_send=0;self.protocols=set();self.profile={};self.profile_at=0;self.holds={};self.last_press=0
-        self.lirc={};self.raw_pending=[];self.last_decoded={}
+        self.lirc={};self.raw_pending=[];self.last_decoded={};self.clipped_frames={}
     def focused(self):
         marker=root()/'viewer-input-active'
         try:return time.time()-marker.stat().st_mtime<1.5 and marker.read_text().strip()=='1'
@@ -114,6 +139,7 @@ class InputLoop(threading.Thread):
         try:os.close(fd)
         except OSError:pass
         if row.get('kind')=='rc':self.protocols.clear()
+        self.clipped_frames.pop(path,None)
         raw=self.lirc.pop(path,None)
         if raw:
             try:os.close(raw[0])
@@ -141,8 +167,10 @@ class InputLoop(threading.Thread):
                 frame.append((True,duration))
             elif kind==0 and frame and duration<RAW_GAP:frame.append((False,duration))
             elif kind in (0,3) and frame:
-                fingerprint=raw_fingerprint(frame);rc5=rc5_frame(frame);frame.clear()
-                if fingerprint:self.raw_pending.append((now,values[3],row,fingerprint,rc5))
+                fingerprint=raw_fingerprint(frame);rc5=rc5_frame(frame)
+                clipped=rc5_clipped_frame(frame) if rc5 is None else None
+                frame.clear()
+                if fingerprint:self.raw_pending.append((now,values[3],row,fingerprint,rc5,clipped))
     def flush_raw(self,now):
         keep=[]
         for item in self.raw_pending:
@@ -154,8 +182,21 @@ class InputLoop(threading.Thread):
             # learned raw frame is the only usable input. Later unrelated
             # decoded presses must not swallow a pending raw press either.
             if any(started-.05<=decoded<=seen+.05
-                   for decoded in self.last_decoded.get(row['path'],())):continue
+                   for decoded in self.last_decoded.get(row['path'],())):
+                self.clipped_frames.pop(row['path'],None);continue
             profile=self.profile.get(row['id']) or {}
+            clipped=item[5] if len(item)>5 else None
+            if fingerprint not in profile and rc5 is None and clipped and not learning():
+                scan,toggle=clipped
+                if 'scan:'+str(scan) in profile:
+                    identity=(fingerprint,scan,toggle)
+                    previous=self.clipped_frames.get(row['path'])
+                    count=(previous[2]+1 if previous and previous[0]==identity
+                           and .04<=seen-previous[1]<=RELEASE_GAP else 1)
+                    self.clipped_frames[row['path']]=(identity,seen,min(count,2))
+                    if count>=2:self.key(row,set(),scan,0,1,'rc5:'+str(scan)+':'+str(toggle))
+                    continue
+            self.clipped_frames.pop(row['path'],None)
             if fingerprint not in profile and rc5 and 'scan:'+str(rc5[0]) in profile:
                 # Reuse only an already learned scancode. Existing raw bindings
                 # remain authoritative; no standard remote layout is invented.
@@ -208,7 +249,12 @@ class InputLoop(threading.Thread):
         after REPEAT_DELAY, at most every REPEAT_INTERVAL.
         """
         hold=self.holds.get(path)
-        if hold and hold[0]==fingerprint and now-hold[2]<RELEASE_GAP:
+        if hold and same_button(hold[0],fingerprint) and now-hold[2]<RELEASE_GAP:
+            # A kernel-decoded hold (scan:S) can continue as raw RC5 repeats
+            # (rc5:S:T, strict or recovered) and vice versa; one physical
+            # press must not send twice. Keep the toggle-specific identity so
+            # a later opposite-toggle frame is still a new press.
+            if fingerprint.startswith('rc5:'):hold[0]=fingerprint
             hold[2]=now
             if now-hold[1]>=REPEAT_DELAY and now-hold[3]>=REPEAT_INTERVAL:
                 hold[3]=now;return 'repeat'

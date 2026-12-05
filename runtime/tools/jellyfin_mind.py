@@ -17,6 +17,7 @@ import jellyfin_titles
 import native_recording_metadata
 import native_genres
 import native_download_inventory
+import recording_channels
 import art_crop
 
 
@@ -31,6 +32,7 @@ def native_dvr():
 import jellyfin_artwork
 from jellyfin_myshows_display import title_year, recording_item, bookmark_row
 from myshows_metadata import metadata as preview_metadata
+
 importlib.reload(jellyfin_catalog)
 configured_source = importlib.reload(jellyfin_source).configured_source
 importlib.reload(jellyfin_titles)
@@ -39,10 +41,27 @@ importlib.reload(jellyfin_artwork)
 importlib.reload(native_recording_metadata)
 importlib.reload(native_genres)
 importlib.reload(native_download_inventory)
+importlib.reload(recording_channels)
 # Provider revision: include local library playback offer entitlements.
 # The live bridge reloads this provider without interrupting the firmware's
 # authenticated socket. Reload its catalog contract at the same boundary.
 OnDemand = importlib.reload(jellyfin_ondemand).OnDemand
+
+
+CHANNEL_PARTNER_BASE=0x70000000
+
+
+def channel_partner_ids(values):
+    """Channel majors when every requested partner id is a recording channel."""
+    if isinstance(values,str):values=[values]
+    majors=[]
+    for value in values or []:
+        text=str(value)
+        if not text.startswith('tivo:pt.') or not text[8:].isdigit():return []
+        major=int(text[8:])-CHANNEL_PARTNER_BASE
+        if not 1<=major<=65535:return []
+        majors.append(major)
+    return majors
 
 
 def device_name():
@@ -175,6 +194,8 @@ class JellyfinMind:
                 values.extend(self._numbers((request or {}).get(field)))
             if values and all(n in self.records or n in self.restore for n in values):
                 return True
+        if request_type=='partnerInfoSearch' and channel_partner_ids((request or {}).get('partnerId')):
+            return True
         my_shows=('myShowsItemSearch', 'recordingSearch', 'recordingFilterSearch')
         if request_type in my_shows and native_dvr():
             # Native tuner DVR: My Shows lists the firmware's own recordings.
@@ -185,9 +206,7 @@ class JellyfinMind:
         self.source = configured_source(mode)
         self.on_demand = OnDemand(self.source)
         # Discovery bar also features My Shows recordings (completed ones).
-        self.on_demand.recording_candidates = lambda: [
-            (number, self.records[number]) for number in self.inventory()[:100]
-            if self._recording_state(self.records[number]) == 'complete']
+        self.on_demand.recording_candidates = self.discovery_recordings
         self.records = {}
         self.ids = {}
         self.cache = {}
@@ -749,8 +768,64 @@ class JellyfinMind:
             'url':f'http://10.0.2.2:11408/vod/{identity}.ts',
             'duration':int(item.get('RunTimeTicks') or 0)//10_000_000}
 
+    def channel_partner(self, major, name=None):
+        """Partner whose logo is a DVR recording's source channel (Release52)."""
+        artwork=getattr(self.on_demand,'artwork',None)
+        image=artwork.channel_partner_logo(major) if artwork is not None else None
+        if not image:return None
+        names=self.__dict__.setdefault('_channel_partner_names',{})
+        if name:names[major]=name
+        label=names.get(major) or f'Channel {major}'
+        return {'type':'partnerInfo','partnerId':f'tivo:pt.{CHANNEL_PARTNER_BASE+major}',
+                'name':label,'displayName':label,'partnerType':['videoProvider'],
+                'vodAppName':label,'vodAppNameMedium':label,'vodAppNameShort':label,
+                'displayRank':2000+major,'image':[image]}
+
+    def recording_partner(self, item):
+        """A recording shows its channel's logo; VOD keeps the provider's."""
+        channel=preview_metadata(recording_item(item,self.source),self.source).get('channel') or {}
+        major=channel.get('logoIndex');name=channel.get('callSign') or channel.get('name')
+        if not major:
+            # Jellyfin keeps no channel on M3U/HLS recordings: use the cached
+            # guide attribution (looked up off this request thread).
+            name=self.recording_channels().name(item) or name
+            major=self.channel_major(name,item.get('_server') or 'jellyfin') if name else None
+        partner=self.channel_partner(major,name) if major else None
+        return partner or self.on_demand.partner()
+
+    def discovery_recordings(self):
+        """Completed recordings for the discovery bar; pre-warms channel logos."""
+        rows=[(number, self.records[number]) for number in self.inventory()[:100]
+              if self._recording_state(self.records[number]) == 'complete']
+        channels=self.recording_channels()
+        for _,item in rows:
+            try:channels.name(item)
+            except (OSError,ValueError,KeyError,TypeError):pass
+        return rows
+
+    def recording_channels(self):
+        value=self.__dict__.get('_recording_channels')
+        if value is None:
+            from setup_linux_translation import data_root
+            value=self._recording_channels=recording_channels.RecordingChannels(
+                self.source,data_root()/'jellyfin/recording-channels.json')
+        return value
+
+    def channel_major(self, name, section):
+        """Native channel number (and logo) for a recording's channel name."""
+        from setup_linux_translation import data_root
+        import myshows_metadata
+        path=data_root()/'jellyfin/import-channels.json'
+        try:
+            info=path.stat();rows=myshows_metadata._native_entries(str(path),info.st_mtime_ns,info.st_size)
+        except OSError:return None
+        artwork=getattr(self.on_demand,'artwork',None)
+        if artwork is None:return None
+        return recording_channels.logo_major(name,section,rows,lambda major:bool(artwork.channel_partner_png(major)))
+
     def recording_offer(self, number):
         item=self.resolve_recording(number)
+        partner=self.recording_partner(item)
         content=self.recording_content(number,offers=False)
         asset=self.recording_asset(number)
         now=datetime.now(timezone.utc)
@@ -762,8 +837,8 @@ class JellyfinMind:
             'transport':[{'type':'ipVodTransport','assetId':asset['assetId'],
                           'assetForAssetId':asset}],
             'assetForAssetId':asset,
-            'partnerId':self.on_demand.partner()['partnerId'],
-            'partnerInfo':self.on_demand.partner(),
+            'partnerId':partner['partnerId'],
+            'partnerInfo':partner,
             'entitlement':'free','purchasableFrom':['dvr'],
             'availableStartTime':(now-timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S'),
             'availableEndTime':(now+timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')}
@@ -858,6 +933,9 @@ class JellyfinMind:
         if native_dvr() and self.native_downloads().claims(request.get('type'),request):
             return self.adapt_response(self.native_downloads().reply(request,body_id))
         kind=request.get('type')
+        if kind=='partnerInfoSearch' and channel_partner_ids(request.get('partnerId')):
+            rows=[self.channel_partner(major) for major in channel_partner_ids(request.get('partnerId'))]
+            return {'type':'partnerInfoList','partnerInfo':[row for row in rows if row],'isTop':True,'isBottom':True}
         if kind in ('episodeGuide1InfoGet','episodeGuide1ContentSearch'):
             if self.on_demand.handles(request):return self.on_demand.reply(request)
             return self.episode_guide_reply(request,body_id)

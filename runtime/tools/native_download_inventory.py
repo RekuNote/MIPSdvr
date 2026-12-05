@@ -56,8 +56,13 @@ def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=No
          'collectionType':'series' if series else 'movie','isFolder':series,
          'count':1,'startTime':record['createDate'],
          **({'movieYear':item['ProductionYear']} if item.get('ProductionYear') else {})}
+    # The My Shows info pane reads artwork and text from the item's image
+    # list and collectionForCollectionId; a bare movie row showed neither.
+    images=(collection or {}).get('image')
+    if images:row['image']=images
     if not series:
         if record.get('contentId'):row['contentId']=record['contentId']
+        if collection:row.update(levelOfDetail='medium',collectionForCollectionId=collection)
         return row
     if episode_count is None:
         episode_count=next((item[key] for key in ('RecursiveItemCount','ChildCount')
