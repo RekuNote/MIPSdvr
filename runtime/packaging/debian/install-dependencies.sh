@@ -3,10 +3,10 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 app=${OPENTIVO_DEPENDENCY_APP:-/opt/opente3/project}
 checker="$app/tools/runtime_dependencies.py"
-# An offline install can leave APT without a network repository.
+# Retire stale installer-media entries even when all dependencies are ready.
+python3 "$app/tools/ensure_debian_sources.py"
 missing=$(python3 "$checker" missing)
 if [ -n "$missing" ]; then
-    python3 "$app/tools/ensure_debian_sources.py"
     apt_options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=45 -o Acquire::https::Timeout=45)
     # One unreachable mirror or a slow connection makes "apt-get update" exit
     # 100 ("Some index files failed to download") even when the lists the

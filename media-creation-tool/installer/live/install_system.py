@@ -210,6 +210,17 @@ def _verify_payload(media,pct,end):
         if h.hexdigest()!=expected:raise RuntimeError('Installer payload checksum mismatch: '+name)
         _log('verified '+name)
 
+def configure_package_downloads(media,target):
+    # Debian Live's local package indexes are not copied to the installation
+    # USB. Retire those sources BEFORE the first apt update, for both paths.
+    run([sys.executable,str(media/'ensure-debian-sources.py'),'--root',str(target)],
+        task='Configure Debian package repositories')
+    # Use this live session's working DNS, including on updates whose saved
+    # resolver can point into a different /run directory.
+    resolver=target/'etc/resolv.conf'
+    if resolver.is_symlink():resolver.unlink()
+    resolver.write_bytes(Path('/etc/resolv.conf').read_bytes())
+
 def update(media, selected, existing, progress, log=None, country=None):
     """Update MIPSdvr on a drive that already has it. Nothing is erased.
 
@@ -252,6 +263,7 @@ def update(media, selected, existing, progress, log=None, country=None):
         def ch(args,**kwargs):
             kwargs.setdefault('env',env)
             return run(['chroot',str(target),*args],**kwargs)
+        configure_package_downloads(media,target)
         # Services stay stopped inside the chroot; the update starts on reboot.
         policy=target/'usr/sbin/policy-rc.d';policy.write_text('#!/bin/sh\nexit 101\n');policy.chmod(0o755)
         if country:
@@ -377,12 +389,7 @@ def install(media, selected, region, timezone, hostname, progress, log=None, dev
         locale={'United Kingdom':'en_GB.UTF-8','United States':'en_US.UTF-8','Canada':'en_CA.UTF-8','Australia':'en_AU.UTF-8'}.get(region,'en_US.UTF-8')
         text('etc/locale.gen',locale+' UTF-8\n');text('etc/default/locale','LANG='+locale+'\n')
         _task('Configure package downloads')
-        text('etc/apt/sources.list.d/opentivo.sources','Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.debian.org/debian-security\nSuites: trixie-security\nComponents: main non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n')
-        # Copy working live DNS for package installation, avoiding resolv.conf
-        # symlink traversal out of the target.
-        resolver=target/'etc/resolv.conf'
-        if resolver.is_symlink():resolver.unlink()
-        resolver.write_bytes(Path('/etc/resolv.conf').read_bytes())
+        configure_package_downloads(media,target)
         text('usr/sbin/policy-rc.d','#!/bin/sh\nexit 101\n');(target/'usr/sbin/policy-rc.d').chmod(0o755)
         stage('Downloading package lists...',42)
         apt=['apt-get','-o','Dpkg::Use-Pty=0']
@@ -396,10 +403,6 @@ def install(media, selected, region, timezone, hostname, progress, log=None, dev
         ch([*apt,'install','-y','linux-image-amd64','grub-efi-amd64','grub-efi-amd64-signed','shim-signed','efibootmgr','firmware-sof-signed','firmware-iwlwifi','plymouth','plymouth-themes','openssh-server','python3-tk',
             'libgtk-3-0t64','libnotify4','libnss3','libxss1','libxtst6','libatspi2.0-0t64','libuuid1','libsecret-1-0','libgbm1','libasound2t64'],env=env,span=(45,68),parse=_apt_fraction,apt_status=True)
         ch(['locale-gen'],env=env,span=(68,69),expect=10,task='Generate language settings')
-        # The live image lists its USB medium as a package source; the
-        # installed system only uses the Debian mirrors in opentivo.sources.
-        _task('Configure installed-system updates')
-        text('etc/apt/sources.list','# Package sources are in /etc/apt/sources.list.d/opentivo.sources\n')
         network=Path('/etc/NetworkManager/system-connections')
         if network.is_dir():
             _task('Save the working network connection')

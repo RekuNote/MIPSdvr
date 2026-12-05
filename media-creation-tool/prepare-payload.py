@@ -95,6 +95,7 @@ with app,tarfile.open(fileobj=app,mode='r|gz') as src,tarfile.open(p/'applicatio
 snapshot.close()
 for name in ('install.sh','install-target.sh','install-dependencies.sh','preseed.cfg'):
     shutil.copyfile(source_root/'project/packaging/debian'/name,p/name)
+shutil.copyfile(source_root/'project/tools/ensure_debian_sources.py',p/'ensure-debian-sources.py')
 shutil.copyfile(root/'installer/black-boot.py',p/'black-boot.py')
 # Start-up splash shown by Plymouth before the kiosk (black when absent).
 if (root/'installer/boot-splash.png').is_file():shutil.copyfile(root/'installer/boot-splash.png',p/'boot-splash.png')

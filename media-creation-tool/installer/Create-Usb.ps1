@@ -145,7 +145,7 @@ set timeout=3
 set color_normal=white/black
 set color_highlight=black/white
 menuentry "Install MIPSdvr" {
- linux /live/vmlinuz boot=live components toram=filesystem.squashfs username=tivo hostname=opentivo-installer quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0 logo.nologo plymouth.enable=0 @MEDIA_ID@ ---
+ linux /live/vmlinuz boot=live components toram=filesystem.squashfs username=tivo hostname=mipsdvr-installer quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0 logo.nologo plymouth.enable=0 @MEDIA_ID@ ---
  initrd /live/initrd-opentivo.img
 }
 menuentry "Restart" { reboot }
