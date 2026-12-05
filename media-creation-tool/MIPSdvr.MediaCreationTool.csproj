@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework>
     <UseWPF>true</UseWPF><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MIPSdvr Media Creation Tool</AssemblyName><RootNamespace>MIPSdvrMedia</RootNamespace>
-    <Version>0.1.4</Version><ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.1.5</Version><ApplicationManifest>app.manifest</ApplicationManifest>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract><DebugType>none</DebugType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>

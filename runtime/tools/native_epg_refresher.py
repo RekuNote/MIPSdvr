@@ -48,6 +48,24 @@ def session_executor(data,execute,lease):
     return run
 
 
+def wait_for_startup(data,lease,stop,seconds=30*60):
+    """A timeout defers refresh; it never authorizes a concurrent boot writer."""
+    from dvr_lineup import startup_complete
+    deadline=time.monotonic()+seconds
+    while not stop.is_set():
+        try:
+            current=json.loads((data/'viewer-session.json').read_text())
+            if not current.get('running') or current.get('session_id')!=lease:return False
+        except (OSError,ValueError):return False
+        if startup_complete(data,lease):return True
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            print('OPENTE3_NATIVE_EPG_STARTUP_WAIT_EXPIRED deferred=1',flush=True)
+            return False
+        if stop.wait(min(15,remaining)):return False
+    return False
+
+
 def snapshot(path):
     """Read-only copy of a live WAL database (the firmware keeps it open)."""
     folder=Path(tempfile.mkdtemp(prefix='opente3-epg-'))
@@ -198,18 +216,11 @@ def main():
     lease=sys.argv[1] if len(sys.argv)>1 else None
     source=configured_source('api');last=None
     if stopping.wait(90):return  # let the UI settle
-    # Never write PgDb while the startup import is still running: concurrent
-    # tivosh transactions fail with TV_TM_ACTIVE_LOCK_CONFLICT and end the boot.
-    deadline=time.monotonic()+30*60
-    while time.monotonic()<deadline:
-        try:
-            session=DATA/'linuxfs/sessions'/json.loads((DATA/'viewer-session.json').read_text())['session_id']
-            if not (session/'etc/opente3-native-epg-startup.tcl').is_file():break
-            if 'OPENTE3_NATIVE_EPG_COMPLETE' in (session/'process.log').read_text(errors='replace'):break
-        except (OSError,ValueError,KeyError):pass
-        if stopping.wait(15):return
-    if stopping.wait(30):return
+    # Both channel creation and EPG import must be finished, including when no
+    # EPG file was prepared. Expiry is not permission to race original writers.
     if lease is None:lease=json.loads((DATA/'viewer-session.json').read_text())['session_id']
+    if not wait_for_startup(DATA,lease,stopping):return
+    if stopping.wait(30):return
     execute_in_session=session_executor(DATA,execute,lease)
     from dvr_lineup import ensure_merged,SessionChanged as LineupSessionChanged
     while not stopping.is_set():

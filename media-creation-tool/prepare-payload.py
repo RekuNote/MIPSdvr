@@ -47,7 +47,7 @@ if reservations.is_file():
     issued=json.loads(reservations.read_text(encoding='utf-8'))['releases']
     highest=max((item['release_sequence'] for item in issued),default=0)
     if highest>previous.get('release_sequence',0):sequence=max(sequence,highest+1)
-version={'version':'0.1.4+'+fingerprint.hexdigest()[:12],'source_fingerprint':fingerprint.hexdigest(),'release_sequence':max(1,sequence)}
+version={'version':'0.1.5+'+fingerprint.hexdigest()[:12],'source_fingerprint':fingerprint.hexdigest(),'release_sequence':max(1,sequence)}
 build['version']=version['version']
 for target in (p/'version.json',source_root/'project/resources/version.json'):
     target.write_text(json.dumps(version,indent=2)+'\n',encoding='utf-8',newline='\n')

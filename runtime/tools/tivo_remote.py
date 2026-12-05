@@ -7,9 +7,11 @@ from pathlib import Path
 
 KEYS = {'UP', 'DOWN', 'LEFT', 'RIGHT', 'SELECT', 'TIVO', 'NOWSHOWING', 'GUIDE',
         'LIVETV', 'CLEAR', 'ENTER', 'PLAY', 'PAUSE', 'CHANNELUP', 'CHANNELDOWN',
-        'INFO', 'EXIT', 'RED', 'GREEN', 'YELLOW', 'BLUE', 'RECORD', 'FORWARD', 'REVERSE', 'REPLAY', 'ADVANCE', 'THUMBSUP', 'THUMBSDOWN', 'FPSTOP','SLOW','ZOOM'}
+        'INFO', 'EXIT', 'RED', 'GREEN', 'YELLOW', 'BLUE', 'RECORD', 'FORWARD', 'REVERSE', 'REPLAY', 'ADVANCE', 'THUMBSUP', 'THUMBSDOWN', 'FPSTOP','SLOW','ZOOM','WINDOW'}
 KEYS.update({'ACTION_A', 'ACTION_B', 'ACTION_C', 'ACTION_D'})
 KEYS.update(f'NUM{number}' for number in range(10))
+# The UI calls this button Zoom; the original TCP remote names it WINDOW.
+WIRE_KEYS = {'ZOOM':'WINDOW'}
 
 
 class RemoteControl:
@@ -60,7 +62,7 @@ class RemoteControl:
             self.connection = socket.create_connection(('127.0.0.1', self.port), timeout=self.timeout)
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            self.connection.sendall(f'IRCODE {key}\r\n'.encode('ascii'))
+            self.connection.sendall(f'IRCODE {WIRE_KEYS.get(key,key)}\r\n'.encode('ascii'))
             # Drain unsolicited channel status without waiting for a reply.
             # A close/reset here never causes a replay: delivery is ambiguous.
             self._drain_status()
@@ -86,7 +88,7 @@ def send(keys, port=31339):
         return
     with socket.create_connection(('127.0.0.1', port), timeout=5) as connection:
         for key in values:
-            connection.sendall(f'IRCODE {key}\r\n'.encode('ascii'))
+            connection.sendall(f'IRCODE {WIRE_KEYS.get(key,key)}\r\n'.encode('ascii'))
             time.sleep(0.15)
 
 

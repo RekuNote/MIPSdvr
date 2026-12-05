@@ -1,8 +1,10 @@
 """Provider edits must reach native banner keys despite full future coverage."""
 from pathlib import Path
-import sys,unittest
+import json,sys,tempfile,unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import native_epg_refresher as epg
+import dvr_lineup as lineup
 
 class CurrentRefresh(unittest.TestCase):
     def test_covered_visible_channel_is_reimported_after_provider_changes(self):
@@ -15,5 +17,58 @@ class CurrentRefresh(unittest.TestCase):
     def test_unknown_selection_retains_coverage_repairs_and_ignores_subchannels(self):
         entries=[{'number':(1,0)},{'number':(2,0)},{'number':(3,1)}]
         self.assertEqual(epg.current_refresh_numbers(entries,{2:9999999},set(),1000),[1])
+
+
+class StartupWait(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.data=Path(self.temp.name);self.session=self.data/'linuxfs/sessions/owned-session'
+        (self.session/'etc').mkdir(parents=True)
+        self.view('owned-session');self.clock=0;self.waits=[];self.cancel=False
+        (self.session/'firmware.log').write_text('TOTAL for myworld\n')
+        (self.session/'process.log').write_text('')
+        lineup._startup_confirmed.clear()
+
+    def view(self,lease):
+        (self.data/'viewer-session.json').write_text(json.dumps({'running':True,'session_id':lease}))
+
+    def wait(self,change=None,seconds=30):
+        outer=self
+        class Stop:
+            def is_set(self):return outer.cancel
+            def wait(self,delay):
+                outer.waits.append(delay);outer.clock+=delay
+                if change:change(len(outer.waits))
+                return outer.cancel
+        with patch.object(epg.time,'monotonic',side_effect=lambda:self.clock),\
+             patch.object(lineup,'_execute_live',side_effect=AssertionError('No native SQL during incomplete startup')):
+            return epg.wait_for_startup(self.data,'owned-session',Stop(),seconds)
+
+    def test_timeout_before_ui_is_safe_defer_even_without_epg(self):
+        self.assertFalse(self.wait());self.assertEqual(self.waits,[15,15])
+
+    def test_prepared_epg_without_complete_never_becomes_ready_on_timeout(self):
+        (self.session/'etc/opente3-native-epg-startup.tcl').write_text('# prepared')
+        (self.session/'firmware.log').write_text('TOTAL for myworld\nTOTAL for uilauncher\n')
+        self.assertFalse(self.wait());self.assertEqual(self.waits,[15,15])
+
+    def test_epg_completion_and_ui_are_both_required_before_refresh(self):
+        (self.session/'etc/opente3-native-epg-startup.tcl').write_text('# prepared')
+        def advance(count):
+            if count==1:(self.session/'process.log').write_text('OPENTE3_NATIVE_EPG_COMPLETE stations=2 programmes=4\n')
+            if count==2:(self.session/'firmware.log').write_text('TOTAL for myworld\nTOTAL for uilauncher\n')
+        self.assertTrue(self.wait(advance,seconds=45));self.assertEqual(self.waits,[15,15])
+
+    def test_no_epg_setup_refreshes_once_original_ui_is_ready(self):
+        (self.session/'firmware.log').write_text('TOTAL for myworld\nTOTAL for uilauncher\n')
+        self.assertTrue(self.wait());self.assertEqual(self.waits,[])
+
+    def test_replaced_runtime_never_accepts_old_startup(self):
+        self.assertFalse(self.wait(lambda count:self.view('replacement')))
+        self.assertEqual(self.waits,[15])
+
+    def test_teardown_stop_defers_without_mutating(self):
+        def stop(count):self.cancel=True
+        self.assertFalse(self.wait(stop));self.assertEqual(self.waits,[15])
 
 if __name__=='__main__':unittest.main()

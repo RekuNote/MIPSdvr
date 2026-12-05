@@ -2,6 +2,10 @@
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
+import io
+import json
+import os
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 import threading
@@ -9,7 +13,79 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from art_crop import crop_4x3,ranked_browse_crop,VERSION
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import urljoin,urlsplit
+from urllib.request import Request, urlopen,build_opener,HTTPRedirectHandler
+
+
+def _public_logo_url(base,value):
+    """Provider branding is public; never carry account/query credentials."""
+    candidate=urljoin(base,value);origin=urlsplit(base);target=urlsplit(candidate)
+    if (target.scheme not in ('http','https') or target.username or target.password or
+            target.query or target.fragment or (target.scheme,target.netloc.lower())!=
+            (origin.scheme,origin.netloc.lower())):raise ValueError('Provider logo origin differs')
+    return candidate
+
+
+class _LogoLinks(HTMLParser):
+    def __init__(self):
+        super().__init__();self.icons=[];self.manifests=[]
+    def handle_starttag(self,tag,attrs):
+        if tag.lower()!='link':return
+        row=dict(attrs);rel=set((row.get('rel') or '').lower().split());href=row.get('href')
+        if not href:return
+        if rel&{'icon','apple-touch-icon','apple-touch-icon-precomposed'}:self.icons.append(href)
+        if 'manifest' in rel:self.manifests.append(href)
+
+
+def _fetch_provider_logo(server):
+    """Read the configured web client's real icon, bounded and unauthenticated."""
+    server=_public_logo_url(server.rstrip('/')+'/',server.rstrip('/')+'/')
+    class Redirect(HTTPRedirectHandler):
+        def redirect_request(self,req,fp,code,msg,headers,newurl):
+            _public_logo_url(server,newurl)
+            return super().redirect_request(req,fp,code,msg,headers,newurl)
+    opener=build_opener(Redirect());deadline=time.monotonic()+8
+    def read(url,limit):
+        url=_public_logo_url(server,url);remaining=deadline-time.monotonic()
+        if remaining<=0:raise TimeoutError('Provider branding read expired')
+        # Deliberately do not use Jellyfin.client headers, token or cookies.
+        with opener.open(Request(url,headers={'User-Agent':'MIPSdvr artwork'}),timeout=min(3,remaining)) as response:
+            final=_public_logo_url(server,response.geturl())
+            chunks=[];length=0;reader=getattr(response,'read1',response.read)
+            while length<=limit:
+                if time.monotonic()>=deadline:raise TimeoutError('Provider branding read expired')
+                chunk=reader(min(65536,limit+1-length))
+                if not chunk:break
+                chunks.append(chunk);length+=len(chunk)
+            data=b''.join(chunks)
+            if len(data)>limit:raise ValueError('Provider branding exceeds bound')
+            return data,final
+    html,page=read(urljoin(server,'web/index.html'),262144)
+    links=_LogoLinks();links.feed(html.decode('utf-8',errors='replace'))
+    icons=[]
+    for href in links.icons[:4]:
+        try:icons.append(_public_logo_url(page,href))
+        except ValueError:continue
+    def image(url):
+        from PIL import Image,ImageOps
+        data,_=read(url,524288)
+        with Image.open(io.BytesIO(data)) as opened:
+            if opened.width<1 or opened.height<1 or max(opened.size)>4096:raise ValueError('Provider icon dimensions exceed bound')
+            opened.load();small=ImageOps.contain(opened.convert('RGBA'),(32,32),Image.Resampling.LANCZOS)
+        canvas=Image.new('RGBA',(32,32));canvas.paste(small,((32-small.width)//2,(32-small.height)//2))
+        output=io.BytesIO();canvas.save(output,format='PNG');return output.getvalue()
+    for url in dict.fromkeys(icons):
+        try:return image(url)
+        except (OSError,ValueError):continue
+    for href in links.manifests[:1]:
+        try:
+            manifest,location=read(_public_logo_url(page,href),32768)
+            values=json.loads(manifest).get('icons') or []
+            for row in values[:4]:
+                try:return image(_public_logo_url(location,row['src']))
+                except (OSError,ValueError,KeyError,TypeError):continue
+        except (OSError,ValueError,TypeError,AttributeError):continue
+    raise ValueError('Configured provider has no readable public icon')
 
 
 class Artwork:
@@ -37,6 +113,13 @@ class Artwork:
                 pass
 
             def do_GET(self):
+                provider=re.fullmatch(r'/provider-logo/([0-9a-f]{32})\.png',self.path)
+                if provider:
+                    with owner.lock:data=owner.__dict__.get('provider_logos',{}).get(provider[1],{}).get('data')
+                    if not data:self.send_error(404);return
+                    self.send_response(200);self.send_header('Content-Type','image/png')
+                    self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','private, max-age=3600')
+                    self.end_headers();self.wfile.write(data);return
                 logo=re.fullmatch(r'/channel-logo/([1-9][0-9]{0,4})\.png',self.path)
                 if logo:
                     path=owner.local_logo_root/(logo[1]+'.png')
@@ -79,6 +162,49 @@ class Artwork:
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.port = self.server.server_address[1]
+
+    def provider_logo(self,client,section):
+        """Return cached original provider branding; queue network off UI threads."""
+        server=getattr(client,'url',None)
+        if not isinstance(server,str):return None
+        try:_public_logo_url(server.rstrip('/')+'/',server.rstrip('/')+'/')
+        except ValueError:return None
+        key=hashlib.sha256((section+'\0'+server+'\0'+str(getattr(client,'user_id',''))).encode()).hexdigest()[:32]
+        now=time.monotonic()
+        with self.lock:
+            state=self.__dict__.setdefault('provider_logos',{}).setdefault(key,dict(data=None,checked=-1e9,loading=False))
+            if not state.get('disk_checked'):
+                state['disk_checked']=True
+                try:
+                    cached=self.local_logo_root.parent/'provider-logos'/(key+'.png')
+                    if cached.is_symlink() or cached.stat().st_size>65536:raise ValueError('Invalid cached provider icon')
+                    payload=cached.read_bytes()
+                    from PIL import Image
+                    with Image.open(io.BytesIO(payload)) as icon:
+                        if icon.format!='PNG' or icon.size!=(32,32):raise ValueError('Invalid cached provider icon')
+                        icon.load()
+                    state['data']=payload
+                except (OSError,ValueError):pass
+            refresh_after=86400 if state['data'] else 60
+            if not state['loading'] and now-state['checked']>=refresh_after:
+                state.update(loading=True,checked=now)
+                def fetch():
+                    try:
+                        payload=_fetch_provider_logo(server)
+                        folder=self.local_logo_root.parent/'provider-logos';folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+                        target=folder/(key+'.png');pending=folder/(key+'.'+str(os.getpid())+'.tmp')
+                        with pending.open('wb') as output:os.chmod(pending,0o600);output.write(payload)
+                        pending.replace(target)
+                        with self.lock:state['data']=payload
+                    except (OSError,ValueError):pass
+                    finally:
+                        with self.lock:state['loading']=False
+                try:self.fetchers.submit(fetch)
+                except RuntimeError:state['loading']=False
+            present=bool(state['data'])
+        if not present:return None
+        return dict(type='image',imageType='partnerSourceLogo',width=32,height=32,
+                    imageUrl=f'http://10.0.2.2:{self.port}/provider-logo/{key}.png')
 
     def register_media(self, kind, item_id):
         """Music & Photos: a Jellyfin photo (full screen JPEG) or audio track

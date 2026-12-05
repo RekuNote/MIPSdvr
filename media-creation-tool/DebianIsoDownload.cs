@@ -27,7 +27,7 @@ public sealed class DebianIsoDownloader : IDisposable
         if(minimumBytes<1||maximumBytes<minimumBytes||reserveBytes<0)throw new ArgumentOutOfRangeException(nameof(minimumBytes));
         this.minimumBytes=minimumBytes;this.maximumBytes=maximumBytes;this.reserveBytes=reserveBytes;this.availableSpace=availableSpace;
         http=new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("MIPSdvr-Media-Creation-Tool/0.1.4");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("MIPSdvr-Media-Creation-Tool/0.1.5");
     }
 
     static long FreeSpace(string path)=>new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace;

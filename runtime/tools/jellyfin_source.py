@@ -19,7 +19,7 @@ from jellyfin_catalog import Jellyfin, load_local_config
 
 
 FIELDS = 'Overview,DateCreated,ChildCount,RecursiveItemCount,UserData,ProviderIds,Genres'
-LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount'
+LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount,PlayAccess'
 TYPES = {
     'Movie': 'MediaBrowser.Controller.Entities.Movies.Movie',
     'Series': 'MediaBrowser.Controller.Entities.TV.Series',
@@ -50,6 +50,55 @@ class ApiSource:
         self.client = client
         self.library_cache = None
         self.libraries = None
+        self._episode_lock=threading.Lock()
+        self._episode_states={}
+        self._episode_pool=None
+
+    def close_catalog(self,wait=True):
+        if self._episode_pool is not None:self._episode_pool.shutdown(wait=wait,cancel_futures=True)
+
+    def episode_count(self,series_id):
+        if self.library_cache is None:return None
+        try:return self.library_cache.series_episode_count(series_id)
+        except (OSError,sqlite3.Error):return None
+
+    def episode_page(self,series_id,offset,limit):
+        """Known episodes stay visible while one bounded background read retries."""
+        cached=self.cached_page(offset,limit,series_id=series_id)
+        if cached and not cached.get('Pending'):return cached
+        key=uuid.UUID(str(series_id)).hex,self.library_signature(),offset,limit
+        now=time.monotonic();started=[]
+        with self._episode_lock:
+            state=self._episode_states.setdefault(key,dict(value=None,future=None,retry=0,updated=0))
+            future=state['future']
+            if future is not None and future.done():
+                try:state.update(value=future.result(),retry=0,updated=now)
+                except (OSError,ValueError,concurrent.futures.CancelledError):state['retry']=now+3
+                state['future']=None
+            if state['future'] is None and now>=state['retry'] and (
+                    state['value'] is None or now-state['updated']>=300):
+                if self._episode_pool is None:
+                    self._episode_pool=concurrent.futures.ThreadPoolExecutor(max_workers=2,thread_name_prefix='Series episodes')
+                state['future']=self._episode_pool.submit(self.library_page,offset,limit,series_id=series_id,_timeout=15)
+                started.append(state['future'])
+            for old in list(self._episode_states):
+                if len(self._episode_states)<=32:break
+                prior=self._episode_states[old]
+                if old!=key and (prior['future'] is None or prior['future'].done() or prior['future'].cancel()):
+                    self._episode_states.pop(old)
+        if started and not (cached and cached.get('Items')):
+            concurrent.futures.wait(started,timeout=.2)
+        with self._episode_lock:
+            future=state['future']
+            if future is not None and future.done():
+                try:state.update(value=future.result(),retry=0,updated=time.monotonic())
+                except (OSError,ValueError,concurrent.futures.CancelledError):state['retry']=time.monotonic()+3
+                state['future']=None
+            pending=state['future'] is not None or state['retry']>0 or state['value'] is None
+            result=state['value'] or cached
+            if result is None:
+                result=dict(Items=[],TotalRecordCount=max(1,self.episode_count(series_id) or 0),StartIndex=offset)
+            return {**result,'Pending':pending or bool(result.get('Pending'))}
 
     def enable_library_cache(self):
         from jellyfin_library_cache import LibraryCache
@@ -159,6 +208,7 @@ class ApiSource:
         if offset < 0:
             raise ValueError('Negative page offset')
         if _timeout is None:
+            if series_id:return self.episode_page(series_id,offset,limit)
             cached=self.cached_page(offset,limit,kinds=kinds,series_id=series_id)
             if cached is not None:return cached
         if self.libraries is not None and _library_id is None:
@@ -170,7 +220,7 @@ class ApiSource:
         params = dict(userId=self.client.user_id, recursive='true',
                       includeItemTypes='Episode' if series_id else ','.join(kinds or ('Movie', 'Series')),
                       startIndex=offset, limit=limit, fields=LIBRARY_FIELDS,
-                      enableUserData='false', sortBy='SortName', sortOrder='Ascending',
+                      enableUserData='true', sortBy='SortName', sortOrder='Ascending',
                       enableTotalRecordCount='true' if _scan_total is None else 'false')
         excluded = self.dvr_identities(_timeout=_timeout) if _timeout else self.dvr_identities()
         if excluded:
@@ -180,7 +230,13 @@ class ApiSource:
             params['parentId'] = uuid.UUID(series_id).hex
             params['sortBy'] = 'ParentIndexNumber,IndexNumber,SortName'
         page=self.client.get('Items', **params, **({'_timeout':_timeout} if _timeout else {}))
+        if series_id and (not isinstance(page,dict) or not isinstance(page.get('Items'),list)):
+            raise ValueError('Episode listing is incomplete')
         if _scan_total is not None:page['TotalRecordCount']=_scan_total
+        if series_id and not page.get('Items'):
+            expected=self.episode_count(series_id)
+            if int(page.get('TotalRecordCount') or 0)>offset or offset==0 and expected is not None and expected>0:
+                raise ValueError('Episode listing is temporarily incomplete')
         self.remember_page(page,offset,kinds,series_id,_library_id)
         if not series_id and _scan_total is None:
             # Until the local index has this page (it filters exactly), drop
@@ -450,6 +506,9 @@ class MultiSource:
 
     def close_catalog(self,wait=True):
         for pool in self._catalog_pools.values():pool.shutdown(wait=wait,cancel_futures=True)
+        for _,source in self.sources:
+            close=getattr(source,'close_catalog',None)
+            if close:close(wait=wait)
         pool=getattr(self,'_dvr_pool',None)
         if pool is not None:pool.shutdown(wait=wait,cancel_futures=True)
 
@@ -509,7 +568,7 @@ class MultiSource:
                 missing.append((section,source));continue
             used=True;pending|=cached['Pending'];total+=cached['TotalRecordCount']
             values.extend(self._mark(section,source,cached['Items']))
-            if series_id and cached['Pending'] and len(cached['Items'])<offset+limit:
+            if series_id and cached['Pending']:
                 missing.append((section,source))
         if not used:
             return self._network_catalog_page(operation,offset,limit,text=text,kinds=kinds,series_id=series_id)
@@ -517,7 +576,9 @@ class MultiSource:
             # No network wait is charged to a request with usable disk data.
             network=self._network_catalog_page(operation,0,offset+limit,text=text,kinds=kinds,
                                                series_id=series_id,sources=missing,wait_budget=0)
-            values.extend(network['Items']);total+=network['TotalRecordCount'];pending|=network['Pending']
+            values.extend(network['Items'])
+            total=max(total,network['TotalRecordCount']) if series_id else total+network['TotalRecordCount']
+            pending|=network['Pending']
         unique={(i.get('_server'),i['Id']):i for i in values}
         values=list(unique.values())
         if not series_id:
@@ -544,7 +605,7 @@ class MultiSource:
             rows=list(seed);total=None;began=time.monotonic()
             # This longer deadline is used only by background catalog workers;
             # native replies still use the shared short catalog_budget above.
-            timeout=getattr(source,'catalog_request_timeout',None)
+            timeout=15 if series_id else getattr(source,'catalog_request_timeout',None)
             network={'_timeout':timeout} if timeout else {}
             library={'kinds':kinds,**({'series_id':series_id} if series_id else {})}
             while len(rows)<wanted:
@@ -553,6 +614,9 @@ class MultiSource:
                       source.library_page(len(rows),size,**library,**network))
                 chunk=page.get('Items') or []
                 total=int(page.get('TotalRecordCount') or 0)
+                if series_id and not chunk and total==0 and state['rows']:
+                    known=getattr(source,'episode_count',lambda _:None)(series_id)
+                    if known!=0:raise ValueError('Episode refresh did not confirm the known list')
                 rows.extend(chunk)
                 # Publish each fetched prefix, even if later pages are slow.
                 # A failure on page two must not discard page one's titles.

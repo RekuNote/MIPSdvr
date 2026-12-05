@@ -16,13 +16,34 @@ def visible(pixels):
 class StartupFrames:
     def __init__(self,first_run=False):
         self.first_run=first_run;self.released=False;self.held=0
+        self.pending={}
 
-    def accept(self,pixels,size,owner,owners,boundary):
+    def eligible(self,size,owner,owners,boundary):
+        silicon=owner in owners.silicon and boundary==1 and size in ((1280,720),(720,480))
+        return silicon if self.first_run else silicon or owner in owners.hd and size==(1280,720)
+
+    def accept(self,pixels,size,owner,owners,boundary,context=None):
         if self.released:return True
-        eligible=(owner in owners.silicon and boundary==1 if self.first_run else
-                  owner in owners.hd and size==(1280,720))
-        if eligible and visible(pixels):
+        shown=visible(pixels)
+        if self.eligible(size,owner,owners,boundary) and shown:
             self.released=True
+            self.pending.clear()
             return True
+        # A complete draw can arrive before the logger identifies its owner.
+        # Keep immutable copies only: the producer may reuse its heap after ACK.
+        # At most one HD and one completed SiHost candidate are retained.
+        kind='silicon' if boundary==1 and size in ((1280,720),(720,480)) else 'hd' if not self.first_run and size==(1280,720) else None
+        if shown and kind:self.pending[kind]=(bytes(pixels),size,owner,boundary,context)
         self.held+=1
         return False
+
+    def retry(self,owners):
+        """Release only after actual role discovery, never after a deadline."""
+        for kind in ('hd','silicon'):
+            candidate=self.pending.get(kind)
+            if candidate is not None:
+                pixels,size,owner,boundary,context=candidate
+                if self.eligible(size,owner,owners,boundary):
+                    self.released=True;self.pending.clear()
+                    return candidate
+        return None

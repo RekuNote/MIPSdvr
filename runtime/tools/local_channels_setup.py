@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import socketserver
@@ -29,6 +30,7 @@ CACHE=Path('/var/cache/opentivo-local-channels')
 PUBLIC=Path('/run/opentivo-local-channels')
 DATA=Path('/var/lib/opente3')
 ENGINE='opentivo-local-channels.service'
+ENGINE_UNIT=Path('/etc/systemd/system')/ENGINE
 BASE='http://127.0.0.1:8097'
 MAX_SOURCES=32
 COUNTRY=Path('/etc/opentivo/country')
@@ -110,11 +112,67 @@ class Manager:
         self.runner=runner or self._run;self.api_factory=api_factory;self.status_value={};self.worker=None
         self._publish('ready' if self.values.get('installed') else 'not-installed',False,
                       'Local Channels is ready.' if self.values.get('installed') else 'Local Channels support is not installed.')
-        if start_worker:
+        if start_worker:self.start_worker()
+
+    def start_worker(self):
+        with self.lock:
+            if self.worker is not None:return
             self.worker=threading.Thread(target=self._work,name='Local Channels configuration',daemon=True);self.worker.start()
             if self.values.get('installed') and (self.values.get('pending_delete') or
                     self.values.get('revision',0)>self.values.get('applied_revision',0)):
                 self.changed.set()
+
+    def migrate_probe_guard_on_start(self):
+        """Adopt the bounded probe on a stable owned service before IPC/workers.
+
+        The signed updater restarts this helper after committing the new
+        application. Constructors and read-only Manager users never restart
+        services; pending edits retain their existing authorized worker path.
+        """
+        with self.lock:
+            if (not self.values.get('installed') or self.worker is not None or
+                    self.changed.is_set() or self.install_requested or self.values.get('pending_delete') or
+                    self.values.get('revision',0)!=self.values.get('applied_revision',0) or
+                    read_json(self.path,self.values)!=self.values):return False
+            phase=read_json(Path('/run/opentivo-update/state.json'),{}).get('phase')
+            if phase in ('validating','copying','preparing','installing','finalizing'):return False
+            if (ENGINE_UNIT.is_symlink() or not ENGINE_UNIT.is_file() or
+                    ENGINE_UNIT.stat().st_uid!=0 or ENGINE_UNIT.stat().st_mode&0o022):return False
+            original=ENGINE_UNIT.read_text()
+            try:
+                config=configparser.ConfigParser(interpolation=None)
+                config.read_string(original);service=config['Service']
+                args=shlex.split(service.get('ExecStart',''))
+                before='--ffmpeg /usr/bin/ffmpeg '
+                after='--ffmpeg '+str(self.root/'bin/ffmpeg')+' '
+                encoder=args[args.index('--ffmpeg')+1]
+                expected=['/usr/bin/jellyfin','--datadir',str(self.root/'server'),'--configdir',str(self.root/'config'),
+                          '--cachedir',str(self.cache),'--logdir',str(self.root/'log'),'--webdir','/usr/share/jellyfin/web',
+                          '--ffmpeg',encoder,'--nowebclient']
+                if (service.get('User')!='opentivo-local-channels' or service.get('Group')!='opentivo-local-channels' or
+                        args!=expected or encoder not in ('/usr/bin/ffmpeg',str(self.root/'bin/ffmpeg'))):return False
+            except (KeyError,ValueError,IndexError,configparser.Error):return False
+            if encoder!='/usr/bin/ffmpeg':
+                self.install_probe_tools()
+                return False
+            if original.count(before)!=1:return False
+            updated=original.replace(before,after,1)
+            self._publish('service',True,'Configuring Local Channels media tools.',45)
+            try:self._start_engine(expected_unit=original)
+            except Exception:
+                # A failed restart must not leave a guarded-looking unit
+                # while an old process still uses the unbounded binary.
+                # Restore only our exact replacement, never a foreign edit.
+                if not ENGINE_UNIT.is_symlink() and ENGINE_UNIT.read_text()==updated:
+                    pending=ENGINE_UNIT.with_name(ENGINE_UNIT.name+'.'+secrets.token_hex(5)+'.new')
+                    try:
+                        with pending.open('x') as output:os.chmod(pending,0o644);output.write(original);output.flush();os.fsync(output.fileno())
+                        os.replace(pending,ENGINE_UNIT)
+                        self.runner(['systemctl','daemon-reload'],timeout=30)
+                    finally:pending.unlink(missing_ok=True)
+                raise
+            self._publish('ready',False,'Local Channels is ready.',100)
+            return True
 
     def _persist(self):atomic(self.path,self.values)
 
@@ -215,6 +273,53 @@ class Manager:
             if created and mask.is_symlink() and os.readlink(mask)=='/dev/null':mask.unlink()
             self.runner(['systemctl','daemon-reload'],timeout=30)
 
+    def install_probe_tools(self):
+        """Install trusted sibling launchers; the caller owns any engine restart."""
+        import pwd
+        if not Path(__file__).with_name('local_probe_guard.py').is_file():
+            raise LocalChannelsError('The local media tools are unavailable.')
+        account=pwd.getpwnam('opentivo-local-channels')
+        slots=self.cache/'probe-slots'
+        if slots.is_symlink():raise LocalChannelsError('The local media tools need attention.')
+        slots.mkdir(mode=0o700,parents=True,exist_ok=True);os.chown(slots,account.pw_uid,account.pw_gid);slots.chmod(0o700)
+        folder=self.root/'bin'
+        if folder.is_symlink():raise LocalChannelsError('The local media tools need attention.')
+        folder.mkdir(mode=0o755,exist_ok=True);os.chown(folder,0,0);folder.chmod(0o755)
+        encoder=folder/'ffmpeg'
+        if encoder.is_symlink():
+            if os.readlink(encoder)!='/usr/bin/ffmpeg':raise LocalChannelsError('The local media tools need attention.')
+        elif encoder.exists():raise LocalChannelsError('The local media tools need attention.')
+        else:encoder.symlink_to('/usr/bin/ffmpeg')
+        probe=folder/'ffprobe'
+        if probe.is_symlink():raise LocalChannelsError('The local media tools need attention.')
+        content='#!/bin/sh\nexec /usr/bin/python3 /opt/opente3/project/tools/local_probe_guard.py "$@"\n'
+        if probe.exists() and probe.read_text()==content:probe.chmod(0o755);os.chown(probe,0,0);return
+        pending=folder/('ffprobe.'+secrets.token_hex(5)+'.new')
+        try:
+            with pending.open('x') as output:
+                os.chmod(pending,0o755);os.chown(pending,0,0);output.write(content);output.flush();os.fsync(output.fileno())
+            os.replace(pending,probe)
+        finally:pending.unlink(missing_ok=True)
+
+    def _start_engine(self,expected_unit=None):
+        """Migrate the owned probe path during an authorized settings operation."""
+        self.install_probe_tools()
+        original=ENGINE_UNIT.read_text();before='--ffmpeg /usr/bin/ffmpeg '
+        if expected_unit is not None and (ENGINE_UNIT.is_symlink() or original!=expected_unit):
+            raise LocalChannelsError('The local media service changed during startup.')
+        after='--ffmpeg '+str(self.root/'bin/ffmpeg')+' '
+        if after not in original:
+            if original.count(before)!=1:raise LocalChannelsError('The local media service needs attention.')
+            updated=original.replace(before,after,1)
+            pending=ENGINE_UNIT.with_name(ENGINE_UNIT.name+'.'+secrets.token_hex(5)+'.new')
+            try:
+                with pending.open('x') as output:os.chmod(pending,0o644);output.write(updated);output.flush();os.fsync(output.fileno())
+                os.replace(pending,ENGINE_UNIT)
+            finally:pending.unlink(missing_ok=True)
+            self.runner(['systemctl','daemon-reload'],timeout=30)
+            self.runner(['systemctl','restart',ENGINE],timeout=60)
+        else:self.runner(['systemctl','start',ENGINE],timeout=60)
+
     def _configure_engine(self):
         import pwd
         from local_channels import engine_unit
@@ -242,7 +347,8 @@ class Manager:
 <LocalNetworkSubnets><string>127.0.0.0/8</string></LocalNetworkSubnets>
 <LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses></NetworkConfiguration>''')
         os.chown(network,account.pw_uid,account.pw_gid);os.chmod(network,0o600)
-        unit=Path('/etc/systemd/system')/ENGINE;unit.write_text(engine_unit());unit.chmod(0o644)
+        self.install_probe_tools()
+        unit=ENGINE_UNIT;unit.write_text(engine_unit());unit.chmod(0o644)
         self.runner(['systemctl','daemon-reload'],timeout=30)
         self.runner(['systemctl','enable',ENGINE],timeout=30)
         self.runner(['systemctl','restart',ENGINE],timeout=60)
@@ -322,6 +428,23 @@ class Manager:
         if api is None:
             credentials=read_json(self.root/'credentials.json',{});api=self.api_factory(credentials['admin_token'])
         with self.lock:snapshot=copy.deepcopy(self.values)
+        # Preserve the backend's per-tuner guide scopes, channel mappings and
+        # stream headers/options when editing an existing source. Defaults are
+        # only for new sources. Validate every owned ID before any mutations.
+        existing={'streams':{},'epg':{}}
+        if any(row.get('backend_id') for kind in existing for row in snapshot[kind]):
+            configured=api.call('System/Configuration/livetv')
+            for kind,field in (('streams','TunerHosts'),('epg','ListingProviders')):
+                owned={row['backend_id'] for row in snapshot[kind] if row.get('backend_id')}
+                if len(owned)!=sum(bool(row.get('backend_id')) for row in snapshot[kind]):
+                    raise LocalChannelsError('The existing sources need attention.')
+                for provider in configured.get(field) or []:
+                    identifier=provider.get('Id')
+                    if identifier in owned:
+                        if identifier in existing[kind]:raise LocalChannelsError('The existing sources need attention.')
+                        existing[kind][identifier]=provider
+                if set(existing[kind])!=owned:
+                    raise LocalChannelsError('An existing source is unavailable. Try again shortly.')
         for row in snapshot['pending_delete']:
             api.call('LiveTv/'+('TunerHosts' if row['kind']=='streams' else 'ListingProviders'),'DELETE',id=row['id'])
             with self.lock:
@@ -329,9 +452,14 @@ class Manager:
         for kind in ('streams','epg'):
             for row in snapshot[kind]:
                 endpoint='LiveTv/'+('TunerHosts' if kind=='streams' else 'ListingProviders')
-                payload=(dict(Type='m3u',Url=self._stream_url(row),FriendlyName=row['name'],TunerCount=0,
-                              AllowStreamSharing=True,AllowHWTranscoding=False,IgnoreDts=True)
-                         if kind=='streams' else dict(Type='xmltv',Path=row['url'],EnableAllTuners=True))
+                if row.get('backend_id'):
+                    payload=copy.deepcopy(existing[kind][row['backend_id']])
+                    if kind=='streams':payload.update(Type='m3u',Url=self._stream_url(row),FriendlyName=row['name'])
+                    else:payload['Path']=row['url']
+                elif kind=='streams':
+                    payload=dict(Type='m3u',Url=self._stream_url(row),FriendlyName=row['name'],TunerCount=0,
+                                 AllowStreamSharing=True,AllowHWTranscoding=False,IgnoreDts=True)
+                else:payload=dict(Type='xmltv',Path=row['url'],EnableAllTuners=True)
                 if row.get('backend_id'):payload['Id']=row['backend_id']
                 answer=api.call(endpoint,'POST',payload,validateListings='false',validateLogin='false')
                 backend=answer.get('Id') or row.get('backend_id')
@@ -386,10 +514,10 @@ class Manager:
                 if install:
                     if not self.values.get('installed'):
                         self._install_packages();self._configure_engine()
-                    else:self.runner(['systemctl','start',ENGINE],timeout=60)
+                    else:self._start_engine()
                     api=self._provision()
                 if self.values.get('installed'):
-                    if api is None:self.runner(['systemctl','start',ENGINE],timeout=60)
+                    if api is None:self._start_engine()
                     self._apply(api)
                 if not self.changed.is_set():self._publish('ready',False,'Local Channels is ready.',100)
             except Exception as error:
@@ -416,7 +544,10 @@ def main():
     import pwd
     from linux_host import runtime_account
     account=runtime_account();PUBLIC.mkdir(parents=True,exist_ok=True);os.chown(PUBLIC,0,account.pw_gid);PUBLIC.chmod(0o750)
-    manager=Manager();path=PUBLIC/'control.sock'
+    manager=Manager(start_worker=False)
+    try:manager.migrate_probe_guard_on_start()
+    except Exception:manager._publish('error',False,'Local Channels media tools could not start. Try refreshing Local Channels.')
+    manager.start_worker();path=PUBLIC/'control.sock'
     if path.exists():
         if not path.is_socket():raise SystemExit('Local Channels socket path is not a socket')
         path.unlink()

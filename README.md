@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: Release 50**
+**Latest public release: 0.1.5 · Release 51**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -16,7 +16,7 @@ Jellyfin supplies the content:
 | --- | --- |
 | Live TV, Guide and mini guide | Jellyfin Live TV channels and programme listings |
 | Browse TV & Movies / On Demand | Movies and series available to your selected Jellyfin accounts and libraries |
-| My Shows | Native DVR recordings and explicitly completed local Jellyfin downloads |
+| My Shows | Native DVR recordings, explicitly completed local Jellyfin downloads and bookmarks you choose to add |
 | Music & Photos | Jellyfin music/photos and enabled PC shares |
 | My Shows → Devices | Videos shared by your PCs |
 
@@ -54,7 +54,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 49 to create installation media. If your USB was created with build 48, recreate it with the current MCT to include the offline setup fix.
+Use MCT build 51 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -62,7 +62,7 @@ Use MCT build 49 to create installation media. If your USB was created with buil
 4. Choose **Create Installer USB**, then boot the appliance PC using the USB drive's UEFI entry.
 5. Follow the installer to connect to the network and install MIPSdvr. A fresh installation uses the selected target disk, so back up its contents first.
 6. Remove the installer USB when prompted and restart. MIPSdvr starts automatically.
-7. Open **Settings → MIPSdvr → Manage Jellyfin Servers** to configure your server accounts and content sources.
+7. Open **Settings**, open the project's settings submenu, then choose **Manage Jellyfin Servers** to configure your server accounts and content sources.
 
 The VHD selected at startup is reused throughout the main interface and Desktop generation. You are not asked to choose it again there.
 
@@ -73,6 +73,8 @@ The optional ISO download uses the supported release at the supplied Debian mirr
 Use the arrow keys to move through the original SD setup menus and on-screen keyboard. **Enter/OK** selects the highlighted item or character. When a letter such as **A** is highlighted, Enter types that letter; select the on-screen **Continue** button to finish the field. You can also type directly with the physical keyboard, use **Backspace** to delete, and **Escape** to return to the previous setup step.
 
 Keyboard navigation, text entry and setup updates remain available while the PC is waiting to connect to Wi-Fi. Build 49 and above preserves the installer's internal connection when disconnected from a network, preventing the reproduced freeze after about a minute. Internet access is still needed to download installation packages and finish installation. This fix does not increase the stated hardware requirements.
+
+Build 51 also corrects a post-install startup race that could leave **Almost there** displayed while menu sounds continued. The display handoff retains completed original menu frames until their firmware process is identified, including on slower systems.
 
 ### USB partition mode
 
@@ -109,7 +111,7 @@ Changing channel starts a new channel buffer. Seeking can briefly expose an inco
 
 ### Channel selection and availability
 
-Use the original **Channel List** settings to make personal channel selections. **Hide Unavailable Channels** can automatically hide channels with unusable streams or inadequate listings, while respecting manual choices. It restores channels it hid itself only after fresh recovery evidence. A Jellyfin outage should not cause the whole lineup to be hidden.
+Use the original **Channel List** settings to make personal channel selections. **Hide Unavailable Channels** can automatically hide channels with unusable streams or inadequate current listings, including channels showing only **To be announced**. A future programme alone does not make a channel currently available. Manual choices are respected, and automatically hidden channels return only after fresh recovery evidence. An incomplete guide refresh or Jellyfin outage should not cause the whole lineup to be hidden.
 
 ## Native DVR and My Shows
 
@@ -131,25 +133,33 @@ Release years are hidden by default and can be enabled in My Shows Options. Artw
 
 `Manual:` is the original firmware's label for manual or live-buffer saves. It is not added to ordinary OnePass or WishList titles by the custom code.
 
-Completed Jellyfin downloads appear alongside recordings in the normal all-recordings view. Some native filtered views retain their original inventory and do not merge those downloads.
+My Shows includes **All**, **Kids**, **TV Series**, **Sports**, **Movies**, **Suggestions**, **Going Away Soon**, **Video Providers**, **Devices** and **Partially Watched**, with visibility controlled by the original settings and supplied genre information. Going Away Soon and Devices appear when relevant content or devices are present. Supported filters also include completed downloads and explicit bookmarks; provider and device views retain their original inventory.
 
 ## On Demand: Browse TV & Movies
 
 On Demand browses the movies and shows available to your configured accounts and selected libraries, rather than adding the entire Jellyfin catalogue to My Shows.
 
-- **Featured**, **Movies** and **TV Shows** use Jellyfin's supplied community rating, with a normalized critic score as the fallback. Unrated entries follow rated titles.
-- **Recently Added** keeps date order; **Top Rated** provides a rating-focused selection.
+- **Featured** recommends available, unwatched titles using the configured Jellyfin account's actual watch history, genre and director preferences, supplied ratings and some variety. History is refreshed in the background at ten-minute intervals. An account without usable history receives a rating-based selection.
+- **Movies**, **TV Shows** and **Top Rated** use Jellyfin's supplied community rating, with a normalized critic score as the fallback. Ratings are compared across the permitted catalogue and servers before choosing the displayed selection; large rating ties no longer fall back to an alphabetical first page. Unrated entries follow rated titles outside Top Rated.
+- **Recently Added** keeps date order; **Top Rated** remains a rating-focused selection.
 - The original three-column grid has larger titled artwork and a details preview. Title-bearing provider images and 4:3 crops aim to keep lettering legible at television viewing distance.
 - Known missing, inaccessible, virtual and unsupported entries are omitted. Empty series are excluded using the available episode counts. Availability can change after browsing.
 - Titles without a usable metadata match can be omitted from these browsable selections.
+- A slow episode request keeps known cached episodes available while it retries. An unfinished or failed request does not become a confirmed empty series.
+
+For a series with available episodes, **Get this show → Bookmark in My Shows** appears above **Create a OnePass**. This adds only the series you select; it does not import your whole On Demand catalogue into My Shows.
 
 ### Playback, information and tracks
 
 Supported On Demand playback uses the original player and programme banner. **Info** opens programme information during supported playback. Audio and subtitle selections are routed to the active renderer where supported by the source.
 
+Playback continues when opening HD menus or the Guide, using the mini player where the original screen provides one.
+
+- With the country set to **United Kingdom**, plain-text subtitles use **Tiresias Screenfont** in bold, loaded from your VHD. Authored subtitle styling, bitmap subtitles and saved track/on-off preferences are preserved.
+
 **Autoplay Next Episode** is available in settings and is off by default. It is intended to continue after natural completion only when an unambiguous next episode is available in the same series, server and selected library.
 
-Autoplay and subtitle behavior across providers still needs further on-device validation. A reported square glyph in subtitles remains unresolved. Do not assume every subtitle format, provider or source version works identically.
+Autoplay and subtitle behavior across providers still need further on-device validation. Do not assume every subtitle format, provider or source version works identically.
 
 ### Download to My Shows
 
@@ -198,7 +208,7 @@ The paired Desktop app supplies an on-screen remote as another input method. A t
 | Live TV From | Choose the Live TV source when multiple servers are configured. |
 | Hide Unavailable Channels | Apply the channel-availability policy described above. |
 | Restart & Refresh Channels | Request an explicit runtime restart and channel refresh. A restart interrupts active playback and splits an in-progress recording. |
-| Connect MIPSdvr Desktop | Open the device pairing flow for the companion. |
+| Desktop pairing | Open the device pairing flow for the companion. |
 | Autoplay Next Episode | Enable the optional On Demand continuation behavior; default off. |
 | Show Battery Percentage | Show battery percentage and level on supported portable PCs, including HD menus and the Guide. The indicator follows modal dimming. |
 | 4K Support (Experimental) | Raise the decoder's resolution limit; default off. It does not promise a 4K interface, 4K source compatibility or 60 fps playback. |
@@ -206,6 +216,8 @@ The paired Desktop app supplies an on-screen remote as another input method. A t
 | Reboot to Linux Desktop | Leave appliance use and reboot into the Linux desktop mode. |
 
 Available menu entries depend on the hardware and configuration. Network and Discovery bar settings are also provided.
+
+Successful settings and subtitle selections use the normal selection sound; genuine failures retain error feedback.
 
 Connected, available HDMI/DisplayPort audio takes priority at startup and when outputs change. Other working audio is the fallback. Route changes preserve the existing volume and mute state.
 
@@ -255,11 +267,11 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is corrected test build 49. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 51. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
-| Full MCT | Build 49 passed bundled-file and signed software-export checks. The unchanged VHD-first interface and Desktop generator retain their build 48 verification. |
+| Full MCT | The current MCT is checked for bundled-file integrity and signed software-update export. The unchanged VHD-first interface and Desktop generator retain their build 48 verification. |
 | Offline USB setup | The original SD Wi-Fi keyboard was tested through repeated setup-page entries and 90 seconds of idle time without an external connection. Text entry and native navigation continued after the network timeout. This was an isolated firmware test; hardware compatibility still varies. |
 | Native DVR | Guide recording, OnePass and auto-recording WishList flows, saved playback and native Live TV controls have on-device evidence. All four native inputs started successfully on the test laptop. |
 | VOD cadence | Steady 24 and 29.97 fps samples had no additional audio drops in their measured intervals. |
@@ -269,10 +281,10 @@ This is a user-test release. The current installer is corrected test build 49. T
 
 Some live feeds still return upstream timeouts or HTTP 503 errors. Slow additional servers can fail to start media, and provider metadata may be incomplete or incorrect. The full Debian ISO was not downloaded during the downloader's validation; metadata checks and controlled offline transfer/checksum tests were used.
 
-Other open limits include long-running DVR reliability and recording endpoints, subtitle behavior and the square glyph, complete autoplay validation, sustained disc-image playback, Desktop's native recording inventory/transfer coverage, and legacy app provisioning.
+Other open limits include long-running DVR reliability and recording endpoints, subtitle compatibility across providers, complete autoplay validation, sustained disc-image playback, Desktop's native recording inventory/transfer coverage, and legacy app provisioning.
 
 A configured frame-rate target, decoded-frame count and physical display refresh are different measurements. Playback retains source cadence where possible; 24 fps content is not automatically converted into genuine 30 or 60 fps material.
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **50**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **51**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.

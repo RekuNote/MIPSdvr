@@ -15,6 +15,8 @@ import jellyfin_ondemand
 import jellyfin_source
 import jellyfin_titles
 import native_recording_metadata
+import native_genres
+import native_download_inventory
 import art_crop
 
 
@@ -35,6 +37,8 @@ importlib.reload(jellyfin_titles)
 importlib.reload(art_crop)
 importlib.reload(jellyfin_artwork)
 importlib.reload(native_recording_metadata)
+importlib.reload(native_genres)
+importlib.reload(native_download_inventory)
 # Provider revision: include local library playback offer entitlements.
 # The live bridge reloads this provider without interrupting the firmware's
 # authenticated socket. Reload its catalog contract at the same boundary.
@@ -133,6 +137,7 @@ class JellyfinMind:
     def handles(self, request_type, request=None):
         if native_dvr() and self.native_downloads().claims(request_type,request):return True
         if request_type in ('episodeGuide1InfoGet','episodeGuide1ContentSearch'):
+            if self.on_demand.handles(request or {}):return True
             values=self._numbers((request or {}).get('collectionId'))
             values+=self._numbers((request or {}).get('contentId'))
             values += [int(v)&0xffffffff for v in (request or {}).get('objectIdAndType',[])]
@@ -854,6 +859,7 @@ class JellyfinMind:
             return self.adapt_response(self.native_downloads().reply(request,body_id))
         kind=request.get('type')
         if kind in ('episodeGuide1InfoGet','episodeGuide1ContentSearch'):
+            if self.on_demand.handles(request):return self.on_demand.reply(request)
             return self.episode_guide_reply(request,body_id)
         if kind=='recordingFilterSearch':
             with self.lock:

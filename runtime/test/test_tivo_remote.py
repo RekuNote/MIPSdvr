@@ -1,10 +1,12 @@
 """Closed remote connections must not consume a later physical press."""
 import socket
 import threading
+import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tivo_remote import RemoteControl
+from tivo_remote import RemoteControl,send
 
 
 class SocketFixture:
@@ -18,6 +20,8 @@ class SocketFixture:
     def setblocking(self, value): pass
     def settimeout(self, value): pass
     def close(self): self.closed = True
+    def __enter__(self):return self
+    def __exit__(self,*unused):self.close()
 
     def sendall(self, value):
         self.sent.append(value)
@@ -96,6 +100,38 @@ class RemoteSocketTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 remote.press('not a remote button')
         connect.assert_not_called()
+
+    def test_zoom_label_sends_the_original_window_code_once(self):
+        connection=SocketFixture()
+        with patch('tivo_remote.socket.create_connection',return_value=connection):
+            RemoteControl(port=31339).press('zoom')
+        self.assertEqual(connection.sent,[b'IRCODE WINDOW\r\n'])
+
+    def test_explicit_native_window_code_is_accepted(self):
+        connection=SocketFixture()
+        with patch('tivo_remote.socket.create_connection',return_value=connection):
+            RemoteControl(port=31339).press('WINDOW')
+        self.assertEqual(connection.sent,[b'IRCODE WINDOW\r\n'])
+
+    def test_batched_zoom_and_play_keep_order_and_exact_native_wire_names(self):
+        connection=SocketFixture()
+        with patch('tivo_remote.socket.create_connection',return_value=connection),patch('tivo_remote.time.sleep'):
+            send(['ZOOM','PLAY'],port=31339)
+        self.assertEqual(connection.sent,[b'IRCODE WINDOW\r\n',b'IRCODE PLAY\r\n'])
+
+    def test_application_keeps_zoom_semantics_before_native_wire_translation(self):
+        routed=[]
+        app=SimpleNamespace(route_button=lambda key:routed.append(key) or True)
+        with patch.dict(sys.modules,{'youtube_app':app}),patch('tivo_remote.socket.create_connection') as connect:
+            RemoteControl(port=31340).press('ZOOM')
+        self.assertEqual(routed,['ZOOM']);connect.assert_not_called()
+
+    def test_unhandled_application_zoom_falls_through_as_native_window(self):
+        connection=SocketFixture();routed=[]
+        app=SimpleNamespace(route_button=lambda key:routed.append(key) or False)
+        with patch.dict(sys.modules,{'youtube_app':app}),patch('tivo_remote.socket.create_connection',return_value=connection):
+            RemoteControl(port=31340).press('ZOOM')
+        self.assertEqual(routed,['ZOOM']);self.assertEqual(connection.sent,[b'IRCODE WINDOW\r\n'])
 
     def test_real_loopback_idle_fin_next_press_arrives_once(self):
         # This is a private test listener, never the firmware remote port.

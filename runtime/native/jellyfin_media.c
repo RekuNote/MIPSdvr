@@ -17,6 +17,8 @@
 _Static_assert(sizeof(void*)==4,"Premiere MIPS o32 IDL layout");
 
 static int live_transport_active(void);
+static int vod_generation_publish(const char *identity);
+static void vod_generation_clear(void);
 static int jellyfin_vod_active(void){return access("/run/opente3-vod-active",R_OK)==0;}
 #include "vod_autoplay.h"
 static unsigned char (*original_vod_forced_showing)(void);
@@ -450,7 +452,9 @@ static void translated_tune(void *session,void *request)
     uint32_t number;memcpy(&number,channel+60,4);
     unsigned major=number&65535,minor=number>>31?(number>>16)&32767:0;
     char identity[33];if(!channel_identity(major,minor,identity))goto fallback;
-    unlink("/run/opente3-vod-active");
+    /* A Tune request may prepare a background tuner for Guide/recording
+       while the output still plays VOD. Only PlayLive/foreground player
+       selection below retires the active VOD generation. */
     /* Preserve the original resource for background retunes through TvBus.
        No remote key injection or menu navigation is needed. */
     unsigned long long resource;memcpy(&resource,(uint8_t*)request+16,sizeof resource);
@@ -745,6 +749,7 @@ static void jellyfin_vod_uri(char *uri,size_t size,const char identity[33],unsig
 /* The firmware's VOD UI sends a native channel carrying its asset ID. The
  * Premiere's RF VOD node cannot open Jellyfin; select the original IP provider
  * at this transport boundary, retaining its original fullscreen session/OSD. */
+static int vod_channel_store(const void *channel,const char *identity);
 static unsigned long jellyfin_vod_request(void *client,void *request,
         unsigned long (*play)(void*,void*),unsigned long (*kind)(const void*),int *handled)
 {
@@ -786,8 +791,8 @@ static unsigned long jellyfin_vod_request(void *client,void *request,
     if(!replacement)return 0;
     char uri[300];jellyfin_vod_uri(uri,sizeof uri,identity,duration);
     assign((uint8_t*)replacement+16,uri);
-    FILE *active=fopen("/run/opente3-vod-active","w");
-    if(active){fprintf(active,"%s\n",identity);fclose(active);}
+    vod_channel_store(channel,identity);
+    vod_generation_publish(identity);
     fprintf(stderr,"OPENTE3_JELLYFIN_VOD_IP_PLAYER asset=%lu duration=%u\n",number,duration);
     *handled=1;unsigned long status=play(client,replacement);release(replacement);return status;
 }
@@ -943,6 +948,13 @@ static unsigned redirect_got(uintptr_t target,uintptr_t replacement)
     return redirect_section(target,replacement,".got");
 }
 
+#include "vod_miniplayer.h"
+#include "vod_return.h"
+#include "vod_channel.h"
+#include "live_playback_transition.h"
+#include "live_playback_channel.h"
+#include "hpk_input_readiness.h"
+
 /* Original Channel List changes are asynchronous in SQL. Mirror only the
  * RECEIVED bit for the local body at the native request boundary. IDA 9.1:
  * HandleSetBits 0x2641ac0 reads id+16, mask+24, value+28, body flag+32/id+40.
@@ -1054,7 +1066,10 @@ static void prepare_jellyfin_vod_showing(void *screen)
 }
 static int jellyfin_vod_ready(void *screen,unsigned char ready)
 {
-    if(ready && jellyfin_vod_active())prepare_jellyfin_vod_showing(screen);
+    if(ready && jellyfin_vod_active()) {
+        vod_return_capture(screen);
+        prepare_jellyfin_vod_showing(screen);
+    }
     int result=original_vod_ready(screen,ready);
     if(ready && jellyfin_vod_active()){
         typedef void (*Get)(void**,void*);
@@ -1130,7 +1145,7 @@ static unsigned long jellyfin_recording_request(void *client,void *request,
         fprintf(stderr,"OPENTE3_MYSHOWS_PLAY_UNMAPPED id=%llu\n",(unsigned long long)recording_id);
         return 0;
     }
-    unlink("/run/opente3-vod-active");
+    vod_generation_clear();
     Create create=(Create)firmware_symbol("/lib/libtvbustmk.so","_ZN14TvIdlStructTmk6CreateEP10TmkMempoolm");
     Assign assign=(Assign)firmware_symbol("/lib/libtmk.so","_ZN9TmkStringaSEPKc");
     Release release=(Release)firmware_symbol("/lib/libtmk.so","_ZN7TmkCore7DownRefEv");
@@ -1141,8 +1156,7 @@ static unsigned long jellyfin_recording_request(void *client,void *request,
     char showing_path[128];
     snprintf(showing_path,sizeof showing_path,"/etc/opente3-jellyfin-vod/%s.idl",identity);
     if(autoplay_next_vod(identity) || !access(showing_path,R_OK)) {
-        FILE *active=fopen("/run/opente3-vod-active","w");
-        if(active){fprintf(active,"%s\n",identity);fclose(active);}
+        vod_generation_publish(identity);
     }
     fprintf(stderr,"OPENTE3_JELLYFIN_MYSHOWS_IP_PLAYER id=%lu duration=%u\n",low,duration);
     assign((uint8_t*)replacement+16,uri);
@@ -1185,6 +1199,10 @@ unsigned long opente3_play_video(void *client,void *request)
         InScreen live=(InScreen)dlsym(RTLD_DEFAULT,"_ZN12TvVideoUtils15FInLiveTvScreenEv");
         const int in_guide=guide && guide(),in_live=live && live();
         fprintf(stderr,"OPENTE3_CURRENT_CONTEXT guide=%d live=%d\n",in_guide,in_live);
+        /* PlayCurrent requests no replacement channel in any screen. The
+           original URI may remain the shared output while WatchLive opens.
+           A real PlayLive commits its own original linear StreamChange. */
+        if(vod_miniplayer_has_generation())return play(client,request);
         if(!in_guide && !in_live)return play(client,request);
     }
     /* IDA HandlePlayLive 0x1fc92c0: nullable channel ref at +20.
@@ -1210,12 +1228,18 @@ unsigned long opente3_play_video(void *client,void *request)
         }
         fprintf(stderr,"OPENTE3_PLAY_LIVE_RECENT_CHANNEL pid=%ld number=%u.%u\n",(long)getpid(),major,minor);
     }
-    unlink("/run/opente3-vod-active");
     remember_live_channel(major,minor,identity);
     /* The original PlayLive/PlayCurrent requests attach the firmware's
        rolling tuner recording. A URI player has no live-cache history. */
     if(native_live_tuners_enabled()) {
         fprintf(stderr,"OPENTE3_NATIVE_LIVE_PLAYER channel=%u.%u kind=%#lx\n",major,minor,type);
+        if(!current && !channel){
+            void *bound=native_null_live_request(client,request,major,minor,identity);
+            if(bound){
+                unsigned long result=play(client,bound);
+                native_live_channel_ops.release(bound);return result;
+            }
+        }
         return play(client,request);
     }
     Create create=(Create)firmware_symbol("/lib/libtvbustmk.so","_ZN14TvIdlStructTmk6CreateEP10TmkMempoolm");
@@ -1234,6 +1258,7 @@ unsigned long opente3_play_video(void *client,void *request)
         snprintf(uri,sizeof uri,"ipasset://ffmpeg?url=http%%3A%%2F%%2F10.0.2.2%%3A11408%%2Flive%%2F%s.ts&format=ts&protocol=http&duration=0",identity);
         assign((uint8_t*)replacement+16,uri);
     }
+    vod_generation_clear();
     fprintf(stderr,"OPENTE3_JELLYFIN_IP_PLAYER channel=%u.%u\n",major,minor);
     unsigned long result=play(client,replacement);
     release(replacement);
@@ -1299,13 +1324,7 @@ static unsigned char mini_guide_over_recordings(void){return 1;}
 static int (*original_banner_select)(void*);
 static int banner_select(void *self)
 {
-    const int handled=original_banner_select(self);
-    if(handled && *(int*)((uint8_t*)self+0x334)!=2) {
-        ((void(*)(void*))0x156f64cu)(self);
-        static unsigned traced;
-        if(traced++<6)fprintf(stderr,"OPENTE3_MINIGUIDE_PLAYBACK_DISPLAY type=%d\n",*(int*)((uint8_t*)self+0x334));
-    }
-    return handled;
+    return vod_miniplayer_banner_select(self,original_banner_select,(void(*)(void*))0x156f64cu);
 }
 __attribute__((constructor)) static void install_mini_guide(void)
 {

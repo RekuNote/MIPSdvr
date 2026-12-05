@@ -1,14 +1,22 @@
-"""Merge verified local copies into original native My Shows queries.
+"""Merge verified copies and explicit bookmarks into native My Shows queries.
 
 Native recordings, folders and filters remain original Mind objects. Only
-completed local copies are supplied by this module; no remote inventory runs.
+completed local copies and user-selected bookmarks are supplied here. No
+library inventory or automatic library-to-My-Shows import runs.
 """
 from copy import deepcopy
+from datetime import datetime,timezone
+import math
+import re
 import threading
+import time
 import uuid
+
+from native_genres import owned_category_ids,programme_labels
 
 MAX_PREFIX=4096
 MAX_LOCAL=512
+FILTER_KINDS=frozenset(('category','episodicShows','suggestions','goingAwaySoon','partiallyViewed','videoProviders','otherBodies'))
 
 
 def values(value):
@@ -30,11 +38,37 @@ def row_id(row,kind):
 
 def object_id(row,kind):
     identity=row_id(row,kind)
+    if kind=='myShowsItemSearch' and isinstance(identity,str) and identity.startswith('tivo:ctl.'):
+        return str((12<<32)|number(identity))
     if isinstance(identity,str) and identity.startswith('tivo:rc.'):
         return str((18<<32)|number(identity))
     if kind=='myShowsItemSearch' and isinstance(identity,str) and identity.startswith('tivo:cl.'):
-        return str((313<<32)|number(identity))
+        return str((17<<32)|number(identity))
     return None
+
+
+def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=None):
+    """A saved series is a collection group; its stored locator stays separate."""
+    series=item['Type']=='Series'
+    row={'type':'myShowsItem','myShowsItemId':f'tivo:{"cl" if series else "ctl"}.{n}',
+         'bodyId':body_id,'collectionId':record['collectionId'],
+         'title':item['Name'],'description':item.get('Overview',''),
+         'collectionType':'series' if series else 'movie','isFolder':series,
+         'count':1,'startTime':record['createDate'],
+         **({'movieYear':item['ProductionYear']} if item.get('ProductionYear') else {})}
+    if not series:
+        if record.get('contentId'):row['contentId']=record['contentId']
+        return row
+    if episode_count is None:
+        episode_count=next((item[key] for key in ('RecursiveItemCount','ChildCount')
+                            if type(item.get(key)) is int and item[key]>=0),0)
+    unplayed=(item.get('UserData') or {}).get('UnplayedItemCount')
+    row.update(attribute=['tvSeries'],count=max(0,episode_count),
+               newItemCount=unplayed if type(unplayed) is int and unplayed>=0 else 0,
+               levelOfDetail='medium',collectionForCollectionId=collection or
+               dict(type='collection',collectionId=record['collectionId'],collectionType='series',
+                    title=item['Name'],description=item.get('Overview','')))
+    return row
 
 
 class NativeDownloads:
@@ -43,6 +77,9 @@ class NativeDownloads:
         self.items=items or self._disk_items
         self.lock=threading.RLock()
         self.snapshot=(frozenset(),{},frozenset())
+        self.bookmarks={}
+        self.filter_snapshot=(0,{})
+        self.category_ids=owned_category_ids
 
     @property
     def leaves(self):return self.snapshot[0]
@@ -85,7 +122,34 @@ class NativeDownloads:
             folders[folder]=children
         self.snapshot=(frozenset(leaves),{n:tuple(children) for n,children in folders.items()},
                        frozenset(leaves)|frozenset(folders))
+        self.bookmarks=self._saved_bookmarks()
         return leaves
+
+    def _saved_bookmarks(self):
+        """Resolve only IDs the user explicitly saved; never enumerate a library.
+
+        Run in the reply worker, not claims()/the socket reader. A removed or
+        unavailable saved title must not discard other bookmarks or recordings.
+        """
+        catalog=getattr(self.provider,'on_demand',None)
+        records=getattr(catalog,'bookmarks',{})
+        if not isinstance(records,dict) or not records:return {}
+        from jellyfin_myshows_display import bookmark_row
+        result={}
+        for key,record in list(records.items())[:MAX_LOCAL]:
+            n=number(key)
+            if n is None or not 0x20000000<=n<0x40000000 or not isinstance(record,dict):continue
+            try:
+                catalog.ensure_item(n);item=catalog.items[n]
+                if item.get('Type') not in ('Movie','Series'):continue
+                if item['Type']=='Series':record.pop('contentId',None)
+                maker=getattr(catalog,'bookmark_item',None)
+                result[n]=bookmark_row(maker(n,'-') if maker else bookmark_projection(n,item,record,'-'))
+            except (OSError,ValueError,KeyError,TypeError):continue
+        return result
+
+    def bookmark(self,n,body_id):
+        return {**self.bookmarks[n],'bodyId':body_id}
 
     def explicit(self,request):
         kind=request.get('type')
@@ -100,12 +164,18 @@ class NativeDownloads:
 
     def owns(self,identity,field):
         n=number(identity)
-        if n not in self.owned:return False
         text=str(identity)
+        if n in self.bookmarks:
+            series=self.bookmarks[n].get('collectionType')=='series'
+            if field=='objectIdAndType':
+                try:return int(text)>>32==(17 if series else 12)
+                except ValueError:return False
+            return field=='myShowsItemId' and text.startswith('tivo:cl.' if series else 'tivo:ctl.')
+        if n not in self.owned:return False
         if field=='objectIdAndType':
             try:kind=int(text)>>32
             except ValueError:return False
-            return kind==(313 if n in self.groups else 18)
+            return kind==(17 if n in self.groups else 18)
         if field=='myShowsItemId':
             return text.startswith('tivo:cl.' if n in self.groups else 'tivo:rc.')
         if field in ('recordingId','recordingIdForResolve'):return text.startswith('tivo:rc.') and n in self.leaves
@@ -113,8 +183,14 @@ class NativeDownloads:
 
     @staticmethod
     def query_supported(request):
-        if request.get('categoryId') or request.get('recordingFilterId'):return False
-        if request.get('filter') or request.get('filterType'):return False
+        for key,prefix in (('categoryId','ca'),('recordingFilterId','rfs')):
+            if any(not isinstance(v,str) or not re.fullmatch(r'tivo:'+prefix+r'\.[0-9]+',v)
+                   for v in values(request.get(key))):return False
+        if any(kind not in FILTER_KINDS for kind in values(request.get('filterType'))):return False
+        for entry in values(request.get('filter')):
+            if isinstance(entry,str):
+                if not re.fullmatch(r'tivo:rfs\.[0-9]+',entry):return False
+            elif not isinstance(entry,dict) or entry.get('filterType') not in FILTER_KINDS:return False
         if any(request.get(key) for key in ('collectionType','recordingType','source','minStartTime','maxStartTime')):return False
         order=values(request.get('orderBy'))
         if order not in ([],['title'],['startTime']):return False
@@ -139,7 +215,9 @@ class NativeDownloads:
             return local and (not mixed or callable(getattr(self.provider,'native_reader',None)))
         if kind=='recordingSearch':return False
         parent=request.get('parentMyShowsItemId')
-        if parent:return number(parent) in self.groups and self.owns(parent,'myShowsItemId')
+        if parent:
+            n=number(parent)
+            return (n in self.groups or n in self.bookmarks and self.bookmarks[n].get('collectionType')=='series') and self.owns(parent,'myShowsItemId')
         # The worker verifies disk copies. With none, it forwards this exact
         # original query unchanged, so no native inventory is replaced.
         return callable(getattr(self.provider,'native_reader',None))
@@ -148,6 +226,77 @@ class NativeDownloads:
         reader=getattr(self.provider,'native_reader',None)
         if not callable(reader):raise ValueError('Original native inventory is unavailable')
         return reader(deepcopy(request))
+
+    def _filter_specs(self,request):
+        """Resolve original filter IDs in the worker, retaining native queries."""
+        entries=list(values(request.get('filter')))+list(values(request.get('recordingFilterId')))
+        entries.extend({'filterType':kind} for kind in values(request.get('filterType')))
+        if request.get('categoryId'):
+            entries.append({'filterType':'category','source':{'categoryId':values(request['categoryId'])}})
+        if not entries:return []
+        references=[entry for entry in entries if isinstance(entry,str)]
+        if references:
+            stamp,known=self.filter_snapshot
+            if time.monotonic()-stamp>30 or any(identity not in known for identity in references):
+                query={key:deepcopy(request[key]) for key in ('bodyId','schemaVersion') if key in request}
+                reply=self._native({**query,'type':'recordingFilterSearch','offset':0,'count':50})
+                if not isinstance(reply,dict) or reply.get('type')!='recordingFilterList':return None
+                rows=reply.get('recordingFilter',[])
+                if not isinstance(rows,list) or len(rows)>100:return None
+                known={row['recordingFilterId']:row for row in rows if isinstance(row,dict) and
+                       isinstance(row.get('recordingFilterId'),str)}
+                self.filter_snapshot=(time.monotonic(),known)
+            entries=[known.get(entry) if isinstance(entry,str) else entry for entry in entries]
+        mapping=None;result=[]
+        for entry in entries:
+            if not isinstance(entry,dict) or entry.get('filterType') not in FILTER_KINDS:return None
+            kind=entry['filterType'];labels=set()
+            if kind=='category':
+                sources=values(entry.get('source'))
+                identities=[identity for source in sources if isinstance(source,dict)
+                            for identity in values(source.get('categoryId'))]
+                if not identities or any(not isinstance(identity,str) or
+                    not re.fullmatch(r'tivo:ca\.[0-9]+',identity) for identity in identities):return None
+                if mapping is None:mapping=self.category_ids()
+                if any(identity not in mapping for identity in identities):return None
+                labels={mapping[identity] for identity in identities}
+            result.append((kind,labels))
+        return result
+
+    def _facts(self,n):
+        if n in self.groups:return [self.provider.records[child] for child in self.groups[n]]
+        if n in self.bookmarks:
+            catalog=getattr(self.provider,'on_demand',None)
+            return [getattr(catalog,'items',{}).get(n,{})]
+        return [self.provider.records.get(n,{})]
+
+    def _matches_filters(self,n,specs):
+        if specs is None:return False
+        facts=self._facts(n)
+        for kind,labels in specs:
+            if kind=='category':matched=any(labels.intersection(programme_labels(item)) for item in facts)
+            elif kind=='episodicShows':matched=any(item.get('Type') in ('Series','Episode') for item in facts)
+            elif kind=='suggestions':matched=any(item.get('IsSuggestion') is True for item in facts)
+            elif kind=='goingAwaySoon':
+                matched=False
+                for item in facts:
+                    try:
+                        expiry=datetime.fromisoformat(item['ExpirationDate'].replace('Z','+00:00'))
+                        matched|=expiry.tzinfo is not None and expiry>datetime.now(timezone.utc)
+                    except (KeyError,ValueError,TypeError,AttributeError):pass
+            elif kind=='partiallyViewed':
+                matched=False
+                for item in facts:
+                    user=item.get('UserData') or {};position=user.get('PlaybackPositionTicks')
+                    duration=item.get('RunTimeTicks')
+                    matched|=(type(position) in (int,float) and math.isfinite(position) and position>0 and not user.get('Played') and
+                              (type(duration) not in (int,float) or 0<position<duration))
+            else:
+                # Provider/device nodes belong to the original discovery flow;
+                # a local title is not a fabricated device or provider folder.
+                matched=False
+            if not matched:return False
+        return True
 
     def local_rows(self,request,body_id):
         parent=request.get('parentMyShowsItemId')
@@ -159,8 +308,13 @@ class NativeDownloads:
             folder_for={n:folder for folder,children in self.groups.items() for n in children}
             selected=list(dict.fromkeys(folder_for.get(n,n) for n in sorted(self.leaves)))
         states={str(v).casefold().replace('_','') for v in values(request.get('state'))}
-        if states and not states&{'complete','completed'}:selected=[]
-        return [self.provider.item(n,body_id) for n in selected]
+        include=not states or bool(states&{'complete','completed'})
+        if not include:selected=[]
+        specs=self._filter_specs(request)
+        rows=[self.provider.item(n,body_id) for n in selected if self._matches_filters(n,specs)]
+        if include and not parent and request['type']=='myShowsItemSearch':
+            rows.extend(self.bookmark(n,body_id) for n in self.bookmarks if self._matches_filters(n,specs))
+        return rows
 
     def _explicit_reply(self,request,body_id,field,requested):
         kind=request['type'];key='myShowsItem' if kind=='myShowsItemSearch' else 'recording'
@@ -187,10 +341,13 @@ class NativeDownloads:
         ordered=[]
         states={str(v).casefold().replace('_','') for v in values(request.get('state'))}
         include_local=not states or bool(states&{'complete','completed'})
+        specs=self._filter_specs(request)
         for value in requested:
             n=number(value)
             if self.owns(value,field):
-                if not include_local:continue
+                if not include_local or not self._matches_filters(n,specs):continue
+                if kind=='myShowsItemSearch' and n in self.bookmarks:
+                    row=self.bookmark(n,body_id);ordered.append((object_id(row,kind),row));continue
                 children=self.groups.get(n,[n]) if kind=='recordingSearch' else [n]
                 for child in children:
                     row=self.provider.recording(child,body_id) if kind=='recordingSearch' else self.provider.item(child,body_id)
@@ -215,8 +372,11 @@ class NativeDownloads:
                 query={**request,'offset':at,'count':size,'format':'idSequence'}
                 query.pop('responseTemplate',None)
                 reply=self._native(query)
-                if not isinstance(reply,dict) or reply.get('type')!='idSequence' or not isinstance(reply.get('objectIdAndType'),list):return reply
-                identities=reply['objectIdAndType']
+                if not isinstance(reply,dict) or reply.get('type')!='idSequence':return reply
+                # Original Trio omits an empty repeated field. An absent ID
+                # array is empty; explicit null/malformed values stay errors.
+                identities=reply.get('objectIdAndType',[])
+                if not isinstance(identities,list):return reply
                 if len(identities)>size or any(number(identity) is None for identity in identities):return self._native(request)
                 if identities:
                     resolve={**request,'objectIdAndType':identities}
@@ -256,7 +416,7 @@ class NativeDownloads:
 
     def reply(self,request,body_id):
         self.refresh()
-        if not self.leaves:return self._native(request)
+        if not self.leaves and not self.bookmarks:return self._native(request)
         field,requested=self.explicit(request)
         if requested is None:return self._native(request)
         if field:return self._explicit_reply(request,body_id,field,requested)

@@ -14,38 +14,13 @@ channel in tuner-test-channel, else the last live channel.
 import json,os,queue,socket,sys,threading,time
 from pathlib import Path
 from tuner_failure_diagnostics import FailureStats
+from tuner_clock import ClockStats,TuneEpoch
 
 PORT=11430
 TUNERS=4
 IDLE=10
 CHUNK=188*64
 CLIENT_BYTES=8*1024*1024
-
-
-class ClockStats:
-    """Payload-free PCR continuity, independently of decoded video clocks."""
-    def __init__(self):
-        self.tail=b'';self.first_wall=None;self.last_wall=None;self.last=None
-        self.ticks=0;self.samples=0;self.forward_jumps=0;self.backward_jumps=0
-    def feed(self,data):
-        data=self.tail+data;count=len(data)//188;now=time.monotonic()
-        for at in range(0,count*188,188):
-            p=data[at:at+188]
-            if p[0]!=0x47 or not p[3]&0x20 or p[4]<7 or not p[5]&0x10:continue
-            value=(p[6]<<25)|(p[7]<<17)|(p[8]<<9)|(p[9]<<1)|(p[10]>>7)
-            if self.last is not None:
-                delta=(value-self.last)&((1<<33)-1)
-                if delta>1<<32:delta-=1<<33
-                self.ticks+=delta
-                self.forward_jumps+=delta>90000
-                self.backward_jumps+=delta<0
-            if self.first_wall is None:self.first_wall=now
-            self.last_wall=now;self.last=value;self.samples+=1
-        self.tail=data[count*188:]
-    def snapshot(self):
-        return dict(samples=self.samples,pcr_seconds=self.ticks/90000,
-                    wall_seconds=self.last_wall-self.first_wall if self.first_wall is not None else 0,
-                    forward_jumps=self.forward_jumps,backward_jumps=self.backward_jumps)
 
 
 def data():
@@ -78,23 +53,35 @@ class Tuner:
         self.index,self.source,self.ffmpeg=index,source,ffmpeg
         self.clients=set();self.connections={};self.lock=threading.Lock();self.stream=None;self.identity=None;self.idle=None
         self.client_overflows=0;self.retunes=0;self.bytes_received=0;self.clock=ClockStats();self.failures=FailureStats()
+        self.owner=None;self.owner_worker=None;self.owner_wake=threading.Event();self.owner_shutdown=threading.Event()
+        self.epoch=None
 
     def attach(self,connection):
         output=queue.Queue(maxsize=(CLIENT_BYTES+CHUNK-1)//CHUNK)
+        retired=None
         with self.lock:
             identity=tuned(self.index)
-            if self.stream and identity and identity!=self.identity:self.stop(retune=True)
+            active=self.owner.identity if self.owner else self.identity if self.stream else None
+            if active and identity and identity!=active:retired=self._detach_locked(retune=True)
+        self._retire(retired)
+        with self.lock:
             self.clients.add(output);self.idle=None
             self.connections[output]=connection
-            if self.stream is None:
+            if self.stream is None and self.owner is None:
                 try:self.start()
                 except Exception as error:
                     failure=self.failures.record(error)
                     if failure is not None:
                         print('OPENTE3_TUNER_FEED_FAILED '+json.dumps(dict(tuner=self.index,**failure),sort_keys=True),flush=True)
-            if self.stream is None:
+            owner=self.owner
+            if self.stream is None and owner is None:
                 self.clients.discard(output);self.connections.pop(output,None);connection.close();return
         try:
+            if owner is not None and not owner.ready.wait(45):
+                with self.lock:
+                    retired=self._detach_locked() if self.owner is owner else None
+                self._retire(retired)
+                return
             while True:
                 chunk=output.get()
                 if chunk is None:break
@@ -111,29 +98,104 @@ class Tuner:
         identity=tuned(self.index)
         if not identity:
             print(f'OPENTE3_TUNER_FEED tuner={self.index} channel=none',flush=True);return
+        from types import SimpleNamespace
+        if self.epoch is None or self.epoch.identity!=identity:
+            self.epoch=TuneEpoch(identity);self.clock=self.epoch.clock
+        self.owner=SimpleNamespace(identity=identity,source=self.source,stream=None,started=False,
+                                   ready=threading.Event(),done=threading.Event(),cancel=threading.Event(),
+                                   epoch=self.epoch,timestamp_offset=0)
+        if self.owner_worker is None:
+            self.owner_worker=threading.Thread(target=self._own_streams,name=f'Tuner {self.index} stream owner',daemon=True)
+            self.owner_worker.start()
+        self.owner_wake.set()
+
+    def _open_stream(self,identity,source,*,ticket=None):
         from jellyfin_media import LiveStream
+        if ticket is None:
+            with self.lock:ticket=self.owner
+        def offset():
+            with self.lock:
+                current=self.owner
+                if current is None or current is not ticket or current.cancel.is_set() or current.identity!=identity or current.epoch is not self.epoch:
+                    raise RuntimeError('Tuner construction was superseded')
+                current.timestamp_offset=current.epoch.offset()
+                return current.timestamp_offset
         try:
-            owner=self.source.source_for(identity) if hasattr(self.source,'source_for') else self.source
-            self.stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True)
+            offset()
+            owner=source.source_for(identity) if hasattr(source,'source_for') else source
+            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset())
         except Exception:
+            offset()  # A cancelled old ticket must not fetch another source.
             # Channels added in Jellyfin after start-up: rebuild the source once.
             from jellyfin_source import configured_source
-            self.source=configured_source('api')
-            owner=self.source.source_for(identity) if hasattr(self.source,'source_for') else self.source
-            self.stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True)
-        self.identity=identity
-        self.clock=ClockStats()
-        print(f'OPENTE3_TUNER_FEED tuner={self.index} channel={identity}',flush=True)
-        threading.Thread(target=self.pump,args=(self.stream,),daemon=True).start()
+            source=configured_source('api')
+            owner=source.source_for(identity) if hasattr(source,'source_for') else source
+            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset())
+        return stream,source
 
-    def pump(self,stream):
-        while True:
-            chunk=stream.process.stdout.read(CHUNK)
+    def _own_streams(self):
+        # Linux PDEATHSIG follows the creating THREAD, not just its process.
+        # Shared ffmpeg must outlive whichever native client connected first.
+        # One persistent owner serializes construction/read/close and skips
+        # cancelled tickets without accumulating concurrent constructors.
+        while not self.owner_shutdown.is_set():
+            self.owner_wake.wait();self.owner_wake.clear()
             with self.lock:
-                if not chunk or self.stream is not stream:break
-                self.broadcast(chunk)
-        with self.lock:
-            if self.stream is stream:self.stop()
+                owner=self.owner
+                if owner is None or owner.cancel.is_set():continue
+                owner.started=True
+            stream=None
+            try:
+                stream,source=self._open_stream(owner.identity,owner.source,ticket=owner)
+                with self.lock:
+                    owner.stream=stream
+                    publish=self.owner is owner and not owner.cancel.is_set() and owner.epoch is self.epoch
+                    if publish:
+                        self.stream=stream;self.identity=owner.identity;self.source=source
+                        self.clock.begin_stream(owner.timestamp_offset)
+                        owner.ready.set()
+                if publish:
+                    print(f'OPENTE3_TUNER_FEED tuner={self.index} channel={owner.identity}',flush=True)
+                    self.pump(stream,owner)
+            except Exception as error:
+                with self.lock:
+                    if self.owner is owner:
+                        report=self.failures.record(error)
+                        if report is not None:print('OPENTE3_TUNER_FEED_FAILED '+json.dumps(dict(tuner=self.index,**report),sort_keys=True),flush=True)
+                        self._detach_locked()
+            finally:
+                # This exact creating thread remains alive until its child
+                # has been killed/waited and its own backend lease closed.
+                self._close_stream(stream)
+                owner.ready.set();owner.done.set()
+
+    def pump(self,stream,owner=None):
+        failure=None;retired=None
+        try:
+            while True:
+                with self.lock:
+                    if self.stream is not stream:return
+                # LiveStream owns the bounded opening/read deadline and kills
+                # only its own ffmpeg. Raw stdout.read bypasses that guard.
+                chunk=stream.read()
+                with self.lock:
+                    if self.stream is not stream:return
+                    if not chunk:
+                        failure=TimeoutError() if getattr(stream,'read_timed_out',False) else EOFError()
+                        break
+                    # read() can return64KiB; queues are budgeted in CHUNK
+                    # units. Preserve their8MiB cap and byte-stream ordering.
+                    for offset in range(0,len(chunk),CHUNK):self.broadcast(chunk[offset:offset+CHUNK])
+        except Exception as error:failure=error
+        finally:
+            with self.lock:
+                if self.stream is stream:
+                    if failure is not None:
+                        report=self.failures.record(failure)
+                        if report is not None:
+                            print('OPENTE3_TUNER_FEED_FAILED '+json.dumps(dict(tuner=self.index,**report),sort_keys=True),flush=True)
+                    retired=self._detach_locked()
+            if owner is None:self._retire(retired)
 
     def end_output(self,output,discard=False):
         if discard:
@@ -162,22 +224,53 @@ class Tuner:
                 if not self.clients:self.idle=time.monotonic()
                 print(f'OPENTE3_TUNER_CLIENT_OVERFLOW tuner={self.index}',flush=True)
 
-    def stop(self,retune=False):
+    def _detach_locked(self,retune=False):
         stream,self.stream=self.stream,None
+        owner,self.owner=self.owner,None
+        if owner is not None:
+            owner.cancel.set();owner.ready.set()
+            if not owner.started:owner.done.set()
         if retune:
             self.retunes+=1;print(f'OPENTE3_TUNER_RETUNE tuner={self.index}',flush=True)
         for output in list(self.clients):
-            self.end_output(output,discard=retune)
+            self.end_output(output,discard=True)
+        self.clients.clear();self.connections.clear();self.idle=None
+        return owner,stream
+
+    @staticmethod
+    def _close_stream(stream):
         if stream:
             try:stream.close()
             except Exception:pass
 
+    def _retire(self,retired,wait=False):
+        if retired is None:return
+        owner,stream=retired
+        if owner is None:self._close_stream(stream);return
+        stream=owner.stream or stream
+        if stream is not None:
+            try:stream._kill()
+            except Exception:pass
+        if wait:owner.done.wait(35)
+
+    def stop(self,retune=False):
+        with self.lock:retired=self._detach_locked(retune=retune)
+        self._retire(retired,wait=True)
+
+    def shutdown(self):
+        self.stop();self.owner_shutdown.set();self.owner_wake.set()
+        if self.owner_worker is not None:self.owner_worker.join(timeout=2)
+
     def reap(self):
         identity=tuned(self.index)
+        retired=None
         with self.lock:
-            if self.stream and identity and identity!=self.identity:
-                self.stop(retune=True)
-            if self.stream and not self.clients and self.idle and time.monotonic()-self.idle>IDLE:self.stop()
+            active=self.owner.identity if self.owner else self.identity if self.stream else None
+            if active and identity and identity!=active:
+                retired=self._detach_locked(retune=True)
+            if (self.stream is not None or self.owner is not None) and not self.clients and self.idle and time.monotonic()-self.idle>IDLE:
+                retired=self._detach_locked()
+        self._retire(retired)
 
     def snapshot(self):
         with self.lock:

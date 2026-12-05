@@ -15,21 +15,23 @@ import threading
 import time
 
 QAM_256 = 16
+TRANSPORT_STREAM_ID = 1  # The virtual LiveStream mux emits program1 / TSID1.
 MAX_CHANNELS = 10000
 SQL_TIMEOUT = 30
+_startup_confirmed = {}
 
 DELETE_CS = 'DELETE FROM CsDigitalCableNetworkInfo WHERE channelSourceId=$source AND channelId=$channel'
 INSERT_CS = ('INSERT INTO CsDigitalCableNetworkInfo (channelSourceId,channelId,carrierFrequency,programNumber,'
-             'eModulation,transportStreamId,fHasCaDescriptor,vctSourceId) VALUES ($source,$channel,$carrier,1,$modulation,$major,0,0)')
+             'eModulation,transportStreamId,fHasCaDescriptor,vctSourceId) VALUES ($source,$channel,$carrier,1,$modulation,1,0,0)')
 DELETE_MERGED = 'DELETE FROM MergedDigitalCableNetworkInfo WHERE channelId=$merged'
 INSERT_MERGED = ('INSERT INTO MergedDigitalCableNetworkInfo (channelId,carrierFrequency,programNumber,'
-                 'eModulation,transportStreamId,fHasCaDescriptor,vctSourceId) VALUES ($merged,$carrier,1,$modulation,$major,0,0)')
+                 'eModulation,transportStreamId,fHasCaDescriptor,vctSourceId) VALUES ($merged,$carrier,1,$modulation,1,0,0)')
 MATCH_CS = ('SELECT count(*) FROM CsDigitalCableNetworkInfo WHERE channelSourceId=$source AND channelId=$channel '
             'AND carrierFrequency=$carrier AND programNumber=1 AND eModulation=$modulation '
-            'AND transportStreamId=$major AND fHasCaDescriptor=0 AND vctSourceId=0')
+            'AND transportStreamId=1 AND fHasCaDescriptor=0 AND vctSourceId=0')
 MATCH_MERGED = ('SELECT count(*) FROM MergedDigitalCableNetworkInfo WHERE channelId=$merged '
                 'AND carrierFrequency=$carrier AND programNumber=1 AND eModulation=$modulation '
-                'AND transportStreamId=$major AND fHasCaDescriptor=0 AND vctSourceId=0')
+                'AND transportStreamId=1 AND fHasCaDescriptor=0 AND vctSourceId=0')
 
 
 class OfflineUnavailable(RuntimeError):
@@ -72,6 +74,28 @@ def _lease_current(data, lease, stop=None):
         raise SessionChanged('Native DVR lineup session ended')
 
 
+def startup_complete(data, lease):
+    """All original bootstrap writers must finish before an external SQL client.
+
+    Myworld's startup marker precedes channel creation and the native EPG
+    transaction. uilauncher starts only after both original Tcl phases exit.
+    Cache success per immutable lease so growing logs need not be rescanned.
+    """
+    current=_view(data)
+    if not current.get('running') or current.get('session_id')!=lease:return False
+    key=(str(Path(data).resolve()),lease)
+    if key in _startup_confirmed:return True
+    session=Path(data)/'linuxfs/sessions'/lease
+    try:
+        if b'TOTAL for uilauncher' not in (session/'firmware.log').read_bytes():return False
+        if ((session/'etc/opente3-native-epg-startup.tcl').is_file() and
+            b'OPENTE3_NATIVE_EPG_COMPLETE ' not in (session/'process.log').read_bytes()):return False
+    except OSError:return False
+    if len(_startup_confirmed)>=64:_startup_confirmed.pop(next(iter(_startup_confirmed)))
+    _startup_confirmed[key]=True
+    return True
+
+
 def _new_session(data, after_session, not_before):
     view = _view(data)
     lease = view.get('session_id')
@@ -84,9 +108,8 @@ def _new_session(data, after_session, not_before):
         child = json.loads(namespace.read_text()).get('child_pid')
         if type(child) is not int or child <= 0:
             return None
-        # Match linux_ui_session.sh: mfsd/schema/myworld must finish before
-        # any external tivosh starts. A namespace alone is not firmware-ready.
-        if 'TOTAL for myworld' not in (namespace.parent / 'firmware.log').read_text(errors='replace'):
+        # Do not race the original channel creation/reconcile/EPG writers.
+        if not startup_complete(data,lease):
             return None
     except (OSError, ValueError, AttributeError):
         return None
@@ -299,6 +322,7 @@ def ensure_merged(data, execute, session_id, stop=None):
     majors = sorted(mapping)
     if not majors:
         return False
+    if not startup_complete(data,session_id):return False
     output = _execute_live(data, execute, session_id, _native_state(majors), stop)
     state = re.findall(r'^OPENTE3_DVR_LINEUP_STATE channels=(\d+) merged=(\d+) mapped=(\d+) missing_cs=(\d+) missing_merged=(\d+)\s*$', output, re.M)
     if len(state) != 1:

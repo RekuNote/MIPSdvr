@@ -75,14 +75,23 @@ def _remember_numbers(remembered,result):
     except OSError:pass
 
 
-def channel_script(entries):
+def channel_script(entries, *, existing=(), native_rf=False):
+    existing=set(map(tuple,existing))
     lines=['set accepted 0', 'set failed 0']
+    if native_rf:
+        from native_rf import migration_script
+        lines.append(migration_script(entries,existing))
     for entry in entries:
         key=uuid.UUID(entry['id']).hex
         major,minor=entry['number']
+        if (major,minor) in existing:continue
+        rf_fields=''
+        if native_rf:
+            from native_rf import network_fields
+            rf_fields=network_fields(major,minor)
         lines += [f'set name [encoding convertfrom utf-8 [binary format H* {{{entry["name"].encode().hex()}}}]]',
             f'set number [list .type TvBusChannelNumberV2 major {major}'+(f' minor {minor}' if minor else '')+']',
-            'set channel [list .type TvNpkChannelDefinition channelNumber $number strCallSign $name strLongName $name]',
+            'set channel [list .type TvNpkChannelDefinition channelNumber $number strCallSign $name strLongName $name'+rf_fields+']',
             'set request [list .type TvNpkChannelCreateRealRequest channel $channel fSaveChannel true]',
             'if {[catch {tvbus simplecall TvNpkChannelCreateRealQuery [tvidl listtoserial $request]} reply]} {',
             f' puts "OPENTE3_CHANNEL_ERROR {key} $reply"; incr failed',

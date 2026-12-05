@@ -83,12 +83,24 @@ fi
 start_service StandbyHost
 if [ -f /etc/opente3-import-channels.tcl ]; then
     /tvbin/tivosh /etc/opente3-virtual-channel-setup.tcl
+    # TOTAL for myworld precedes the original channel service's initialization.
+    # Bound only this read-only preflight; never kill an outstanding saved CreateReal.
+    if /bin/grep -Fq 'TvNpkChannelCreateRealQuery' /etc/opente3-import-channels.tcl; then
+        /.opente3/busybox timeout -s KILL 120 /.opente3/qemu-mips -L / \
+            -E LD_LIBRARY_PATH=/lib:/platform/lib -E LD_PRELOAD=/.opente3/clock.so:/.opente3/nexus.so \
+            -0 /tvbin/tivosh /tvbin/tivosh /etc/opente3-wait-channel-service.tcl
+    fi
     /tvbin/tivosh /etc/opente3-import-channels.tcl
     /tvbin/tivosh /etc/opente3-reconcile-channels.tcl
     if [ -f /etc/opente3-native-epg-startup.tcl ]; then
         /tvbin/tivosh /etc/opente3-native-epg-startup.tcl
     fi
     /tvbin/tivosh /etc/opente3-export-channel-defs.tcl
+fi
+# The original filter factory needs its native taxonomy even during an
+# offline boot with no current EPG import. Keep this writer serial with EPG.
+if [ -f /etc/opente3-native-genres.tcl ]; then
+    /tvbin/tivosh /etc/opente3-native-genres.tcl
 fi
 start_service mindd
 if [ "${OPENTIVO_LIVE_INSTALLER:-0}" != 1 ]; then start_service HaxeHost; fi

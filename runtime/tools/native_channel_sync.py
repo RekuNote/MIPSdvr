@@ -63,10 +63,12 @@ def script(plan,nonce):
         major,minor=map(int,number.split('.'))
         if not 1<=major<=65535 or not 0<=minor<=32767:raise ValueError('Invalid channel number')
         if enabled:
+            from native_rf import network_fields
+            rf_fields=network_fields(major,minor)
             # Names are data even when they contain Tcl metacharacters.
             lines += [f'set name [encoding convertfrom utf-8 [binary format H* {{{entry["name"].encode().hex()}}}]]',
                 f'set number [list .type TvBusChannelNumberV2 major {major}'+(f' minor {minor}' if minor else '')+']',
-                'set channel [list .type TvNpkChannelDefinition channelNumber $number strCallSign $name strLongName $name]',
+                'set channel [list .type TvNpkChannelDefinition channelNumber $number strCallSign $name strLongName $name'+rf_fields+']',
                 'set request [list .type TvNpkChannelCreateRealRequest channel $channel fSaveChannel true]',
                 'array unset result; array set result [tvidl serialtolist [tvbus simplecall TvNpkChannelCreateRealQuery [tvidl listtoserial $request]]]',
                 'if {$result(eStatus) ne "OK"} {error "Native channel import failed"}']

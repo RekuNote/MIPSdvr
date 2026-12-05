@@ -14,6 +14,16 @@ ROOT=Path(__file__).resolve().parents[1]
 FIRMWARE=ROOT/'research/extracted/root'
 MUTABLE={'etc','var','run','tmp','db','mnt','dev','proc','sys','volatile'}
 
+def prepare_native_genres(session,data):
+    """Stage authored metadata for serial startup, including an offline boot."""
+    target=session/'etc/opente3-native-genres.tcl'
+    enabled=(data/'native-tuners').is_file()
+    if enabled:
+        from native_genres import bootstrap_script
+        target.write_text(bootstrap_script(),encoding='ascii')
+    else:target.unlink(missing_ok=True)
+    return enabled
+
 def prepare_native_live_buffer(session,data):
     """Use the original live cache whenever the native DVR is authorized."""
     marker=session/'run/opente3-native-live-experiment'
@@ -172,7 +182,8 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
         supplicant.chmod(0o755)
         command+=['--ro-bind',str(supplicant),'/sbin/wpa_supplicant']
         for source,target in (('check_sql_schema','check-sql-schema'),('configure_image_base','configure-image-base'),
-                              ('select_ui_mode','select-ui-mode'),('complete_offline_setup','complete-setup')):
+                              ('select_ui_mode','select-ui-mode'),('complete_offline_setup','complete-setup'),
+                              ('wait_channel_service','wait-channel-service')):
             shutil.copyfile(ROOT/f'native/{source}.tcl',session/f'etc/opente3-{target}.tcl')
         shutil.copyfile(ROOT/'native/export_live_channel_defs.tcl',session/'etc/opente3-export-channel-defs.tcl')
         (session/'etc/opente3-image-base-url').write_text('file:///tvbin/haxeapps/tivo_tcdui/images/\n')
@@ -191,6 +202,7 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             # native tunes replace this with the resource they actually use.
             (session/'run/opente3-live-resource').write_text('1\n')
         if epg.is_file():shutil.copyfile(epg,session/'etc/opente3-native-epg-startup.tcl')
+        prepare_native_genres(session,data_root())
         if os.environ.get('OPENTE3_JELLYFIN_LIVE_TV_VERIFIED')=='1':
             shutil.copyfile(ROOT/'native/configure_jellyfin_service.tcl',session/'etc/opente3-local-service.tcl')
             (session/'run/opente3-jellyfin-live-tv-authorized').touch()

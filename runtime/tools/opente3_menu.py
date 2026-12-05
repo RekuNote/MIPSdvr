@@ -129,10 +129,10 @@ def _server_name(section):
 
 
 def items():
-    from debian_config import read_settings, managed_jellyfin_servers
+    from debian_config import read_settings, live_tv_source_choices
     config = read_settings()
     hide = config.getboolean('channels', 'hide_unavailable', fallback=False)
-    servers = managed_jellyfin_servers(config)
+    servers = live_tv_source_choices(config)
     choice = config.get('livetv', 'servers', fallback='all').strip() or 'all'
     live = 'All Servers' if choice == 'all' or choice not in [s['section'] for s in servers] \
         else _server_name(choice)

@@ -38,6 +38,7 @@ static void *firmware_symbol(const char *path,const char *name){(void)path;(void
 static void test_dirty(void *self,unsigned char enabled){assert(self&&enabled);dirty_calls++;}
 static void *test_dlsym(void *handle,const char *name){(void)handle;return !strcmp(name,"_ZN12TvBaseWidget8SetDirtyEb")?(void*)test_dirty:NULL;}
 static int redirect_got(uintptr_t from,uintptr_t to){(void)from;(void)to;return 0;}
+static int redirect_section(uintptr_t from,uintptr_t to,const char *section){(void)from;(void)to;(void)section;return 0;}
 static long test_sysconf(int key){(void)key;return 4096;}
 static int test_mprotect(void *address,size_t size,int protection){(void)address;(void)size;(void)protection;return 0;}
 #define RTLD_DEFAULT NULL

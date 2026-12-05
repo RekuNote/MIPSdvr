@@ -97,27 +97,29 @@ static const struct { const char *event, *path, *then; } opente3_events[] = {
     {"TvSettings:DisableAutoboot", "/control/opente3/desktop", "global:back"},
 };
 
-static int handle_autoboot_item(void *command)
+static int handle_autoboot_item(void *command,void *action)
 {
     typedef void (*Get)(void*,const void*);
     typedef const char *(*Utf8)(const void*);
     typedef void (*Destroy)(void*);
     typedef void (*Make)(void*,const char*);
     typedef void (*Dispatch)(void*,const void*,unsigned char);
-    static Get get;static Utf8 utf8;static Destroy destroy;static Make make;static Dispatch dispatch;
+    typedef void (*Consume)(void*,int);
+    static Get get;static Utf8 utf8;static Destroy destroy;static Make make;static Dispatch dispatch;static Consume consume;
     if(!get)get=(Get)dlsym(RTLD_DEFAULT,"_ZN13TvModelString3GetEPK17TvModelExpression");
     if(!utf8)utf8=(Utf8)tmk_symbol("_ZNK9TmkString4Utf8Ev");
     if(!destroy)destroy=(Destroy)tmk_symbol("_ZN9TmkStringD1Ev");
     if(!make)make=(Make)tmk_symbol("_ZN9TmkStringC1EPKc");
     if(!dispatch)dispatch=(Dispatch)dlsym(RTLD_DEFAULT,"_ZN10SiHostUtil16DispatchFsmEventEP7TmkCoreRK9TmkStringb");
+    if(!consume)consume=(Consume)tmk_symbol("_ZN8TmkEvent7ConsumeENS_6StatusE");
     const void *model=command?*(void**)((uint8_t*)command+24):NULL;
-    if(!get || !utf8 || !destroy || !model)return 0;
+    if(!get || !utf8 || !destroy || !consume || !model || !action)return 0;
     uint32_t name[4]={0};get(name,model);
     const char *text=utf8(name);
     int (*live_command)(void*,const char*)=(int(*)(void*,const char*))dlsym(RTLD_DEFAULT,"opentivo_live_installer_command");
-    if(live_command && live_command(command,text)){destroy(name);return 1;}
+    if(live_command && live_command(command,text)){destroy(name);consume(action,1);return 1;}
     int (*library_command)(void*,const char*)=(int(*)(void*,const char*))dlsym(RTLD_DEFAULT,"opentivo_library_list_command");
-    if(library_command && library_command(command,text)){destroy(name);return 1;}
+    if(library_command && library_command(command,text)){destroy(name);consume(action,1);return 1;}
     int match=-1;
     for(unsigned i=0;text && i<sizeof opente3_events/sizeof *opente3_events;i++)
         if(!strcmp(text,opente3_events[i].event)){match=(int)i;break;}
@@ -125,6 +127,11 @@ static int handle_autoboot_item(void *command)
     if(match<0)return 0;
     int done=opente3_control_request(opente3_events[match].path);
     fprintf(stderr,"OPENTE3_SETTINGS_ACTION %s acknowledged=%d\n",opente3_events[match].path,done);
+    /* SiButton falls back to Consume(error=2) when its command leaves this
+     * action pending. Use the real method: OnConsumed propagates success=1
+     * to the originating key and selects its normal sound before navigation.
+     * Writing only the status word would skip that parent propagation. */
+    consume(action,done?1:2);
     const char *then=opente3_events[match].then;
     if(done && !strncmp(opente3_events[match].event,"TvSettings:OpenTE3Menu",21) &&
        opente3_control_request("/control/opente3/input-arm")){
@@ -154,13 +161,13 @@ static int handle_autoboot_item(void *command)
 
 static void autoboot_action(void *command,void *event)
 {
-    if(handle_autoboot_item(command))return;
+    if(handle_autoboot_item(command,event))return;
     original_action(command,event);
 }
 
 static void autoboot_action_thunk(void *listener,void *event)
 {
-    if(handle_autoboot_item((uint8_t*)listener-12))return;
+    if(handle_autoboot_item((uint8_t*)listener-12,event))return;
     original_action_thunk(listener,event);
 }
 

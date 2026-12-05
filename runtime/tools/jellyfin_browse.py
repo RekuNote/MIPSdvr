@@ -10,8 +10,8 @@ CATEGORIES={
     'tivo:mx.2147482996':('Featured',None,'featured'),
     'tivo:mx.2147482995':('Recently Added',None,'recent'),
     'tivo:mx.2147482994':('Top Rated',None,'rated'),
-    'tivo:mx.2147482998':('Movies','Movie','featured'),
-    'tivo:mx.2147482997':('TV Shows','Series','featured'),
+    'tivo:mx.2147482998':('Movies','Movie','quality'),
+    'tivo:mx.2147482997':('TV Shows','Series','quality'),
 }
 
 def score(item):
@@ -26,6 +26,7 @@ COMMUNITY_VALID="json_type(body,'$.CommunityRating') IN ('integer','real') AND j
 CRITIC_VALID="json_type(body,'$.CriticRating') IN ('integer','real') AND json_extract(body,'$.CriticRating') BETWEEN 0 AND 100"
 RATING_SQL=("CASE WHEN "+COMMUNITY_VALID+" THEN json_extract(body,'$.CommunityRating') "
             "WHEN "+CRITIC_VALID+" THEN json_extract(body,'$.CriticRating')/10.0 ELSE NULL END")
+CRITIC_SQL="CASE WHEN "+CRITIC_VALID+" THEN json_extract(body,'$.CriticRating')/10.0 ELSE -1 END"
 
 def available(item):
     if not isinstance(item,dict) or item.get('_metadata_only') or not item.get('Name'):return False
@@ -47,7 +48,7 @@ def available(item):
 
 def sql_query(mode):
     """Static SQL fragments only; callers never interpolate a UI value."""
-    if mode not in ('featured','recent','rated'):raise ValueError('Unknown Browse category order')
+    if mode not in ('featured','recent','rated','quality'):raise ValueError('Unknown Browse category order')
     where="""COALESCE(json_extract(body,'$.IsPlaceHolder'),0)=0
       AND COALESCE(json_extract(body,'$.IsVirtualItem'),0)=0
       AND COALESCE(json_extract(body,'$.IsMissing'),0)=0
@@ -69,18 +70,26 @@ def sql_query(mode):
     if mode=='recent':order="COALESCE(json_extract(body,'$.DateCreated'),json_extract(body,'$.PremiereDate'),'') DESC"
     else:
         if mode=='rated':where+=' AND ('+RATING_SQL+')>=7'
-        order='('+RATING_SQL+') IS NULL,('+RATING_SQL+') DESC'
-    return where,order+',sort,id'
+        order='('+RATING_SQL+') IS NULL,('+RATING_SQL+') DESC,('+CRITIC_SQL+') DESC'
+    if mode=='featured':
+        where+=" AND COALESCE(json_extract(body,'$.UserData.Played'),0)=0 AND (kind<>'Movie' OR COALESCE(json_extract(body,'$.UserData.PlayCount'),0)=0)"
+    return where,order+(',sort,id' if mode=='recent' else ',id,sort')
 
 def sort_key(item,mode):
     name=str(item.get('SortName') or item.get('Name') or '').casefold()
-    end=(name,str(item.get('_server') or ''),item['Id'])
+    end=(str(item.get('_server') or ''),item['Id'],name)
     if mode=='recent':
         # ISO dates have the same chronological lexical order. A negative
         # character tuple permits descending dates with ascending title ties.
         return (tuple(-ord(c) for c in str(item.get('DateCreated') or item.get('PremiereDate') or '')),)+end
     rating=score(item)
-    return (rating is None,-rating if rating is not None else 0)+end
+    from jellyfin_recommendations import critic
+    if mode=='featured':
+        priority=item.get('_browse_priority')
+        if type(priority) not in (int,float) or not math.isfinite(priority):priority=rating if rating is not None else -100
+        return (-priority,-critic(item))+end
+    relevance=item.get('_browse_affinity',0) if mode=='rated' else 0
+    return (rating is None,-rating if rating is not None else 0,-critic(item),-relevance)+end
 
 def page(source,titles,category,offset,count):
     _,kind,mode=CATEGORIES[category]

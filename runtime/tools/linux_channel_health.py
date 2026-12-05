@@ -64,12 +64,11 @@ def update(records,applied):
   sync(data,session,mapping,applied)
  # Publish opaque channel numbers only, for the original Guide paint adapter.
  # Dimmed: unavailable streams, and channels Jellyfin has no listings for
- # in the next day (guide_bridge.publish_unlisted). Display only.
+ # at present (guide_bridge.publish_unlisted). Display only.
  dimmed={i for i,status in records.items() if status.get('available') is False}
- try:
-  empty=json.loads((data/'live-guide-empty.json').read_text())
-  if time.time()-empty.get('checked_at',0)<6*3600:dimmed.update(empty.get('identities',[]))
- except (OSError,ValueError):pass
+ from guide_availability import read as guide_availability
+ empty=guide_availability(data)
+ if empty is not None:dimmed.update(empty['identities'])
  hidden=''.join(f'{mapping[i][0]}\t{mapping[i][1]}\n' for i in sorted(dimmed,key=lambda i:mapping.get(i,(0,0))) if i in mapping)
  target=session/'etc/opente3-unavailable-channels.tsv'
  if not target.exists() or target.read_text()!=hidden:

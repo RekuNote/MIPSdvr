@@ -25,6 +25,8 @@ class PersonalPolicyTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.data=Path(self.temp.name)
         (self.data/'jellyfin').mkdir()
         self.database=self.data/'linuxfs/runtime/db/UclDb.sqlite';self.database.parent.mkdir(parents=True)
+        (self.data/'viewer-session.json').write_text(json.dumps({'running':True,'session_id':'owned-session'}))
+        (self.data/'linuxfs/sessions/owned-session/run').mkdir(parents=True)
         with closing(sqlite3.connect(self.database)) as db,db:
             db.executescript('CREATE TABLE UclChannel(channelId INTEGER,majorNumber INTEGER,minorNumber INTEGER);'
                 'CREATE TABLE UclChannelBodyAnnex(channelId INTEGER,bodyId INTEGER,channelBitValue INTEGER,channelBitMask INTEGER);')
@@ -48,6 +50,11 @@ class PersonalPolicyTests(unittest.TestCase):
     def empty(self,identities,checked=None):
         (self.data/'live-guide-empty.json').write_text(json.dumps({'checked_at':time.time() if checked is None else checked,'identities':identities}))
 
+    def current(self,identities,listed,checked=None):
+        (self.data/'live-guide-empty.json').write_text(json.dumps({'scope':'current',
+            'checked_at':time.time() if checked is None else checked,
+            'identities':identities,'listed_identities':listed}))
+
     def bits(self,channel):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute('SELECT channelBitValue,channelBitMask FROM UclChannelBodyAnnex WHERE channelId=?',(channel,)).fetchone()
@@ -65,6 +72,9 @@ class PersonalPolicyTests(unittest.TestCase):
             self.assertEqual(int(minor),0)  # Native NULL minor is normalized.
             if int(channel) in self.failed:output.append('HIDE_FAIL '+channel);continue
             self.set_received(int(channel),bool(int(receive)));output.append(f'HIDE_OK {channel} {receive}')
+        batch=hides.pending_batch(self.data)
+        journal=self.data/'linuxfs/sessions'/batch['session']/'run'/batch['journal']
+        journal.write_text('\n'.join(output+['HIDE_DONE'])+'\n')
         return '\n'.join(output)
 
     def test_opt_in_hides_only_new_unavailable_and_preserves_manual_hide_and_favourites(self):
@@ -143,6 +153,52 @@ class PersonalPolicyTests(unittest.TestCase):
         hides.apply_live(self.data)
         self.assertEqual(self.calls,[]);self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
         self.assertEqual(self.bits(1003),(0,6))
+
+    def test_current_missing_programme_hides_then_recovers_without_changing_manual_hide(self):
+        self.health({});self.current([IDS[0]],[IDS[1]])
+        hides.apply_live(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001})
+        self.assertEqual(self.bits(1001),(4,6));self.assertEqual(self.bits(1003),(0,6))
+        self.current([],[IDS[0],IDS[1]])
+        hides.apply_live(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),set())
+        self.assertEqual(self.bits(1001),(6,6));self.assertEqual(self.bits(1003),(0,6))
+
+    def test_current_evidence_expiry_during_outage_does_not_leave_owned_hides_stuck(self):
+        self.health({});self.current([IDS[0]],[IDS[1]])
+        hides.apply_live(self.data)
+        self.current([IDS[0]],[IDS[1]],checked=time.time()-181)
+        hides.apply_live(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),set())
+        self.assertTrue(self.bits(1001)[0]&2);self.assertEqual(self.bits(1003),(0,6))
+
+    def test_current_manual_show_latch_requires_explicit_positive_programme_recovery(self):
+        self.health({});self.current([IDS[0]],[IDS[1]])
+        hides.apply_live(self.data);self.set_received(1001,True);hides.apply_live(self.data)
+        self.current([],[IDS[1]])
+        hides.apply_live(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
+        self.current([],[IDS[0],IDS[1]])
+        hides.apply_live(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
+
+    def test_all_placeholder_current_coverage_is_not_a_reason_to_hide_every_channel(self):
+        self.health({});self.current(list(IDS),[])
+        hides.apply_live(self.data)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),set())
+
+    def test_future_dated_current_evidence_is_not_used_to_hide_channels(self):
+        self.health({});self.current([IDS[0]],[IDS[1]],checked=time.time()+120)
+        hides.apply_live(self.data)
+        self.assertEqual(self.calls,[])
+
+    def test_tuning_selection_observes_the_same_current_evidence_expiry(self):
+        from live_selection import snapshot
+        self.health({});self.current([IDS[0]],[IDS[1]])
+        self.assertEqual(snapshot(self.data)[2],{IDS[0]})
+        self.current([IDS[0]],[IDS[1]],checked=time.time()-181)
+        self.assertEqual(snapshot(self.data)[2],set())
 
 
 class RefreshScheduleTests(unittest.TestCase):

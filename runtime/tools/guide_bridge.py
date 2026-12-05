@@ -5,12 +5,37 @@ adapter fills only rows belonging to the configured Jellyfin inventory.
 """
 import argparse
 from datetime import datetime,timedelta,timezone
-import socket,sqlite3,struct,threading,time,uuid
+import re,socket,sqlite3,struct,threading,time,unicodedata,uuid
 from idl_wire import Codec,WireError
 from jellyfin_guide import allocate_numbers
 from jellyfin_source import configured_source
 
 HEADER=struct.Struct('>5I')
+COVERAGE_GRACE_SECONDS=60
+
+# Providers sometimes return ordinary programme objects for missing listings.
+# Those placeholders must not count as the positive evidence that keeps a
+# channel visible when Hide Unavailable Channels is enabled.
+EMPTY_PROGRAMME_TITLES=frozenset(('to be announced','tba','t b a',
+    'no title available','no information available','no programme information',
+    'no program information','no programme information available',
+    'no program information available','no listings available','no data available'))
+
+
+def usable_programme(item,start,end):
+    if not isinstance(item,dict):return False
+    title=item.get('Name')
+    if not isinstance(title,str):return False
+    title=re.sub(r'[\W_]+',' ',unicodedata.normalize('NFKC',title).casefold()).strip()
+    if not title or title in EMPTY_PROGRAMME_TITLES:return False
+    try:
+        if not all(isinstance(item.get(key),str) for key in ('StartDate','EndDate')):return False
+        left=datetime.fromisoformat(item['StartDate'].replace('Z','+00:00'))
+        right=datetime.fromisoformat(item['EndDate'].replace('Z','+00:00'))
+        begin=left.replace(tzinfo=left.tzinfo or timezone.utc).timestamp()
+        finish=right.replace(tzinfo=right.tzinfo or timezone.utc).timestamp()
+    except (KeyError,TypeError,ValueError,OverflowError):return False
+    return finish>begin and finish>start and begin<end
 
 
 def native_epg(port=11406):
@@ -44,15 +69,19 @@ class GuideData:
                        for t in self.source.client.get('ScheduledTasks'))
         except (OSError,ValueError,AttributeError):return False
 
-    def publish_unlisted(self,identities):
-        """Channels with no Jellyfin listings for the next day. The health
-        helper adds them to the list the original Guide paints dimmed."""
+    def publish_unlisted(self,identities,listed,checked_at):
+        """Fresh current coverage, not a future programme or provider placeholder.
+
+        Consumers expire this evidence after three minutes. Positive IDs are
+        explicit so an incomplete/outage pass cannot invent recovery facts.
+        """
         import json,os
         from pathlib import Path
         folder=os.environ.get('OPENTE3_TRANSLATION_DATA')
         if not folder:return
         path=Path(folder)/'live-guide-empty.json';pending=path.with_suffix('.tmp')
-        pending.write_text(json.dumps({'checked_at':time.time(),'identities':sorted(identities)}))
+        pending.write_text(json.dumps({'checked_at':checked_at,'scope':'current',
+            'identities':sorted(identities),'listed_identities':sorted(listed)}))
         pending.replace(path)
 
     def refresh_channels(self):
@@ -134,22 +163,35 @@ class GuideData:
         self.refresh_channels()
         # Every permitted channel (bounded by the inventory limit), in API
         # batches of 20. EPG metadata only; no library scan or video request.
-        start=int(time.time())//3600*3600
+        now=int(time.time());start=now//3600*3600
         ids=list(dict.fromkeys(self.channels.values()))[:1000]
-        listed=set();complete=True
+        listed=set();current_complete=True
+        refreshing=self.guide_refresh_running()
         for first,last in windows or self.PREWARM_WINDOWS:
+            current=first==0 and last>0
             for at in range(0,len(ids),20):
                 try:
                     items=self.programs(ids[at:at+20],start+first*3600,start+last*3600,force=True)
-                    listed.update(uuid.UUID(item['ChannelId']).hex for item in items)
+                    if current:
+                        listed.update(uuid.UUID(item['ChannelId']).hex for item in items
+                                      if usable_programme(item,now-COVERAGE_GRACE_SECONDS,
+                                                          now+COVERAGE_GRACE_SECONDS))
                 except (OSError,ValueError,KeyError,TypeError):
                     # One offline account must not prevent later accounts'
-                    # programme caches refreshing. Partial passes cannot
-                    # replace the full-day empty-channel evidence either.
-                    complete=False
-        # No listings for any channel means the source (or its whole EPG) is
-        # unavailable, not that each channel is unlisted; keep the last record.
-        if windows is None and complete and listed:self.publish_unlisted([i for i in ids if i not in listed])
+                    # programme caches refreshing. An incomplete current
+                    # window cannot replace availability evidence either.
+                    if current:current_complete=False
+            # Publish the first window before slower later-day prefetches.
+            # This same window already refreshes every minute. A real future
+            # programme is not evidence for a currently empty/TBA channel.
+            if current:
+                listed.intersection_update(ids)
+                from guide_availability import CURRENT_MAX_AGE
+                # No real current programme anywhere means the provider/EPG
+                # may be down. Do not hide an entire lineup on that evidence.
+                if (current_complete and listed and not refreshing and time.time()-now<CURRENT_MAX_AGE
+                        and not self.guide_refresh_running()):
+                    self.publish_unlisted([i for i in ids if i not in listed],listed=listed,checked_at=now)
         # Drop batches for hours that have passed; they can never match again.
         with self.cache_lock:
             for key in [key for key in self.cache if key[2]<=start]:del self.cache[key]

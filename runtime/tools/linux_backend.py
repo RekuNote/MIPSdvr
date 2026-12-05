@@ -110,7 +110,15 @@ class Backend:
             with sqlite3.connect(database.as_uri()+'?mode=ro',uri=True) as db:
                 db.execute('PRAGMA query_only=ON')
                 existing={(major,max(0,minor)) for major,minor in db.execute('SELECT majorNumber,minorNumber FROM CsChannel WHERE channelSourceId=1 AND (channelBits&256)!=0')}
-        (folder/'import-channels.tcl').write_text(channel_script([e for e in entries if tuple(e['number']) not in existing]))
+        native_rf=(self.data/'native-tuners').is_file()
+        (folder/'import-channels.tcl').write_text(channel_script(entries,existing=existing,native_rf=native_rf))
+        if native_rf:
+            # First native playback can precede the post-UI lineup watcher.
+            # Publish only the current authorized opaque channel identities;
+            # original NPK creation/repair still finishes before UI launch.
+            from native_rf import tuning
+            from dvr_lineup import _write_mapping
+            _write_mapping(self.data,tuning(entries))
         from linux_reconcile_channels import prepare
         prepare(self.data,entries)
         (folder/'jellyfin-channel-map.tsv').write_bytes(channel_map(entries))

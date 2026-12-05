@@ -8,6 +8,20 @@ from setup_linux_translation import data_root
 _lock=threading.RLock()
 _downloads={}
 
+
+def repair_plain_ass_cache(path,stream):
+    """Atomically repair previously cached converted cues when next selected."""
+    from subtitle_style import clean_plain_ass,plain_text_source
+    if not plain_text_source(stream):return
+    with path.open('rb') as source:data=source.read(10*1024*1024+1)
+    if len(data)>10*1024*1024:raise ValueError('Subtitle exceeds limit')
+    cleaned=clean_plain_ass(data,stream)
+    if cleaned==data:return
+    pending=path.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.clean.pending')
+    try:
+        pending.write_bytes(cleaned);pending.chmod(0o600);pending.replace(path)
+    finally:pending.unlink(missing_ok=True)
+
 def subtitle_title(stream):
     """Use the server's readable label; don't display generated codec dumps."""
     display=' '.join(str(stream.get('DisplayTitle') or '').split())
@@ -124,7 +138,9 @@ class Tracks:
         target=folder/f'{self.identity}.{index}.ass'
         with _lock:download_lock=_downloads.setdefault(str(target),threading.Lock())
         with download_lock:
-            if target.exists():return target,stream
+            if target.exists():
+                repair_plain_ass_cache(target,stream)
+                return target,stream
             local=self.media_source.get('_local_path')
             if local:
                 if stream.get('IsExternal'):raise ValueError('Downloaded subtitle sidecar is unavailable')
@@ -136,6 +152,7 @@ class Tracks:
                     timeout=60,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 if result.returncode or not pending.is_file():raise ValueError('Local subtitle extraction failed')
                 pending.chmod(0o600);pending.replace(target)
+                repair_plain_ass_cache(target,stream)
                 return target,stream
             media=quote(str(self.media_source['Id']),safe='')
             request=Request(f'{self.client.url}/Videos/{self.identity}/{media}/Subtitles/{index}/Stream.ass',
@@ -143,6 +160,8 @@ class Tracks:
             with urlopen(request,timeout=15) as response:data=response.read(10*1024*1024+1)
             if len(data)>10*1024*1024:raise ValueError('Subtitle exceeds limit')
             if b'[Script Info]' not in data:raise ValueError('Jellyfin returned no ASS subtitles')
+            from subtitle_style import clean_plain_ass
+            data=clean_plain_ass(data,stream)
             pending=target.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.pending')
             pending.write_bytes(data);pending.chmod(0o600);pending.replace(target)
         return target,stream
@@ -156,7 +175,18 @@ class Tracks:
         if path:
             # Our generated path has no quotes, colons or filter metacharacters.
             if any(c in str(path) for c in "':,;[]\\"):raise ValueError('Unsafe subtitle cache path')
-            graph=f'setpts=PTS+{offset}/TB,subtitles=filename={path},setpts=PTS-{offset}/TB'
+            from subtitle_style import force_style,font_directory
+            style=force_style(path,stream,self.media_source)
+            subtitle_filter=f'subtitles=filename={path}'
+            if style:
+                fonts=font_directory()
+                if fonts:
+                    # These are original assets from the user's own VHD, not
+                    # a font redistributed in the runtime or public source.
+                    if any(c in str(fonts) for c in "':,;[]\\"):raise ValueError('Unsafe subtitle font path')
+                    subtitle_filter+=f':fontsdir={fonts}'
+                subtitle_filter+=f":force_style='{style}'"
+            graph=f'setpts=PTS+{offset}/TB,{subtitle_filter},setpts=PTS-{offset}/TB'
             filters=['-vf',graph]
         elif not stream.get('IsExternal'):
             filters=['-filter_complex',f'[0:v:0][0:{index}]overlay=eof_action=pass[v]','-map','[v]']

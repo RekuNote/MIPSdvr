@@ -58,6 +58,12 @@ def managed_jellyfin_servers(config):
     return [server for server in jellyfin_servers(config)
             if server['section']!='jellyfin.local' and not server['hidden']]
 
+def live_tv_source_choices(config):
+    """Local inputs are selectable for TV without exposing their service account."""
+    return [server for server in jellyfin_servers(config)
+            if not server['hidden'] or
+            server['section']=='jellyfin.local' and server['internal_provider']=='local_channels']
+
 
 def provider_name(config,section):
     value=' '.join(config.get(section,'provider_name',fallback='').split())[:48]

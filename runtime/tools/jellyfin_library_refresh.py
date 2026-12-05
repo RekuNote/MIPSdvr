@@ -52,7 +52,20 @@ def main():
                     stats_key=getattr(source.client,'connection_stats_key',None)
                     successful=False
                     try:
+                        from jellyfin_recommendations import refresh as refresh_browse
+                        def recommendations(force=False):
+                            try:refresh_browse(source,cache,cancelled,force=force)
+                            except (OSError,ValueError) as error:
+                                if rejected(error):cache.block()
+                                # Provider failures retain the last good ranking.
+                        # Existing permitted rows can be personalized now;
+                        # a slow full-library scan may take much longer.
+                        if any(scope.rsplit(':',1)[-1] in ('Movie','Series') and state['cached']
+                               for scope,state in cache.status().items()):
+                            recommendations()
                         successful=bool(scan(source, cache, cancelled, force=first))
+                        if not cancelled.is_set():
+                            recommendations(force=successful)
                     except Exception as error:
                         if rejected(error): cache.block()
                         # Exception text can include credential-bearing URLs.

@@ -13,7 +13,7 @@ record and is not hidden again until it next becomes unavailable after
 being available.
 """
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 import sqlite3
 import time
 from pathlib import Path
@@ -21,6 +21,8 @@ from pathlib import Path
 RECEIVED = 2
 STATE = 'jellyfin/auto-hidden.json'
 OVERRIDES = 'jellyfin/auto-hidden-overrides.json'
+PENDING = 'jellyfin/auto-hidden-pending.json'
+LIVE_BATCH = 12
 
 
 def state_ids(data,name):
@@ -31,11 +33,16 @@ def state_ids(data,name):
 
 
 def write_ids(data,name,values):
+    write_state(data,name,sorted(values))
+
+
+def write_state(data,name,value):
     import os,tempfile
     path=Path(data)/name;path.parent.mkdir(parents=True,exist_ok=True)
     descriptor,pending=tempfile.mkstemp(prefix='.auto-hidden-',dir=path.parent)
     try:
-        with os.fdopen(descriptor,'w') as output:json.dump(sorted(values),output)
+        with os.fdopen(descriptor,'w') as output:
+            json.dump(value,output);output.flush();os.fsync(output.fileno())
         Path(pending).chmod(0o600);Path(pending).replace(path)
     finally:Path(pending).unlink(missing_ok=True)
 
@@ -73,11 +80,10 @@ def confirmed_available_numbers(data):
         healthy.update(identity for identity,status in health.items() if status.get('available') is True
                        and -60<=now-status.get('checked_at',0)<=1800)
     except (OSError,ValueError,TypeError):pass
-    try:
-        empty=json.loads((data/'live-guide-empty.json').read_text())
-        if -60<=now-empty.get('checked_at',0)<6*3600:
-            healthy.update(set(mapping)-set(empty.get('identities',[])))
-    except (OSError,ValueError,TypeError):pass
+    from guide_availability import read as guide_availability
+    empty=guide_availability(data,now)
+    if empty is not None:
+        healthy.update(empty.get('listed_identities',set(mapping)-set(empty['identities'])))
     # A known stream failure still wins over a healthy programme listing.
     dimmed=unavailable_numbers(data,protect_all=False)
     healthy.difference_update(identity for identity in mapping if mapping[identity] in dimmed)
@@ -110,41 +116,146 @@ def live_plan(data, on,*,live=True):
     return plan,retained,overridden
 
 
-def apply_live(data):
-    """Change RECEIVED using the original firmware bus, never live SQL writes."""
+@contextmanager
+def live_lock(data):
+    """Serialize policy workers, including a Settings-triggered reconciliation."""
+    import fcntl
+    path=Path(data)/'jellyfin/auto-hidden.lock';path.parent.mkdir(parents=True,exist_ok=True)
+    with path.open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise RuntimeError('Native channel policy is already running') from None
+        try:yield
+        finally:fcntl.flock(lock,fcntl.LOCK_UN)
+
+
+def runtime_session(data):
+    import re
+    view=json.loads((Path(data)/'viewer-session.json').read_text())
+    lease=view.get('session_id','')
+    if not re.fullmatch('[A-Za-z0-9_-]{1,80}',lease):raise ValueError('Invalid channel policy session')
+    return lease,bool(view.get('running'))
+
+
+def pending_batch(data):
+    import re
+    try:batch=json.loads((Path(data)/PENDING).read_text())
+    except FileNotFoundError:return None
+    # A damaged journal must not cause a second writer or claim arbitrary hides.
+    if not isinstance(batch,dict) or not re.fullmatch('[A-Za-z0-9_-]{1,80}',batch.get('session','')):
+        raise ValueError('Invalid pending channel policy session')
+    if not re.fullmatch('opente3-auto-hide-[0-9a-f]{32}\\.log',batch.get('journal','')):
+        raise ValueError('Invalid pending channel policy journal')
+    plan=batch.get('plan')
+    if not isinstance(plan,list) or not 1<=len(plan)<=LIVE_BATCH:raise ValueError('Invalid pending channel policy batch')
+    channels=set()
+    for row in plan:
+        if (not isinstance(row,list) or len(row)!=4 or any(type(n) is not int for n in row)
+            or row[0]<=0 or not 1<=row[1]<=65535 or not 0<=row[2]<=32767
+            or row[3] not in (0,1) or row[0] in channels):raise ValueError('Invalid pending channel policy operation')
+        channels.add(row[0])
+    return batch
+
+
+def batch_running(data,batch,start):
+    """A client timeout kills nsenter, but can leave its original tivosh alive."""
+    try:
+        lease,running=runtime_session(data)
+        if not running or lease!=batch['session']:return False
+        if start is None:return None  # It may still be entering the namespace.
+        namespace=Path(data)/'linuxfs/sessions'/lease/'namespace.json'
+        init=int(json.loads(namespace.read_text())['child_pid'])
+        root=Path('/proc')/str(init)/'root'
+        if not (root/'.opente3/qemu-mips').is_file():return False
+        # An outside host process has no /proc/self in a nested PID mount.
+        # Check the namespace of guest PID 1 before trusting absent guest PIDs.
+        import os
+        if os.readlink(root/'proc/1/ns/pid')!=os.readlink(Path('/proc')/str(init)/'ns/pid'):return None
+        pid,script=start
+        try:command=(root/'proc'/str(pid)/'cmdline').read_bytes().split(b'\0')
+        except FileNotFoundError:return False
+        return script.encode() in command
+    except (OSError,ValueError,KeyError,TypeError):return None
+
+
+def settle_batch(data,*,require_success=True):
+    """Replay only durable native acknowledgments, even after a worker exits."""
+    data=Path(data);batch=pending_batch(data)
+    if batch is None:return
+    journal=data/'linuxfs/sessions'/batch['session']/'run'/batch['journal']
+    try:lines=journal.read_text().splitlines()
+    except FileNotFoundError:lines=[]
+    wanted={row[0]:row[3] for row in batch['plan']};acknowledged=set();failed=set();start=None;done=False
+    for line in lines:
+        parts=line.split()
+        if len(parts)==3 and parts[0]=='HIDE_START' and parts[1].isdigit() and parts[2].startswith('/etc/opente3-live-probe-'):
+            start=int(parts[1]),parts[2]
+        elif len(parts)==3 and parts[0]=='HIDE_OK' and parts[1].isdigit() and parts[2] in ('0','1'):
+            channel,receive=int(parts[1]),int(parts[2])
+            if wanted.get(channel)==receive:acknowledged.add(channel)
+        elif len(parts)==2 and parts[0]=='HIDE_FAIL' and parts[1].isdigit():
+            if int(parts[1]) in wanted:failed.add(int(parts[1]))
+        elif parts==['HIDE_DONE']:done=True
+    ours=state_ids(data,STATE);overridden=state_ids(data,OVERRIDES)
+    for channel in acknowledged:
+        if wanted[channel]:ours.discard(channel)
+        elif channel not in overridden:ours.add(channel)
+    # Ordering preserves an existing manual-show latch even if the next write fails.
+    write_ids(data,OVERRIDES,overridden);write_ids(data,STATE,ours)
+    if not done and batch_running(data,batch,start) is not False:
+        raise RuntimeError('A prior native channel batch is still running or awaiting acknowledgment')
+    (data/PENDING).unlink();journal.unlink(missing_ok=True)
+    if require_success and (failed or acknowledged!=set(wanted)):
+        raise RuntimeError('A native channel override was rejected or not acknowledged')
+
+
+def run_batch(data,plan):
     from linux_guest import execute
     from native_channel_sync import TCL
-    import tempfile
-    data=Path(data);on=enabled();plan,ours,overridden=live_plan(data,on)
-    # Keep ownership of pending restores until the firmware acknowledges them.
-    ours.update(channel for channel,_,_,receive in plan if receive)
-    failures=False
-    # Each operation catches failures inside tivosh, preventing a failed
-    # lookup from triggering the firmware's fatal-error/reboot policy.
-    lines=[TCL]
+    import tempfile,uuid
+    lease,running=runtime_session(data)
+    if not running:raise RuntimeError('Native channel policy requires a running firmware session')
+    journal='opente3-auto-hide-'+uuid.uuid4().hex+'.log'
+    if not (Path(data)/'linuxfs/sessions'/lease/'run').is_dir():raise RuntimeError('Missing native channel policy namespace')
+    batch=dict(session=lease,journal=journal,plan=[[c,m,n,int(receive)] for c,m,n,receive in plan])
+    lines=[TCL,f'set hide_journal [open /run/{journal} w]',
+           'proc hide_ack {line} {global hide_journal; puts $hide_journal $line; flush $hide_journal}',
+           'hide_ack "HIDE_START [pid] [info script]"']
+    # Flush each native readback before proceeding. stdout belongs to nsenter,
+    # whose timeout can close that pipe while the translated Tcl is still alive.
     for channel,major,minor,receive in plan:
-        lines.append(f'if {{[catch {{receive_owned {major} {minor} {int(receive)}}}]}} {{puts "HIDE_FAIL {channel}"}} else {{puts "HIDE_OK {channel} {int(receive)}"}}')
-    lines+=['flush stdout','exit 0']
-    if plan:
-        with tempfile.NamedTemporaryFile(mode='w',suffix='.tcl',dir=data,delete=False) as script:
-            script.write('\n'.join(lines)+'\n');path=Path(script.name)
-        try:output=execute(path,timeout=45)
-        finally:path.unlink(missing_ok=True)
-        acknowledged=set()
-        for line in output.splitlines():
-            parts=line.split()
-            if len(parts)==3 and parts[0]=='HIDE_OK':
-                channel,receive=int(parts[1]),int(parts[2])
-                acknowledged.add(channel)
-                if receive:ours.discard(channel)
-                else:ours.add(channel)
-        failures='HIDE_FAIL ' in output or len(acknowledged)!=len(plan)
-    # Persist manual-show protection before dropping the corresponding owned
-    # hide. A failed state write must not make the next pass re-hide it.
-    write_ids(data,OVERRIDES,overridden);write_ids(data,STATE,ours)
-    if failures:raise RuntimeError('A native channel override was rejected or not acknowledged')
-    print(f'OPENTE3_HIDE_UNAVAILABLE_LIVE enabled={int(on)} changed={len(plan)} total={len(ours)}',flush=True)
-    return on
+        lines.append(f'if {{[catch {{receive_owned {major} {minor} {int(receive)}}}]}} {{hide_ack "HIDE_FAIL {channel}"}} else {{hide_ack "HIDE_OK {channel} {int(receive)}"}}')
+    lines+=['hide_ack HIDE_DONE','close $hide_journal','exit 0']
+    with tempfile.NamedTemporaryFile(mode='w',suffix='.tcl',dir=data,delete=False) as script:
+        script.write('\n'.join(lines)+'\n');path=Path(script.name)
+    try:
+        # Save intent before launching, so a killed policy worker cannot forget
+        # an in-flight writer. Intent alone never grants ownership.
+        write_state(data,PENDING,batch)
+        try:execute(path,timeout=45,session_id=lease)
+        except Exception:
+            settle_batch(data)  # Preserve every acknowledgment already flushed.
+            raise
+        settle_batch(data)
+    finally:path.unlink(missing_ok=True)
+
+
+def apply_live(data):
+    """Bounded firmware batches with recoverable, acknowledged ownership."""
+    data=Path(data)
+    with live_lock(data):
+        settle_batch(data)
+        on=enabled();changed=0
+        # Re-read policy and manual edits between batches rather than acting on
+        # a several-minute-old large-lineup snapshot.
+        for unused in range(64):
+            plan,ours,overridden=live_plan(data,on)
+            ours.update(channel for channel,_,_,receive in plan if receive)
+            write_ids(data,OVERRIDES,overridden);write_ids(data,STATE,ours)
+            if not plan:break
+            batch=plan[:LIVE_BATCH];run_batch(data,batch);changed+=len(batch)
+            on=enabled()
+        print(f'OPENTE3_HIDE_UNAVAILABLE_LIVE enabled={int(on)} changed={changed} total={len(state_ids(data,STATE))}',flush=True)
+        return on
 
 
 def enabled():
@@ -177,12 +288,9 @@ def unavailable_numbers(data,*,protect_all=True):
     except (OSError, ValueError):
         health = {}
     dimmed = {identity for identity, status in health.items() if status.get('available') is False}
-    try:
-        empty = json.loads((data / 'live-guide-empty.json').read_text())
-        if time.time() - empty.get('checked_at', 0) < 6 * 3600:
-            dimmed.update(empty.get('identities', []))
-    except (OSError, ValueError):
-        pass
+    from guide_availability import read as guide_availability
+    empty=guide_availability(data)
+    if empty is not None:dimmed.update(empty['identities'])
     numbers = {mapping[i] for i in dimmed if i in mapping}
     # Every channel dimmed at once means Jellyfin (or its guide) was down, not
     # that each channel failed. Hiding them all left the TiVo with "No TV
@@ -197,6 +305,7 @@ def apply(data):
     database = data / 'linuxfs/runtime/db/UclDb.sqlite'
     if not database.is_file():
         return
+    settle_batch(data,require_success=False)
     on = enabled()
     plan,ours,overridden=live_plan(data,on,live=False)
     hidden = shown = 0

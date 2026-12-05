@@ -2,10 +2,11 @@
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-import ast,asyncio,sys,threading,time,unittest,uuid
+import ast,asyncio,importlib,json,sys,tempfile,threading,time,unittest,uuid
 TOOLS=Path(__file__).resolve().parents[1]/'tools'
 sys.path.insert(0,str(TOOLS))
 from native_download_inventory import NativeDownloads,MAX_PREFIX
+from native_genres import GENRES,owned_category_ids
 
 # Execute these exact production routing methods without importing unrelated
 # artwork/Pillow transports. The inventory itself is the production module.
@@ -141,8 +142,8 @@ class HybridTests(unittest.TestCase):
         self.assertEqual(self.p.calls,[])
 
     def test_unknown_sort_filters_categories_or_large_pages_pass_through(self):
-        for change in ({'orderBy':['duration']},{'filter':['tivo:rfs.7']},{'categoryId':['tivo:ca.1']},
-                       {'filter':[{'filterType':'suggestions'}]},{'offset':MAX_PREFIX,'count':1},
+        for change in ({'orderBy':['duration']},{'filter':['not-native-id']},{'categoryId':['bad-category']},
+                       {'filter':[{'filterType':'unknown'}]},{'offset':MAX_PREFIX,'count':1},
                        {'count':0},{'format':'unrecognized'}):
             with self.subTest(change=change):
                 self.assertFalse(self.p.handles('myShowsItemSearch',self.request(**change)))
@@ -181,6 +182,8 @@ class HybridTests(unittest.TestCase):
                            for i in (1,2)]
         rows=self.p.reply(self.request())['myShowsItem'];folder=next(r for r in rows if r['title']=='Local Series')
         self.assertTrue(folder['isFolder']);self.assertEqual(folder['count'],2)
+        sequence=self.p.reply(self.request(format='idSequence'))['objectIdAndType']
+        self.assertIn(str((17<<32)|int(folder['myShowsItemId'].rsplit('.',1)[1])),sequence)
         children=self.p.reply(self.request(parentMyShowsItemId=folder['myShowsItemId']))['myShowsItem']
         self.assertEqual(len(children),2);self.assertFalse(any(r['isFolder'] for r in children))
         self.assertFalse(any(r['title']=='Local Series' and r['isFolder'] for r in self.p.reply(self.request(flatten=True))['myShowsItem']))
@@ -220,6 +223,271 @@ class HybridTests(unittest.TestCase):
                 self.assertEqual(len(reply['myShowsItem']),5)
             finally:release.set();timer.cancel()
         asyncio.run(run())
+
+
+class ExplicitBookmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.p=Provider([native(1,'Alpha',True),native(2,'Charlie'),native(3,'Zulu')])
+        self.series=0x20000001;self.movie=0x20000002;self.resolved=[]
+        self.catalog=SimpleNamespace(bookmarks={},items={})
+        def ensure(n):
+            self.assertIn(str(n),self.catalog.bookmarks)
+            self.resolved.append(n)
+            if n not in self.catalog.items:raise OSError('Saved provider is offline')
+        self.catalog.ensure_item=ensure
+        self.p.on_demand=self.catalog
+        self.add(self.series,'One Day at a Time','Series')
+
+    def add(self,n,title,kind):
+        self.catalog.bookmarks[str(n)]={'collectionId':f'tivo:cl.{n}','contentId':f'tivo:ct.{n}',
+            'createDate':'2026-12-05 05:53:02'}
+        self.catalog.items[n]={'Id':uuid.UUID(int=n).hex,'Name':title,'Type':kind,'Overview':'Saved description'}
+
+    def request(self,**changes):
+        return {'type':'myShowsItemSearch','orderBy':['title'],'offset':0,'count':50,**changes}
+
+    def test_explicit_series_is_visible_with_no_local_downloads(self):
+        rows=self.p.reply(self.request())['myShowsItem']
+        self.assertEqual([r['title'] for r in rows],['Alpha','Charlie','One Day at a Time','Zulu'])
+        saved=rows[2]
+        self.assertEqual(saved['myShowsItemId'],f'tivo:cl.{self.series}')
+        self.assertEqual(saved['collectionType'],'series')
+        self.assertEqual(saved['description'],'Saved description')
+        self.assertTrue(saved['isFolder']);self.assertEqual(saved['attribute'],['tvSeries'])
+        self.assertEqual([r for r in rows if r['title']!='One Day at a Time'],[r for _,r in self.p.native])
+
+    def test_saved_series_group_child_query_completes_without_fabricating_recordings(self):
+        self.p.helper.refresh()
+        request=self.request(parentMyShowsItemId=f'tivo:cl.{self.series}')
+        self.assertTrue(self.p.handles('myShowsItemSearch',request))
+        calls=len(self.p.calls)
+        reply=self.p.reply(request)
+        self.assertEqual(reply['myShowsItem'],[]);self.assertTrue(reply['isBottom'])
+        self.assertEqual(len(self.p.calls),calls)
+        self.assertFalse(self.p.handles('recordingSearch',{'type':'recordingSearch','collectionId':f'tivo:cl.{self.series}'}))
+
+    def test_series_group_sequence_and_mixed_resolution_keep_native_ids(self):
+        wire=str((17<<32)|self.series)
+        result=self.p.reply(self.request(format='idSequence'))
+        self.assertEqual(result['objectIdAndType'],[str((17<<32)|1),'2',wire,'3'])
+        request=self.request(objectIdAndType=[wire,'2',str((17<<32)|1)])
+        self.assertTrue(self.p.handles('myShowsItemSearch',request))
+        rows=self.p.reply(request)['myShowsItem']
+        self.assertEqual([r['title'] for r in rows],['One Day at a Time','Charlie','Alpha'])
+        self.assertEqual(self.p.calls[-1]['objectIdAndType'],['2',str((17<<32)|1)])
+
+    def test_explicit_locator_resolves_with_request_body_and_original_series_id(self):
+        self.p.helper.refresh()
+        request=self.request(myShowsItemId=f'tivo:cl.{self.series}')
+        self.assertTrue(self.p.handles('myShowsItemSearch',request))
+        rows=self.p.reply(request,body_id='tsn:test-body')['myShowsItem']
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['bodyId'],'tsn:test-body')
+        self.assertEqual(rows[0]['collectionId'],f'tivo:cl.{self.series}')
+        self.assertNotIn('contentId',rows[0])
+
+    def test_only_saved_items_enter_inventory_and_older_movie_bookmark_is_preserved(self):
+        self.add(self.movie,'Older bookmark','Movie')
+        self.catalog.items[0x20000003]={'Name':'Unsaved library series','Type':'Series'}
+        rows=self.p.reply(self.request())['myShowsItem']
+        self.assertNotIn('Unsaved library series',[r['title'] for r in rows])
+        self.assertEqual({r['collectionType'] for r in rows if r['myShowsItemId'].startswith('tivo:ctl.')},{'movie'})
+        self.assertEqual(next(r for r in rows if r['title']=='One Day at a Time')['collectionType'],'series')
+        self.assertEqual(set(self.resolved),{self.series,self.movie})
+
+    def test_unavailable_saved_item_does_not_discard_recordings_or_other_bookmarks(self):
+        self.add(self.movie,'Unavailable old bookmark','Movie')
+        del self.catalog.items[self.movie]
+        rows=self.p.reply(self.request())['myShowsItem']
+        self.assertEqual([r['title'] for r in rows],['Alpha','Charlie','One Day at a Time','Zulu'])
+
+    def test_removed_bookmark_disappears_without_replacing_native_inventory(self):
+        self.p.reply(self.request())
+        self.catalog.bookmarks.clear()
+        self.assertEqual(self.p.reply(self.request())['myShowsItem'],[r for _,r in self.p.native])
+        self.assertFalse(self.p.handles('myShowsItemSearch',self.request(myShowsItemId=f'tivo:cl.{self.series}')))
+
+    def test_filtered_and_deleted_recording_queries_do_not_gain_bookmarks(self):
+        self.p.helper.refresh()
+        self.assertFalse(self.p.handles('recordingSearch',{'type':'recordingSearch','recordingId':f'tivo:rc.{self.series}'}))
+        for changes in ({'filter':[{'filterType':'suggestions'}]},{'categoryId':['tivo:ca.1']}):
+            reply=self.p.reply(self.request(**changes))
+            self.assertEqual(reply['myShowsItem'],[row for _,row in self.p.native])
+        self.assertFalse(self.p.handles('myShowsItemSearch',self.request(parentMyShowsItemId='tivo:cl.10001')))
+        self.assertEqual(self.p.reply(self.request(state=['deleted']))['myShowsItem'],[r for _,r in self.p.native])
+
+    def test_wrong_id_type_never_claims_a_bookmark(self):
+        self.p.helper.refresh()
+        for identity in (str((18<<32)|self.series),str((313<<32)|self.series),str((12<<32)|self.series),str(self.series)):
+            self.assertFalse(self.p.handles('myShowsItemSearch',self.request(objectIdAndType=[identity])))
+        for identity in (f'tivo:rc.{self.series}',f'tivo:ctl.{self.series}'):
+            self.assertFalse(self.p.handles('myShowsItemSearch',self.request(myShowsItemId=identity)))
+
+    def test_claims_uses_immutable_snapshot_without_bookmark_metadata_or_disk_reads(self):
+        self.p.helper.refresh()
+        self.catalog.ensure_item=lambda n:(_ for _ in ()).throw(AssertionError('No metadata work in claims'))
+        self.p.helper.items=lambda:(_ for _ in ()).throw(AssertionError('No disk work in claims'))
+        self.assertTrue(self.p.handles('myShowsItemSearch',self.request(objectIdAndType=[str((17<<32)|self.series)])))
+
+    def test_native_downloads_and_bookmarks_paginate_together_without_gaps(self):
+        self.p.downloaded=[downloaded(9,'Bravo')]
+        self.add(self.movie,'Echo bookmark','Movie')
+        all_ids=self.p.reply(self.request(format='idSequence'))['objectIdAndType']
+        pages=[self.p.reply(self.request(offset=at,count=2,format='idSequence')) for at in (0,2,4)]
+        self.assertEqual([identity for page in pages for identity in page['objectIdAndType']],all_ids)
+        self.assertEqual(len(all_ids),6)
+        self.assertTrue(pages[-1]['isBottom'])
+
+    def test_actual_inline_native_movies_filter_uses_label_id_with_owned_receipt(self):
+        self.add(self.movie,'Saved movie','Movie')
+        native_filter=dict(type='recordingFilter',active=True,recordingFilterId='tivo:rfs.4',
+                           filterType='category',source=dict(type='categoryFilterSource',categoryId=['tivo:ca.1006'],title='Movies'))
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'category-ids.json'
+            categories={str(label):1201+index for index,(label,_) in enumerate(GENRES)}
+            path.write_text(json.dumps(dict(version=1,root=1200,categories=categories)))
+            self.p.helper.category_ids=lambda:owned_category_ids(path)
+            reply=self.p.reply(self.request(filter=[native_filter]))
+            self.assertEqual([row['title'] for row in reply['myShowsItem']],['Alpha','Charlie','Saved movie','Zulu'])
+            self.assertTrue(all(query['filter']==[native_filter] for query in self.p.calls))
+            self.assertFalse(any(query['type']=='recordingFilterSearch' for query in self.p.calls))
+            # MFS fsids are ownership evidence, never interchangeable with
+            # the original label identities supplied by the native client.
+            for identity in ('tivo:ca.1201','tivo:ca.7890'):
+                other={**native_filter,'source':{**native_filter['source'],'categoryId':[identity]}}
+                self.assertEqual(self.p.reply(self.request(filter=[other]))['myShowsItem'],[row for _,row in self.p.native])
+            path.unlink()
+            self.assertEqual(self.p.reply(self.request(filter=[native_filter]))['myShowsItem'],[row for _,row in self.p.native])
+
+    def test_original_empty_id_sequence_omits_repeated_field_but_still_merges_saved_movie(self):
+        self.add(self.movie,'Saved movie','Movie')
+        self.p.helper.category_ids=lambda:{'tivo:ca.1006':1006}
+        native_filter=dict(type='recordingFilter',active=True,recordingFilterId='tivo:rfs.4',
+            filterType='category',source=dict(type='categoryFilterSource',categoryId=['tivo:ca.1006'],title='Movies'))
+        original={'type':'idSequence','isTop':False,'isBottom':False}
+        calls=[]
+        def empty(request):calls.append(deepcopy(request));return deepcopy(original)
+        self.p.native_reader=empty
+        request=self.request(filter=native_filter,count=1000,format='idSequence',flatten=False,noLimit=True)
+        reply=self.p.reply(request)
+        self.assertEqual(reply['objectIdAndType'],[str((12<<32)|self.movie)])
+        self.assertTrue(reply['isTop']);self.assertTrue(reply['isBottom'])
+        self.assertEqual(len(calls),1);self.assertEqual(calls[0]['count'],50)
+        self.assertEqual(original,{'type':'idSequence','isTop':False,'isBottom':False})
+        # Prefix paging occurs after the original-empty/local merge.
+        self.assertEqual(self.p.reply({**request,'offset':1,'count':1})['objectIdAndType'],[])
+        self.assertEqual([row['title'] for row in self.p.reply({**request,'format':'record'})['myShowsItem']],['Saved movie'])
+        for malformed in (None,'not-an-array',{'unexpected':1}):
+            invalid={**original,'objectIdAndType':malformed}
+            self.p.native_reader=lambda request,invalid=invalid:deepcopy(invalid)
+            self.assertEqual(self.p.reply(request),invalid)
+
+    def test_provider_hot_reload_refreshes_genre_mapping_before_inventory_import(self):
+        # Execute the actual provider dependency reload order. A stale mapping
+        # function retained by from-import must be replaced at that boundary.
+        import native_genres
+        import native_download_inventory
+        original=native_genres.owned_category_ids
+        try:
+            native_genres.owned_category_ids=lambda *args:{'stale':1006}
+            native_download_inventory.owned_category_ids=native_genres.owned_category_ids
+            dependencies=ast.parse((TOOLS/'jellyfin_mind.py').read_text())
+            calls=[node for node in dependencies.body if isinstance(node,ast.Expr) and
+                   isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Attribute) and
+                   node.value.func.attr=='reload' and len(node.value.args)==1 and
+                   isinstance(node.value.args[0],ast.Name) and node.value.args[0].id in ('native_genres','native_download_inventory')]
+            context={'importlib':importlib,'native_genres':native_genres,'native_download_inventory':native_download_inventory}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=calls,type_ignores=[])),'actual-provider-reloads','exec'),context)
+            self.assertIs(native_download_inventory.owned_category_ids,native_genres.owned_category_ids)
+            self.assertNotEqual(native_download_inventory.owned_category_ids(Path('/missing/receipt')),{'stale':1006})
+        finally:
+            native_genres.owned_category_ids=original
+            native_download_inventory.owned_category_ids=original
+
+
+class NativeFilterMerging(unittest.TestCase):
+    def setUp(self):
+        self.p=Provider([native(1,'Native folder',True)],
+            [downloaded(1,'Movie'),downloaded(2,'Sports',Type='Video',Genres=['Sport']),
+             downloaded(3,'Adult animation',Type='Video',Genres=['Animation']),
+             downloaded(4,'Kids episode',Type='Episode',Genres=['Children'],UserData={'PlaybackPositionTicks':20},RunTimeTicks=100)])
+        self.p.helper.category_ids=lambda:{'tivo:ca.1006':1006,'tivo:ca.1009':1009,'tivo:ca.22':22}
+        self.filters=[{'type':'recordingFilter','recordingFilterId':'tivo:rfs.91','filterType':'category',
+                       'source':{'type':'categoryFilterSource','categoryId':['tivo:ca.1006']}}]
+        self.metadata_calls=[];original=self.p.read_native
+        def read(request):
+            if request['type']=='recordingFilterSearch':
+                self.metadata_calls.append(deepcopy(request))
+                return {'type':'recordingFilterList','recordingFilter':deepcopy(self.filters)}
+            return original(request)
+        self.p.native_reader=read
+
+    def request(self,**extra):return dict(type='myShowsItemSearch',bodyId='test',schemaVersion=25,
+                                         offset=0,count=50,orderBy=['title'],**extra)
+    def titles(self,**extra):return [row['title'] for row in self.p.reply(self.request(**extra))['myShowsItem']]
+
+    def test_native_filter_id_resolves_original_descriptor_and_keeps_original_native_query(self):
+        self.assertEqual(self.titles(filter=['tivo:rfs.91']),['Movie','Native folder'])
+        self.assertEqual(len(self.metadata_calls),1)
+        self.assertTrue(all(query['filter']==['tivo:rfs.91'] for query in self.p.calls))
+        self.titles(filter=['tivo:rfs.91']);self.assertEqual(len(self.metadata_calls),1)
+        self.assertFalse(self.p.handles('recordingFilterSearch',{'type':'recordingFilterSearch'}))
+
+    def test_native_descriptor_lookup_respects_original_record_format_maximum_fifty(self):
+        original=self.p.native_reader
+        def bounded(request):
+            if request['type']=='recordingFilterSearch' and request.get('count',1)>50:
+                return {'type':'error','code':'badArgument'}
+            return original(request)
+        self.p.native_reader=bounded
+        self.assertEqual(self.titles(filter=['tivo:rfs.91']),['Movie','Native folder'])
+        self.assertEqual(self.metadata_calls[0]['count'],50)
+
+    def test_category_uses_native_label_ids_and_never_mfs_object_ids(self):
+        self.assertEqual(self.titles(categoryId=['tivo:ca.1009']),['Native folder','Sports'])
+        self.assertEqual(self.titles(categoryId=['tivo:ca.1202']),['Native folder'])
+        self.assertEqual(self.titles(categoryId=['tivo:ca.22']),['Kids episode','Native folder'])
+
+    def test_unknown_or_failed_native_filter_never_leaks_unfiltered_local_titles(self):
+        self.assertEqual(self.titles(filter=['tivo:rfs.999']),['Native folder'])
+        self.p.native_reader=lambda request:{'type':'error','code':'internalError'}
+        self.assertEqual(self.p.reply(self.request(filter=['tivo:rfs.999'])),{'type':'error','code':'internalError'})
+
+    def test_partial_view_requires_real_unfinished_position_and_excludes_finished_or_unplayed(self):
+        self.assertEqual(self.titles(filterType='partiallyViewed'),['Kids episode','Native folder'])
+        self.p.downloaded[-1]['UserData']['PlaybackPositionTicks']=100
+        self.assertEqual(self.titles(filterType='partiallyViewed'),['Native folder'])
+        self.p.downloaded[-1]['UserData']={'PlaybackPositionTicks':20,'Played':True}
+        self.assertEqual(self.titles(filterType='partiallyViewed'),['Native folder'])
+
+    def test_saved_series_and_actual_download_folder_are_tv_series_without_catalog_import(self):
+        n=0x20000001
+        self.p.on_demand=SimpleNamespace(bookmarks={str(n):{'collectionId':f'tivo:cl.{n}','createDate':'2026-12-05'}},
+            items={n:{'Id':uuid.UUID(int=n).hex,'Name':'Saved series','Type':'Series'},
+                   n+1:{'Name':'Unsaved series','Type':'Series'}},ensure_item=lambda n:None)
+        self.assertEqual(self.titles(filterType='episodicShows'),['Kids episode','Native folder','Saved series'])
+
+    def test_group_category_matches_child_facts_and_filters_paginate_after_merge(self):
+        identity=uuid.UUID(int=55).hex
+        self.p.downloaded=[downloaded(1,'One',Type='Episode',SeriesName='Series',SeriesId=identity,Genres=['Children']),
+                           downloaded(2,'Two',Type='Episode',SeriesName='Series',SeriesId=identity)]
+        request=self.request(categoryId=['tivo:ca.22'])
+        reply=self.p.reply(request)['myShowsItem'];self.assertEqual([row['title'] for row in reply],['Native folder','Series'])
+        pages=[self.p.reply({**request,'count':1,'offset':i,'format':'idSequence'}) for i in (0,1)]
+        self.assertEqual(sum((page['objectIdAndType'] for page in pages),[]),self.p.reply({**request,'format':'idSequence'})['objectIdAndType'])
+
+    def test_filter_metadata_cache_and_owned_ids_are_not_shared_between_provider_instances(self):
+        self.titles(filter=['tivo:rfs.91'])
+        other=Provider([],self.p.downloaded)
+        other.helper.category_ids=lambda:{'tivo:ca.1009':1009}
+        other_filters=[{**self.filters[0],'source':{'type':'categoryFilterSource','categoryId':['tivo:ca.1009']}}]
+        other.native_reader=lambda request:({'type':'recordingFilterList','recordingFilter':other_filters}
+            if request['type']=='recordingFilterSearch' else {'type':'idSequence','objectIdAndType':[],'isBottom':True})
+        self.assertEqual([row['title'] for row in other.reply(self.request(filter=['tivo:rfs.91']))['myShowsItem']],['Sports'])
+
+    def test_devices_providers_and_suggestions_are_not_fabricated_from_local_inventory(self):
+        for kind in ('otherBodies','videoProviders','suggestions','goingAwaySoon'):
+            with self.subTest(kind=kind):self.assertEqual(self.titles(filterType=kind),['Native folder'])
 
 
 if __name__=='__main__':unittest.main()

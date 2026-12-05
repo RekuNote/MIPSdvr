@@ -225,12 +225,14 @@ class LibraryCache:
                 CREATE TABLE IF NOT EXISTS memberships (
                   item TEXT, library TEXT, seen TEXT, PRIMARY KEY(item,library));
                 CREATE INDEX IF NOT EXISTS membership_library ON memberships(library,item);
+                CREATE TABLE IF NOT EXISTS browse_picks (
+                  item TEXT PRIMARY KEY, scope TEXT, priority REAL, affinity REAL);
             ''')
             # Enrich existing rows with source/episode facts used by Browse.
             # Preserve the current catalog while its next scan refreshes it.
-            if db.execute("SELECT value FROM meta WHERE name='browse_metadata'").fetchone()!=('1',):
+            if db.execute("SELECT value FROM meta WHERE name='browse_metadata'").fetchone()!=('2',):
                 db.execute('UPDATE scans SET finished=0 WHERE complete=1')
-                db.execute("INSERT OR REPLACE INTO meta VALUES ('browse_metadata','1')")
+                db.execute("INSERT OR REPLACE INTO meta VALUES ('browse_metadata','2')")
         self.path.chmod(0o600)
 
     @contextmanager
@@ -278,7 +280,13 @@ class LibraryCache:
             self._put(db, items)
 
     def seed_page(self, items, kinds, offset, total, series_id=None, library_id=None):
+        if series_id:series_id=uuid.UUID(str(series_id)).hex
+        if series_id and offset==0 and not items and total==0:
+            expected=self.series_episode_count(series_id)
+            if expected is not None and expected>0:return
         with self.connect() as db:
+            if series_id and offset==0 and not items and total==0:
+                db.execute("DELETE FROM items WHERE kind='Episode' AND parent=?",(series_id,))
             self._put(db, items,library_id=library_id)
             scopes = ['Episode:' + series_id] if series_id else list(kinds or ())
             if library_id:scopes=[library_id+':'+s for s in scopes]
@@ -290,8 +298,8 @@ class LibraryCache:
                                    (series_id,'Episode')).fetchone()[0]>=total
             if len(scopes) == 1 and covered:
                 state = db.execute('SELECT complete FROM scans WHERE scope=?', scopes).fetchone()
-                if state is None:
-                    db.execute('INSERT INTO scans VALUES (?,?,?,?,?,?)',
+                if state is None or series_id:
+                    db.execute('INSERT OR REPLACE INTO scans VALUES (?,?,?,?,?,?)',
                                (scopes[0], '', total, total, 1, time.time()))
 
     def contains(self, identity):
@@ -314,7 +322,62 @@ class LibraryCache:
                            [uuid.UUID(str(identity)).hex]+ids).fetchone()
             return row[0] if row else None
 
+    def item_metadata(self,identity):
+        with self.connect() as db:
+            row=db.execute('SELECT body FROM items WHERE id=?',(uuid.UUID(str(identity)).hex,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def series_episode_count(self,identity):
+        if self.selection is False:return None
+        identity=uuid.UUID(str(identity)).hex
+        if self.selection is not None and not self.library_for(identity):return None
+        with self.connect() as db:
+            if db.execute("SELECT value FROM meta WHERE name='blocked'").fetchone():return None
+            row=db.execute("SELECT body FROM items WHERE id=? AND kind='Series'",(identity,)).fetchone()
+            item=json.loads(row[0]) if row else {}
+            for key in ('RecursiveItemCount','ChildCount'):
+                value=item.get(key)
+                if type(value) is int and value>=0:return value
+            count=db.execute("SELECT count(*) FROM items WHERE parent=? AND kind='Episode'",(identity,)).fetchone()[0]
+            return count or None
+
+    def browse_snapshot(self):
+        with self.connect() as db:
+            if db.execute("SELECT value FROM meta WHERE name='blocked'").fetchone():return None
+            row=db.execute("SELECT value FROM meta WHERE name='browse_profile'").fetchone()
+            try:return json.loads(row[0]) if row else None
+            except (ValueError,TypeError):return None
+
+    def browse_items(self):
+        """Background-only full-index iterator, scoped exactly like Browse."""
+        from jellyfin_browse import sql_query
+        allowed,_=sql_query('quality')
+        where="kind IN ('Movie','Series') AND ("+allowed+") AND EXISTS (SELECT 1 FROM json_each(body,'$.ProviderIds') WHERE trim(CAST(value AS TEXT))<>'')"
+        args=[]
+        if self.selection is False:return
+        if self.selection is not None:
+            ids=[row['Id'] for row in self.selection]
+            if not ids:return
+            where+=' AND EXISTS (SELECT 1 FROM memberships WHERE item=items.id AND library IN ('+','.join('?' for _ in ids)+'))'
+            args+=ids
+        with self.connect() as db:
+            if db.execute("SELECT value FROM meta WHERE name='blocked'").fetchone():return
+            for row in db.execute('SELECT body FROM items WHERE '+where,args):
+                yield json.loads(row[0])
+
+    def publish_browse(self,scope,taste,picks):
+        from jellyfin_recommendations import scope_key
+        if scope!=scope_key(self.selection):return
+        with self.connect() as db:
+            if db.execute("SELECT value FROM meta WHERE name='blocked'").fetchone():return
+            db.execute('DELETE FROM browse_picks')
+            db.executemany('INSERT INTO browse_picks VALUES (?,?,?,?)',
+                           [(identity,scope,priority,relevance) for identity,priority,relevance in picks])
+            state={'scope':scope,'updated':time.time(),'profile':taste,'count':len(picks)}
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('browse_profile',?)",(json.dumps(state,separators=(',',':')),))
+
     def page(self, offset, limit, *, kinds=None, text=None, series_id=None, curation=None):
+        if series_id:series_id=uuid.UUID(str(series_id)).hex
         kinds = ('Episode',) if series_id else tuple(kinds or ('Movie', 'Series'))
         scopes = ['Episode:' + series_id] if series_id else list(kinds)
         if self.selection is False:return None
@@ -353,17 +416,55 @@ class LibraryCache:
         with self.connect() as db:
             if db.execute("SELECT value FROM meta WHERE name='blocked'").fetchone():
                 return None
+            pick_fields='NULL,NULL';order_values=[]
+            if curation in ('featured','rated'):
+                from jellyfin_recommendations import scope_key
+                scope=scope_key(self.selection)
+                stored=db.execute("SELECT value FROM meta WHERE name='browse_profile'").fetchone()
+                state=json.loads(stored[0]) if stored else None
+                if state and state.get('scope')==scope:
+                    pick_fields=("(SELECT priority FROM browse_picks WHERE item=items.id AND scope=?),"
+                                 "(SELECT affinity FROM browse_picks WHERE item=items.id AND scope=?)")
+                    if curation=='featured':
+                        from jellyfin_browse import CRITIC_SQL
+                        where+=' AND EXISTS (SELECT 1 FROM browse_picks WHERE item=items.id AND scope=?)'
+                        args.append(scope)
+                        browse_order=('(SELECT priority FROM browse_picks WHERE item=items.id AND scope=?) DESC,'
+                                      '('+CRITIC_SQL+') DESC,id,sort')
+                    else:
+                        from jellyfin_browse import RATING_SQL,CRITIC_SQL
+                        browse_order=('('+RATING_SQL+') IS NULL,('+RATING_SQL+') DESC,('+CRITIC_SQL+') DESC,'
+                                      'COALESCE((SELECT affinity FROM browse_picks WHERE item=items.id AND scope=?),0) DESC,id,sort')
+                    order_values=[scope]
+                    select_values=[scope,scope]
+                else:select_values=[]
+            else:select_values=[]
             complete = all((row := db.execute('SELECT complete FROM scans WHERE scope=?',
                                                (scope,)).fetchone()) and row[0] for scope in scopes)
             total = db.execute('SELECT count(*) FROM items WHERE ' + where, args).fetchone()[0]
+            if series_id:
+                stamps=[row[0] for scope in scopes if (row:=db.execute('SELECT finished FROM scans WHERE scope=?',(scope,)).fetchone())]
+                if not stamps or any(time.time()-stamp>=300 for stamp in stamps):complete=False
+                parent=db.execute("SELECT body FROM items WHERE id=? AND kind='Series'",(series_id,)).fetchone()
+                known=json.loads(parent[0]) if parent else {}
+                expected=known.get('RecursiveItemCount')
+                if type(expected) is not int:expected=known.get('ChildCount')
+                if total==0 and type(expected) is int and expected>0:
+                    return dict(Items=[],TotalRecordCount=expected,StartIndex=offset,Pending=True,Cached=True)
             # A cached empty search is meaningful once the catalog is complete.
             available = total or complete
             if not available:
                 return None
             order = browse_order or ('season,episode,sort,id' if series_id else 'sort,id')
-            rows = db.execute('SELECT body FROM items WHERE ' + where + ' ORDER BY ' + order +
-                              ' LIMIT ? OFFSET ?', args + [limit, offset]).fetchall()
-        return dict(Items=[json.loads(row[0]) for row in rows], TotalRecordCount=total,
+            rows = db.execute('SELECT body,'+pick_fields+' FROM items WHERE ' + where + ' ORDER BY ' + order +
+                              ' LIMIT ? OFFSET ?', select_values+args+order_values+[limit, offset]).fetchall()
+        items=[]
+        for body,priority,relevance in rows:
+            item=json.loads(body)
+            if priority is not None:item['_browse_priority']=priority
+            if relevance is not None:item['_browse_affinity']=relevance
+            items.append(item)
+        return dict(Items=items, TotalRecordCount=total,
                     StartIndex=offset, Pending=not bool(complete), Cached=True)
 
     def begin(self, scope, force=False):

@@ -185,9 +185,10 @@ def opente3_control(path):
     config = read_settings()
     sections = [s['section'] for s in managed_jellyfin_servers(config)]
     if path == '/control/opente3/live-tv':
-        # Cycle: all servers -> each server -> all servers.
+        from debian_config import live_tv_source_choices
+        # Include device-owned Local Channels as a TV-only source choice.
         current = config.get('livetv', 'servers', fallback='all').strip() or 'all'
-        order = ['all'] + sections
+        order = ['all'] + [server['section'] for server in live_tv_source_choices(config)]
         following = order[(order.index(current) + 1) % len(order)] if current in order else 'all'
         if not config.has_section('livetv'):config.add_section('livetv')
         config.set('livetv', 'servers', following)

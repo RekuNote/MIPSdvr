@@ -87,10 +87,9 @@ def snapshot(data):
         health=json.loads((data/'live-channel-health.json').read_text())
         unavailable.update(i for i,v in health.items() if v.get('available') is False)
     except (OSError,ValueError):pass
-    try:
-        empty=json.loads((data/'live-guide-empty.json').read_text())
-        if time.time()-empty.get('checked_at',0)<6*3600:unavailable.update(empty.get('identities',[]))
-    except (OSError,ValueError):pass
+    from guide_availability import read as guide_availability
+    empty=guide_availability(data)
+    if empty is not None:unavailable.update(empty['identities'])
     return sorted(channels),hidden,unavailable
 
 def allowed(data,identity):

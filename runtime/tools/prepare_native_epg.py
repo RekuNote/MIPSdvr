@@ -10,6 +10,7 @@ import uuid
 from jellyfin_source import configured_source
 from jellyfin_guide import allocate_numbers
 from prepare_epg_probe import text
+from native_genres import TCL as GENRE_PROCEDURES,programme_labels
 
 
 def movie_year(item):
@@ -74,7 +75,7 @@ proc importStation {identity major minor callsign programmes} {
  }
  set rows {}
  foreach item $programmes {
-  foreach {key begin end title episode overview isEpisode isLive year showingBits seriesKey seriesTitle indexedTitle} $item break
+  foreach {key begin end title episode overview isEpisode isLive year showingBits seriesKey seriesTitle indexedTitle genreLabels} $item break
   set day [expr {$begin/86400}]
   set programPath /OpenTE3/Jellyfin/Programs/$key
   set dayPath /OpenTE3/Jellyfin/StationDays/$identity-$day
@@ -85,6 +86,7 @@ proc importStation {identity major minor callsign programmes} {
     dbobj $program set Path $programPath
     dbobj $program set ServerId OpenTE3JellyfinProgram$key
    }
+   set genreLabels [opente3MergeProgrammeGenres $program $genreLabels]
    dbobj $program set Title $title
    dbobj $program set EpisodeTitle $episode
    dbobj $program set Description $overview
@@ -95,6 +97,7 @@ proc importStation {identity major minor callsign programmes} {
    set programId [dbobj $program fsid]
    dbobj $program set TmsId TS$programId
    set seriesId {}
+   set seriesGenres {}
    if {$seriesKey ne ""} {
     set seriesPath /OpenTE3/Jellyfin/Series/$seriesKey
     if {[catch {set series [db $db open $seriesPath]}]} {
@@ -108,6 +111,7 @@ proc importStation {identity major minor callsign programmes} {
     dbobj $series set ShortTitle $seriesTitle
     dbobj $series set Episodic 1
     dbobj $series set GuideSource 0
+    set seriesGenres [opente3MergeSeriesGenres $series $genreLabels]
     dbobj $program set Series $series
    }
    if {[catch {set stationDay [db $db open $dayPath]}]} {
@@ -134,7 +138,7 @@ proc importStation {identity major minor callsign programmes} {
    dbobj $showing set Duration [expr {$end-$begin}]
    set scheduleId [dbobj $stationDay fsid]
   }
-  lappend rows [list $programId $scheduleId $begin $end $title $episode $overview $isEpisode $isLive $year $showingBits $seriesId $seriesTitle $indexedTitle]
+  lappend rows [list $programId $scheduleId $begin $end $title $episode $overview $isEpisode $isLive $year $showingBits $seriesId $seriesTitle $indexedTitle $genreLabels $seriesGenres]
  }
  set criteria [list .type TvNpkChannelDefinition channelNumber [list .type TvBusChannelNumberV2 major $major]]
  set query [list .type TvNpkChannelFindRequest channelSearchCriteria $criteria eDefinitionFlags ALL fFindOnlyOneChannel true]
@@ -171,7 +175,7 @@ proc importStation {identity major minor callsign programmes} {
   array set schedules {}
   array set programs {}
   foreach row $rows {
-   foreach {programId scheduleId begin end title episode overview isEpisode isLive year showingBits seriesId seriesTitle indexedTitle} $row break
+   foreach {programId scheduleId begin end title episode overview isEpisode isLive year showingBits seriesId seriesTitle indexedTitle genreLabels seriesGenres} $row break
    set stationTime [expr {(wide($stationFsid)<<32)|wide($begin)}]
    set dayStart [expr {($begin/86400)*86400}]
    # Original DbUtil::ConvertTmsIdStringToLong("TS<fsid>") uses the native
@@ -183,6 +187,7 @@ proc importStation {identity major minor callsign programmes} {
     # when a guide refresh encounters an existing OnePass series.
     pg eval {INSERT OR IGNORE INTO series (seriesId,nThumbs) VALUES($seriesId,0)}
     pg eval {UPDATE series SET title=$seriesTitle,indexedTitle=$indexedTitle,episodic=1,shortTitle=$seriesTitle,serverId=$seriesId,objectVersion=1 WHERE seriesId=$seriesId}
+    opente3ProjectGenres series $seriesId $seriesGenres
    }
    if {![info exists programs($programId)]} {
     set showType [expr {$isEpisode ? 5 : 8}]
@@ -190,6 +195,7 @@ proc importStation {identity major minor callsign programmes} {
     pg eval {INSERT OR REPLACE INTO programDetail (programId,description,shortDescription) VALUES($programId,$overview,$overview)}
     # WishList uses the firmware's FTS4 index, not program.title directly.
     pg eval {INSERT OR REPLACE INTO keyword (docid,title,episodeTitle,description) VALUES($programId,$title,$episode,$overview)}
+    opente3ProjectGenres program $programId $genreLabels
     set programs($programId) 1
    }
    # Replacing a StationDay invokes ClobberSchedule and erases every other
@@ -270,7 +276,9 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
         else:raise ValueError('Native programme batch exceeds bound')
     from video_quality import read as quality_read,HD
     quality=quality_read()
-    lines=[PROCEDURES];count=0;active=[]
+    lines=[PROCEDURES,GENRE_PROCEDURES,
+           'if {[catch {set genreReady [opente3BootstrapGenres]}]} {puts "OPENTE3_NATIVE_GENRE_BOOTSTRAP ready=0 failed=1"} elseif {!$genreReady} {puts "OPENTE3_NATIVE_GENRE_BOOTSTRAP ready=0 foreign=1"}']
+    count=0;active=[]
     now_ts=int(now.timestamp())
     for entry in entries:
         items=[]
@@ -296,7 +304,8 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
             series_fields=' '.join(text(value) for value in series) if series else '{} {} {}'
             lines.append(f'lappend programmes [list {key} {begin} {end} '+text(item['Name'])+' '+
                 text(item.get('EpisodeTitle'))+' '+text(item.get('Overview'))+
-                f' {int(not item.get("IsMovie",False))} {int(bool(item.get("IsLive")))} {int(year)} {showing_bits} {series_fields}]')
+                f' {int(not item.get("IsMovie",False))} {int(bool(item.get("IsLive")))} {int(year)} {showing_bits} {series_fields} '+
+                '[list '+' '.join(map(str,programme_labels(item)))+']]')
             count+=1
         major,minor=entry['number']
         lines.append(f'importStation {entry["id"]} {major} {minor or -1} '+text(entry['name'])+' $programmes')

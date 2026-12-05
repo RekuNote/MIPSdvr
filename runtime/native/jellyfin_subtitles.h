@@ -152,6 +152,9 @@ __attribute__((constructor)) static void install_jellyfin_audio_streams(void)
 static int subtitle_state(void *self){int index;return subtitle_count()?subtitle_selection(&index):original_subtitle_state(self);}
 static int subtitle_on(void *self){int index;return subtitle_count()?subtitle_selection(&index):original_subtitle_on(self);}
 static int subtitle_layout(void *self){int count=subtitle_count();return count?(subtitle_stock_description?0:count>1):original_subtitle_layout(self);}
+/* The feedback adapter observes only the original, currently dispatched CC
+   key; it does not alter decoder audio or sounds for other controls. */
+#include "subtitle_feedback.h"
 static int (*original_set_subtitle)(void*,unsigned char);
 static void refresh_subtitle_description(void *self);
 static int set_subtitle(void *self,unsigned char enabled)
@@ -161,7 +164,8 @@ static int set_subtitle(void *self,unsigned char enabled)
     /* Jellyfin's subtitle renderer owns this VOD choice. The original method
        also sends broadcast caption user-event 42, which has no matching IP
        service and can produce an error sound. Keep its original widgets. */
-    subtitle_selection(&index);subtitle_choose(enabled,index);
+    subtitle_selection(&index);int chosen=subtitle_choose(enabled,index);
+    subtitle_feedback_result(chosen);
     refresh_subtitle_description(self);return 0;
 }
 static int (*original_subtitle_toggle_option)(void*);
@@ -171,8 +175,10 @@ static int subtitle_toggle_option(void *self)
     if(!count)return original_subtitle_toggle_option(self);
     /* A one-track item uses OnSelectToggleOption directly, bypassing
        SetSubtitleState and the multitrack panel's ToggleSubtitleState. */
-    int enabled=subtitle_selection(&index);subtitle_choose(!enabled,index);
-    refresh_subtitle_description(self);return 1;
+    int enabled=subtitle_selection(&index);int chosen=subtitle_choose(!enabled,index);
+    subtitle_feedback_result(chosen);
+    if(chosen)refresh_subtitle_description(self);
+    return chosen;
 }
 static int (*original_selected_subtitle)(void*,void*);
 static int selected_subtitle(void *self,void *item)
@@ -180,7 +186,8 @@ static int selected_subtitle(void *self,void *item)
     if(item){
         int code=((int*)item)[4],count=subtitle_count();
         for(int i=0;i<count;i++)if(code==SUBTITLE_ID_BASE+subtitle_rows[i].index){
-            int index;int enabled=subtitle_selection(&index);subtitle_choose(enabled,subtitle_rows[i].index);return 0;
+            int index;int enabled=subtitle_selection(&index);
+            subtitle_feedback_result(subtitle_choose(enabled,subtitle_rows[i].index));return 0;
         }
     }
     return original_selected_subtitle(self,item);
@@ -234,4 +241,5 @@ __attribute__((constructor)) static void install_jellyfin_subtitles(void)
         *hooks[i].original=(void*)hooks[i].address;count+=redirect_got(hooks[i].address,hooks[i].replacement);
     }
     fprintf(stderr,"OPENTE3_JELLYFIN_SUBTITLE_MENU slots=%u\n",count);
+    install_subtitle_feedback();
 }

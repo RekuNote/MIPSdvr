@@ -115,39 +115,56 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
         previous=HEADER.unpack(memory[:HEADER.size])
         if previous[0]==b'OTFB':generation=previous[3]&~1
         udp.bind(('127.0.0.1', port))
+        udp.settimeout(.1)
         print(f'OPENTE3_COMPLETED_FRAME_SERVER_READY port={port}', flush=True)
         try:
             while True:
-                packet, peer = udp.recvfrom(64)
-                if len(packet) not in (PACKET.size,COMMIT_PACKET.size):
-                    continue
-                boundary=0
-                if len(packet)==COMMIT_PACKET.size:
-                    magic,sequence,offset,pitch,width,height,owner,boundary=COMMIT_PACKET.unpack(packet)
-                else:magic,sequence,offset,pitch,width,height,owner=PACKET.unpack(packet)
-                if (magic != 0x4f544650 or (width, height) not in
-                        ((WIDTH, HEIGHT), (720, 480)) or not width*4 <= pitch <= 8192 or pitch%4
-                        or offset < 86400 or offset + pitch * height > max(HEAP_SIZES)):
-                    continue
+                held_candidate=None;peer=None
+                try:packet,peer=udp.recvfrom(64)
+                except socket.timeout:
+                    if startup is None or not startup.pending:continue
+                    try:
+                        session=json.loads(session_path.read_text())
+                        linux_heap=session.get('linux_user_heap')
+                        info='' if linux_heap else Path(session['process_info']).read_text()
+                        # A restarted runtime cannot inherit an old held draw.
+                        if (linux_heap or session['scratch_disk'],info)!=stamp:continue
+                        owners.update(session['serial_log'])
+                        held_candidate=startup.retry(owners)
+                    except (OSError,ValueError,KeyError):continue
+                    if held_candidate is None:continue
+                if held_candidate is None:
+                    if len(packet) not in (PACKET.size,COMMIT_PACKET.size):continue
+                    boundary=0
+                    if len(packet)==COMMIT_PACKET.size:
+                        magic,sequence,offset,pitch,width,height,owner,boundary=COMMIT_PACKET.unpack(packet)
+                    else:magic,sequence,offset,pitch,width,height,owner=PACKET.unpack(packet)
+                    if (magic != 0x4f544650 or (width, height) not in
+                            ((WIDTH, HEIGHT), (720, 480)) or not width*4 <= pitch <= 8192 or pitch%4
+                            or offset < 86400 or offset + pitch * height > max(HEAP_SIZES)):continue
+                else:
+                    pixels,(width,height),owner,boundary,context=held_candidate
+                    sequence,offset,pitch=context
                 started = time.perf_counter()
                 try:
-                    session = json.loads(session_path.read_text())
-                    linux_heap=session.get('linux_user_heap')
-                    info = '' if linux_heap else Path(session['process_info']).read_text()
-                    current = (linux_heap or session['scratch_disk'], info)
-                    if current != stamp:
-                        if source: source.close()
-                        if linux_heap:source=LinuxHeap(linux_heap)
-                        else:
-                            from vm_framebuffer import VmFramebuffer
-                            source = VmFramebuffer(session)
-                        stamp = current
-                        owners=NativeDrawOwners()
-                        from startup_frames import StartupFrames
-                        startup=StartupFrames(session.get('first_run',False)) if session.get('hold_boot_frame') else None
-                    owners.update(session['serial_log'])
-                    mode=struct.unpack('>I',source.read_heap(86388,4))[0]
-                    if owners.cache_maintenance(owner,mode,boundary):
+                    if held_candidate is None:
+                        session = json.loads(session_path.read_text())
+                        linux_heap=session.get('linux_user_heap')
+                        info = '' if linux_heap else Path(session['process_info']).read_text()
+                        current = (linux_heap or session['scratch_disk'], info)
+                        if current != stamp:
+                            if source: source.close()
+                            if linux_heap:source=LinuxHeap(linux_heap)
+                            else:
+                                from vm_framebuffer import VmFramebuffer
+                                source = VmFramebuffer(session)
+                            stamp = current
+                            owners=NativeDrawOwners()
+                            from startup_frames import StartupFrames
+                            startup=StartupFrames(session.get('first_run',False)) if session.get('hold_boot_frame') else None
+                        owners.update(session['serial_log'])
+                        mode=struct.unpack('>I',source.read_heap(86388,4))[0]
+                    if held_candidate is None and owners.cache_maintenance(owner,mode,boundary):
                         # Diagnostic only: examine original cache pixels without
                         # publishing a partial surface as a completed frame.
                         cached=read_held_pixels(source,sequence,offset,pitch,width,height,owner) if cache_captures else None
@@ -171,18 +188,19 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                                 log.write(json.dumps({'time_ns':time.time_ns(),'owner':owner,
                                     'sequence':sequence,'skipped':'SiHost CPU cache maintenance'})+'\n')
                         continue
-                    pixels = read_held_pixels(source, sequence, offset, pitch, width, height, owner)
-                    pixels = pack_rows(pixels,pitch,width,height)
-                    if startup and not startup.accept(pixels,(width,height),owner,owners,boundary):
-                        udp.sendto(struct.pack('>2I',0x4f54414b,sequence),peer)
-                        continue
+                    if held_candidate is None:
+                        pixels = read_held_pixels(source, sequence, offset, pitch, width, height, owner)
+                        pixels = pack_rows(pixels,pitch,width,height)
+                        if startup and not startup.accept(pixels,(width,height),owner,owners,boundary,(sequence,offset,pitch)):
+                            udp.sendto(struct.pack('>2I',0x4f54414b,sequence),peer)
+                            continue
                     if startup and startup.released:
                         print('OPENTE3_BOOT_FRAME_RELEASE held=%d'%startup.held,flush=True)
                         startup=None
                     if network:
                         generation+=2
                         network.publish(pixels,width,height,generation)
-                        udp.sendto(struct.pack('>2I',0x4f54414b,sequence),peer)
+                        if peer is not None:udp.sendto(struct.pack('>2I',0x4f54414b,sequence),peer)
                         if event_log:event_log.write(json.dumps({'monotonic_ns':time.monotonic_ns(),'time_ns':time.time_ns(),
                             'generation':generation,'owner':owner,'boundary':boundary,'width':width,'height':height,'crc32':zlib.crc32(pixels),
                             'copy_ms':round((time.perf_counter()-started)*1000,3)})+'\n')
@@ -198,7 +216,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                     generation += 1
                     memory[:HEADER.size] = HEADER.pack(b'OTFB', width, height, generation, time.time_ns())
                     if linux_heap:memory.flush(0,PIXEL_OFFSET)
-                    udp.sendto(struct.pack('>2I', 0x4f54414b, sequence), peer)
+                    if peer is not None:udp.sendto(struct.pack('>2I', 0x4f54414b, sequence), peer)
                     if trace:
                         from PIL import Image, ImageStat
                         sample=Image.frombytes('RGBA',(width,height),pixels,'raw','ARGB').reduce(32)
@@ -215,7 +233,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                 except (OSError, ValueError, KeyError):
                     if source: source.close()
                     source, stamp = None, None
-                    udp.sendto(struct.pack('>2I', 0x4f544552, sequence), peer)
+                    if peer is not None:udp.sendto(struct.pack('>2I', 0x4f544552, sequence), peer)
         finally:
             if source: source.close()
             if network:network.close()
