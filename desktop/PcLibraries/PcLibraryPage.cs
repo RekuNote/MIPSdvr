@@ -1,0 +1,55 @@
+using Microsoft.Win32;
+using System.Collections.ObjectModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+
+namespace MIPSdvr.Desktop;
+
+public sealed class PcLibraryPage:UserControl
+{
+ readonly PcLibraryManager? manager;readonly Window owner;readonly Func<Task> share,stopShare;readonly Action<PcLibraryItem> open;
+ readonly ObservableCollection<PcLibrarySnapshot> roots=[];readonly ObservableCollection<PcLibraryItem> rows=[];readonly ComboBox picker=new(){MinWidth=170,MaxWidth=230,DisplayMemberPath="Definition.Name"};readonly DataGrid grid=new();readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap},location=new(){FontSize=12,TextWrapping=TextWrapping.Wrap},breadcrumb=new(){FontSize=13};readonly ProgressBar progress=new(){Height=5,IsIndeterminate=true,Visibility=Visibility.Collapsed};
+ readonly Button more=new(){Content="Load more",Visibility=Visibility.Collapsed},metadata=new(){Content="Refresh metadata"},stopMetadata=new(){Content="Stop metadata",IsEnabled=false};readonly Button up=new(){Content="Up",MinWidth=55},rescan=new(){Content="Rescan"},cancel=new(){Content="Cancel"},remove=new(){Content="Remove"},rename=new(){Content="Rename"},toggle=new(){Content="Turn off"},play=new(){Content="Open on this PC"};readonly Dictionary<string,Button> kinds=[];readonly Stack<(string Id,string Title)> history=[];string kind="music",parent="",current="";bool updating;
+ public PcLibraryPage(Window owner,PcLibraryManager? manager,Func<Task> share,Func<Task> stopShare,Action<PcLibraryItem> open)
+ {
+  this.owner=owner;this.manager=manager;this.share=share;this.stopShare=stopShare;this.open=open;var shell=new Grid();foreach(var height in new[]{GridLength.Auto,GridLength.Auto,GridLength.Auto,GridLength.Auto,new GridLength(1,GridUnitType.Star),GridLength.Auto})shell.RowDefinitions.Add(new(){Height=height});
+  var heading=new StackPanel{Margin=new(0,8,0,15)};heading.Children.Add(new TextBlock{Text="PC Media Library",FontSize=23,FontWeight=FontWeights.SemiBold});heading.Children.Add(new TextBlock{Text="Choose folders on this computer, then share them with your paired OpenTiVo.",Foreground=Muted,Margin=new(0,8,0,0),TextWrapping=TextWrapping.Wrap});shell.Children.Add(heading);
+  var types=new WrapPanel{Margin=new(0,0,0,12)};foreach(var type in PcLibraryKinds.All){var button=new Button{Content=PcLibraryKinds.Label(type),Margin=new(0,0,8,0),Padding=new(14,7,14,7)};button.Click+=(_,_)=>{kind=type;current=parent="";history.Clear();Refresh();};kinds[type]=button;types.Children.Add(button);}Grid.SetRow(types,1);shell.Children.Add(types);
+  var actions=new WrapPanel{Margin=new(0,0,0,12)};picker.ItemsSource=roots;picker.SelectionChanged+=(_,_)=>{if(updating)return;current=(picker.SelectedItem as PcLibrarySnapshot)?.Definition.Id??"";parent="";history.Clear();Browse();};actions.Children.Add(picker);var add=new Button{Content="Add folder…",Margin=new(8,0,8,0)};add.Click+=Add;actions.Children.Add(add);foreach(var button in new[]{rename,toggle,remove,rescan,cancel,metadata,stopMetadata}){button.Margin=new(0,0,8,0);actions.Children.Add(button);}Grid.SetRow(actions,2);shell.Children.Add(actions);
+  metadata.Click+=async(_,_)=>{if(manager==null||current.Length==0)return;try{manager.ResumeMetadata();await manager.UpdateMetadataAsync(current,item=>item.MetadataStatus=="matched"?item:item with{MetadataDeviceId="",MetadataAttempts=0},CancellationToken.None);SetStatus("Metadata refresh requested through the paired OpenTiVo.");}catch(Exception error){SetStatus(error.Message);}};
+  stopMetadata.Click+=(_,_)=>{if(manager==null)return;manager.CancelMetadata();stopMetadata.IsEnabled=false;SetStatus("Metadata lookup cancelled. Choose Refresh metadata to try again.");};
+  rename.Click+=Rename;toggle.Click+=Toggle;remove.Click+=Remove;rescan.Click+=async(_,_)=>{if(manager!=null&&current.Length>0)await manager.RescanAsync(current);};cancel.Click+=(_,_)=>manager?.CancelScan(current);
+  var toolbar=new DockPanel{Margin=new(0,0,0,10)};up.Margin=new(0,0,8,0);up.Click+=(_,_)=>{if(history.TryPop(out var previous)){parent=previous.Id;breadcrumb.Text=previous.Title;Browse();}};DockPanel.SetDock(up,Dock.Left);toolbar.Children.Add(up);play.Margin=new(8,0,0,0);play.Click+=(_,_)=>Open();DockPanel.SetDock(play,Dock.Right);toolbar.Children.Add(play);breadcrumb.VerticalAlignment=VerticalAlignment.Center;toolbar.Children.Add(breadcrumb);Grid.SetRow(toolbar,3);shell.Children.Add(toolbar);
+  grid.ItemsSource=rows;grid.Columns.Add(new DataGridTextColumn{Header="Title",Binding=new Binding("Title"),Width=new DataGridLength(2,DataGridLengthUnitType.Star)});grid.Columns.Add(new DataGridTextColumn{Header="Type",Binding=new Binding("Type"),Width=100});grid.Columns.Add(new DataGridTextColumn{Header="Artist / series",Binding=new Binding("ArtistOrSeries"),Width=new DataGridLength(1,DataGridLengthUnitType.Star)});grid.Columns.Add(new DataGridTextColumn{Header="Size",Binding=new Binding("SizeText"),Width=85});grid.SelectionChanged+=(_,_)=>play.IsEnabled=grid.SelectedItem is PcLibraryItem item&&!item.IsFolder;grid.MouseDoubleClick+=(_,_)=>Open();Grid.SetRow(grid,4);shell.Children.Add(grid);
+  var footer=new StackPanel{Margin=new(0,12,0,0)};location.Foreground=Muted;footer.Children.Add(more);more.HorizontalAlignment=HorizontalAlignment.Left;more.Margin=new(0,0,0,8);more.Click+=(_,_)=>{if(manager==null||current.Length==0)return;try{var page=manager.Browse(current,parent,rows.Count,200);foreach(var item in page.Items)rows.Add(item);more.Visibility=rows.Count<page.Total?Visibility.Visible:Visibility.Collapsed;}catch(Exception error){SetStatus(error.Message);}};footer.Children.Add(location);progress.Margin=new(0,10,0,8);footer.Children.Add(progress);status.Foreground=Muted;status.Margin=new(0,8,0,10);footer.Children.Add(status);var sharing=new WrapPanel();var shareButton=new Button{Content="Share with selected OpenTiVo",Margin=new(0,0,8,0)};shareButton.Click+=async(_,_)=>{try{await share();}catch(Exception error){SetStatus(error.Message);}};var stop=new Button{Content="Stop sharing"};stop.Click+=async(_,_)=>{try{await stopShare();}catch(Exception error){SetStatus(error.Message);}};sharing.Children.Add(shareButton);sharing.Children.Add(stop);footer.Children.Add(sharing);Grid.SetRow(footer,5);shell.Children.Add(footer);Content=shell;
+  if(manager==null){add.IsEnabled=shareButton.IsEnabled=stop.IsEnabled=false;SetStatus("Preview · no folders, files or device connections are accessed.");}Refresh();
+ }
+ static Brush Muted=>new SolidColorBrush(Color.FromRgb(156,176,203));
+ public void SetStatus(string message)=>status.Text=message;
+ public void SetMetadataRunning(bool running)=>stopMetadata.IsEnabled=running;
+ public void SetProgress(PcScanProgress value){if(value.LibraryId==current){progress.Visibility=value.Phase=="Ready"?Visibility.Collapsed:Visibility.Visible;status.Text=$"{value.Phase} · {value.Files} files";}}
+ public void Refresh()
+ {
+  updating=true;roots.Clear();foreach(var root in manager?.Libraries().Where(root=>root.Definition.Kind==kind)??[])roots.Add(root);picker.SelectedItem=roots.FirstOrDefault(root=>root.Definition.Id==current)??roots.FirstOrDefault();current=(picker.SelectedItem as PcLibrarySnapshot)?.Definition.Id??"";updating=false;
+  foreach(var pair in kinds)pair.Value.Background=pair.Key==kind?new SolidColorBrush(Color.FromRgb(0,105,206)):new SolidColorBrush(Color.FromRgb(24,44,67));Browse();
+ }
+ void Browse()
+ {
+  rows.Clear();var root=roots.FirstOrDefault(value=>value.Definition.Id==current);location.Text=root?.Definition.RootPath??"No PC Media Library folder selected.";var on=root?.Definition.Enabled==true;rename.IsEnabled=remove.IsEnabled=toggle.IsEnabled=root!=null;toggle.Content=root!=null&&!on?"Turn on":"Turn off";rescan.IsEnabled=on;cancel.IsEnabled=on&&root?.Indexing==true;metadata.IsEnabled=on&&kind is "movies" or "shows";stopMetadata.IsEnabled=manager?.MetadataRunning==true;more.Visibility=Visibility.Collapsed;progress.Visibility=root?.Indexing==true?Visibility.Visible:Visibility.Collapsed;up.IsEnabled=history.Count>0;play.IsEnabled=false;
+  if(root==null){breadcrumb.Text="Add a "+PcLibraryKinds.Label(kind).ToLowerInvariant()+" folder to get started.";return;}
+  if(!on){breadcrumb.Text=root.Definition.Name;SetStatus("This library is turned off. It isn't indexed or shared; its files stay on this computer.");return;}
+  try{var page=manager!.Browse(current,parent,0,200);more.Visibility=page.Total>page.Items.Length?Visibility.Visible:Visibility.Collapsed;foreach(var item in page.Items)rows.Add(item);breadcrumb.Text=parent.Length==0?root.Definition.Name:root.Items.FirstOrDefault(item=>item.Id==parent)?.Title??root.Definition.Name;if(root.Error.Length>0)SetStatus(root.Error);else if(root.Cancelled)SetStatus("Indexing cancelled. Cached items remain available.");else if(page.Total>200)SetStatus("Showing the first 200 items in this folder.");}
+  catch(KeyNotFoundException){var retry=parent.Length>0;parent="";history.Clear();if(manager!=null&&retry)Browse();}
+ }
+ void Open(){if(grid.SelectedItem is not PcLibraryItem item)return;if(item.IsFolder){history.Push((parent,breadcrumb.Text));parent=item.Id;Browse();}else try{open(item);}catch(Exception error){SetStatus(error.Message);}}
+ async void Add(object sender,RoutedEventArgs e)
+ {
+  if(manager==null)return;var dialog=new OpenFolderDialog{Title="Choose a "+PcLibraryKinds.Label(kind)+" folder"};if(dialog.ShowDialog(owner)!=true)return;
+  try{var label=new DirectoryInfo(dialog.FolderName).Name;if(label.Contains(':')||label.Length==0)label=PcLibraryKinds.Label(kind)+" folder";var root=await manager.AddAsync(kind,label,dialog.FolderName,CancellationToken.None);current=root.Id;parent="";history.Clear();Refresh();SetStatus("Folder added. Its media is being indexed in the background.");}catch(Exception error){SetStatus(error.Message);}
+ }
+ async void Rename(object sender,RoutedEventArgs e){if(manager==null||picker.SelectedItem is not PcLibrarySnapshot root)return;var dialog=new InputDialog("Rename library","Library name",false,root.Definition.Name){Owner=owner};if(dialog.ShowDialog()!=true)return;try{await manager.RenameAsync(current,dialog.Value,CancellationToken.None);Refresh();}catch(Exception error){SetStatus(error.Message);}}
+ async void Toggle(object sender,RoutedEventArgs e){if(manager==null||picker.SelectedItem is not PcLibrarySnapshot root)return;var enable=!root.Definition.Enabled;try{await manager.SetEnabledAsync(current,enable,CancellationToken.None);parent="";history.Clear();Refresh();SetStatus(enable?"Library turned on. Its media is being indexed in the background.":"Library turned off. Your OpenTiVo can no longer open its files.");}catch(Exception error){SetStatus(error.Message);}}
+ async void Remove(object sender,RoutedEventArgs e){if(manager==null||current.Length==0)return;try{await manager.RemoveAsync(current,CancellationToken.None);current=parent="";history.Clear();Refresh();SetStatus("Folder library removed. Source files remain on this computer.");}catch(Exception error){SetStatus(error.Message);}}
+}

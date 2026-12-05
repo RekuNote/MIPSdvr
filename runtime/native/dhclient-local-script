@@ -1,0 +1,12 @@
+#!/bin/busybox sh
+# Configure the QEMU host link with its real DHCP lease. Keep this link local:
+# no DHCP-provided default route or DNS server is installed in the firmware.
+case "$reason" in
+    PREINIT)
+        /bin/busybox ifconfig "$interface" up
+        ;;
+    BOUND|RENEW|REBIND|REBOOT|TIMEOUT)
+        /bin/busybox ifconfig "$interface" "$new_ip_address" netmask "$new_subnet_mask" up
+        ;;
+esac
+exit 0

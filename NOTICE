@@ -1,0 +1,9 @@
+Notices
+
+This MIPSdvr source export contains independently authored application, integration and adapter code. References to TiVo interfaces, symbols and file formats describe interoperability. TiVo is a trademark of its respective owner; no affiliation or endorsement is claimed. Original TiVo firmware, resources and application binaries are not included and remain subject to their owners' terms.
+
+Project-authored code is available under the MIPSdvr Source-Available License 1.0 in LICENSE. It permits forks, modification, redistribution and commercial use subject to its conditions, including a restriction on TiVo paid-service spoofing. It is a custom source-available license, not an OSI-approved open-source license. Separately licensed third-party material retains its own terms; this project license does not relicense or restrict it. In particular, runtime/native/bluray-1.3.4.h retains its GNU Lesser General Public License terms, supplied in runtime/native/COPYING.libbluray. Other third-party dependencies must be obtained separately under their own licenses.
+
+Jellyfin: https://jellyfin.org/ · SDL: https://www.libsdl.org/ · QEMU: https://www.qemu.org/ · PyAV: https://pyav.org/ · FFmpeg: https://ffmpeg.org/ · Debian: https://www.debian.org/
+
+Metadata services do not supply playback rights. Where configured, the project uses the TMDB API but is not endorsed or certified by TMDB. Metadata and logos have separate attribution and usage requirements. This archive includes no TMDB or other provider raster logos. The Desktop SVG geometry in `desktop/assets/icons/` was authored for this project.

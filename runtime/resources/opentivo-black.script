@@ -1,0 +1,30 @@
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+image = Image("boot-splash.png");
+fun refresh_splash () {
+  if (!global.image) return;
+  offset = 0;
+  for (i = 0; Window.GetWidth(i); i++) {
+    width = Window.GetWidth(i); height = Window.GetHeight(i);
+    Window.SetX(i, offset); Window.SetY(i, 0);
+    if (global.screens[i].width != width || global.screens[i].height != height) {
+      scale = Math.Min(width / global.image.GetWidth(), height / global.image.GetHeight());
+      scaled = global.image.Scale(Math.Int(global.image.GetWidth() * scale), Math.Int(global.image.GetHeight() * scale));
+      if (!global.screens[i].sprite) global.screens[i].sprite = Sprite();
+      global.screens[i].sprite.SetImage(scaled);
+      global.screens[i].width = width; global.screens[i].height = height;
+      global.screens[i].image_width = scaled.GetWidth();
+      global.screens[i].image_height = scaled.GetHeight();
+    }
+    global.screens[i].sprite.SetPosition(offset + Math.Int((width - global.screens[i].image_width) / 2),
+                                        Math.Int((height - global.screens[i].image_height) / 2), 0);
+    offset += width + 64;
+  }
+  while (global.screens[i].sprite) {
+    global.screens[i].sprite.SetOpacity(0);
+    global.screens[i] = NULL;
+    i++;
+  }
+}
+refresh_splash();
+Plymouth.SetRefreshFunction(refresh_splash);

@@ -1,0 +1,80 @@
+<Window x:Class="MIPSdvrMedia.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="MIPSdvr Media Creation Tool" Width="1280" Height="760" MinWidth="920" MinHeight="560" WindowStartupLocation="CenterScreen" Background="#001525" FontFamily="{StaticResource Helvetica}" UseLayoutRounding="True">
+ <Viewbox Stretch="Uniform">
+  <Canvas Width="1672" Height="941" ClipToBounds="True">
+   <Canvas.Background><RadialGradientBrush Center=".54,.28" GradientOrigin=".53,.3" RadiusX=".72" RadiusY=".9"><GradientStop Color="#064568"/><GradientStop Offset=".57" Color="#00243A"/><GradientStop Offset="1" Color="#000E1E"/></RadialGradientBrush></Canvas.Background>
+   <Path Data="M 200,0 C 700,230 1110,-90 1672,35 L 1672,110 C 1090,-40 740,230 200,0" Fill="#502064A1"/>
+   <Path Data="M 0,651 C 610,722 903,970 1672,830 L 1672,941 L 0,941 Z" Fill="#50032C64"/>
+   <Path Data="M 0,882 C 430,680 1020,958 1672,867 L 1672,941 L 0,941 Z" Fill="#70000D1E"/>
+   <Image Canvas.Left="70" Canvas.Top="24" Width="70" Height="100" Source="{StaticResource TiVoMark}" Stretch="Uniform"/>
+   <TextBlock Canvas.Left="170" Canvas.Top="8" FontSize="60" FontWeight="Light" Foreground="#96D9FB" Text="Media Creation Tool"/>
+   <TextBlock Canvas.Left="177" Canvas.Top="80" FontSize="29" Text="Create a bootable MIPSdvr installer USB drive"/>
+   <TextBlock Canvas.Left="1408" Canvas.Top="33" FontSize="51" FontWeight="Light" Text="MIPSdvr"/>
+   <Border Canvas.Left="45" Canvas.Top="150" Width="1592" Height="758" CornerRadius="18" BorderBrush="#147FA8" BorderThickness="2" Background="#38001B2B"/>
+   <Border Canvas.Left="45" Canvas.Top="155" Width="454" Height="754" CornerRadius="16" BorderThickness="3" BorderBrush="#A7DCEF" Background="#47001D2B"><Border.Effect><DropShadowEffect Color="#70C3E8" BlurRadius="12" ShadowDepth="0" Opacity=".65"/></Border.Effect></Border>
+   <StackPanel Canvas.Left="40" Canvas.Top="194" Width="463">
+    <Button x:Name="CreateNav" Style="{StaticResource Nav}" Tag="selected" Click="CreatePage">Create Installer USB</Button>
+    <Button x:Name="DesktopNav" Style="{StaticResource Nav}" Click="DesktopPage">Desktop companion</Button>
+    <Button x:Name="AboutNav" Style="{StaticResource Nav}" Click="AboutPage">About MIPSdvr</Button>
+    <Button x:Name="RequirementsNav" Style="{StaticResource Nav}" Click="RequirementsPage">Requirements</Button>
+    <Button x:Name="OptionsNav" Style="{StaticResource Nav}" Click="OptionsPage">Options</Button>
+    <Button x:Name="HelpNav" Style="{StaticResource Nav}" Click="HelpPage">Help</Button>
+   </StackPanel>
+   <Grid x:Name="CreatePanel" Canvas.Left="535" Canvas.Top="165" Width="1080" Height="728">
+    <Canvas>
+     
+     <TextBlock Canvas.Left="548" Canvas.Top="42" Text="›" FontSize="100" FontWeight="Light" Foreground="#62BDEB"/>
+     <Canvas Canvas.Left="630" Canvas.Top="8" Width="270" Height="140">
+      <Rectangle Width="67" Height="116" Canvas.Top="20" RadiusX="6" RadiusY="6" Fill="#252A31" Stroke="#C6D0DE" StrokeThickness="3"/><Rectangle Width="54" Height="11" Canvas.Left="7" Canvas.Top="32" Fill="#0F1922"/><Rectangle Width="179" Height="113" Canvas.Left="80" RadiusX="4" RadiusY="4" Fill="#0E171D" Stroke="#DCE2E9" StrokeThickness="4"/><Rectangle Width="166" Height="98" Canvas.Left="86" Canvas.Top="7" Fill="#06547E"/><Path Data="M 157,114 L 177,114 L 181,133 L 207,136 L 127,136 L 153,133 Z" Fill="#B0B9C6"/>
+      <Image Canvas.Left="145" Canvas.Top="20" Width="50" Height="70" Source="{StaticResource TiVoMark}"/>
+     </Canvas>
+     <TextBlock Canvas.Left="7" Canvas.Top="160" FontSize="35" FontWeight="SemiBold" Text="Create an MIPSdvr Installer USB Drive"/>
+     <TextBlock Canvas.Left="12" Canvas.Top="214" Width="1058" FontSize="26" TextWrapping="Wrap" LineHeight="34" Text="Create an installer for an x86-64 PC. MIPSdvr uses the original TiVo Premiere firmware, with Jellyfin providing your On Demand library, live channels and TV guide."/>
+     <Border Canvas.Top="336" Width="1076" Height="221" CornerRadius="15" BorderThickness="2" BorderBrush="#77ADCA" Background="#30214B64"/>
+     <TextBlock Canvas.Left="31" Canvas.Top="342" FontSize="29" FontWeight="SemiBold" Text="Files Required"/>
+     <Rectangle Canvas.Left="30" Canvas.Top="387" Width="1016" Height="1" Fill="#416477"/>
+     
+     <TextBlock Canvas.Left="136" Canvas.Top="392" FontSize="26" Text="Debian Live 13.8.0 LXDE installer ISO (amd64)"/>
+     <TextBlock x:Name="IsoLabel" Canvas.Left="136" Canvas.Top="431" Width="610" FontSize="23" Foreground="#A7C0D1" Text="Choose your Debian LXDE .iso file, or download it" TextTrimming="CharacterEllipsis"/>
+     <Button x:Name="PickIsoButton" Canvas.Left="766" Canvas.Top="409" Width="120" Height="40" FontSize="22" Padding="8,3" Click="PickIso">Choose...</Button>
+     <Button x:Name="DownloadIsoButton" Canvas.Left="897" Canvas.Top="409" Width="135" Height="40" FontSize="22" Padding="8,3" Click="DownloadIso" ToolTip="Download Debian Live 13.8.0 LXDE amd64 and verify its published SHA-256 checksum.">Download</Button>
+     <Rectangle Canvas.Left="30" Canvas.Top="470" Width="1016" Height="1" Fill="#416477"/>
+     <Image Canvas.Left="49" Canvas.Top="480" Width="44" Height="60" Source="{StaticResource TiVoMark}"/>
+     <TextBlock Canvas.Left="136" Canvas.Top="475" FontSize="26" Text="TiVo Premiere 20.7.4d.RC15 image"/>
+     <TextBlock x:Name="ImageLabel" Canvas.Left="136" Canvas.Top="515" Width="890" FontSize="23" Foreground="#A7C0D1" TextTrimming="CharacterEllipsis"/>
+     <TextBlock x:Name="TargetCaption" Canvas.Left="12" Canvas.Top="583" FontSize="30" Text="USB Drive"/>
+     <ComboBox x:Name="Targets" Canvas.Left="183" Canvas.Top="582" Width="887" Height="48" FontSize="27" DisplayMemberPath="Display" SelectionChanged="TargetChanged" ToolTip="USB drives are identified by disk, model and capacity."/>
+     <TextBlock x:Name="ModeHint" Canvas.Left="12" Canvas.Top="638" FontSize="18" Foreground="#AFCEDE"/>
+     <ProgressBar x:Name="Progress" Canvas.Left="12" Canvas.Top="674" Width="630" Height="7" Visibility="Collapsed" Foreground="#8BD8FF"/>
+     <TextBlock x:Name="Status" Canvas.Left="12" Canvas.Top="692" Width="638" FontSize="17" Foreground="#A7C7DB" Text="Loading USB drives..." TextTrimming="CharacterEllipsis"/>
+     <Button x:Name="CreateButton" Canvas.Left="709" Canvas.Top="666" Width="365" Height="56" IsEnabled="False" Click="CreateUsb">Create Installer USB</Button>
+    </Canvas>
+   </Grid>
+   <Border x:Name="DesktopPanel" Canvas.Left="535" Canvas.Top="185" Width="1050" Height="670" Padding="20" Visibility="Collapsed">
+    <StackPanel>
+     <TextBlock FontSize="42" FontWeight="SemiBold" Text="Create Desktop companion" Margin="0,0,0,30"/>
+     <TextBlock FontSize="26" LineHeight="38" TextWrapping="Wrap" Text="Generate OpenTiVo Desktop for this Windows PC using the original TiVo logo from your selected Premiere VHD."/>
+     <TextBlock FontSize="23" LineHeight="34" Foreground="#AFCEDE" TextWrapping="Wrap" Margin="0,22,0,30" Text="Only your VHD is needed. You do not need an ISO, a USB drive or a separate Desktop download. Your VHD is read without being changed."/>
+     <TextBlock x:Name="DesktopImageLabel" FontSize="22" Foreground="#A7C0D1" TextTrimming="CharacterEllipsis" Margin="0,0,0,14"/>
+     <Button x:Name="DesktopButton" Width="390" Height="56" HorizontalAlignment="Left" Margin="0,38,0,0" IsEnabled="False" Click="GenerateDesktop">Save OpenTiVo Desktop...</Button>
+     <ProgressBar x:Name="DesktopProgress" Height="7" Margin="0,28,0,0" Visibility="Collapsed" Foreground="#8BD8FF"/>
+     <TextBlock x:Name="DesktopStatus" FontSize="19" Foreground="#A7C7DB" TextWrapping="Wrap" Margin="0,14,0,0"/>
+    </StackPanel>
+   </Border>
+   <Border x:Name="InfoPanel" Canvas.Left="535" Canvas.Top="185" Width="1050" Height="670" Padding="20" Visibility="Collapsed"><StackPanel><TextBlock x:Name="InfoTitle" FontSize="42" FontWeight="SemiBold" Margin="0,0,0,30"/><TextBlock x:Name="InfoBody" FontSize="26" TextWrapping="Wrap" LineHeight="42"/>
+    <StackPanel x:Name="MetadataCredits" Visibility="Collapsed" Margin="0,26,0,0">
+     
+     <TextBlock FontSize="18" TextWrapping="Wrap" Margin="0,12,0,0" Text="This product uses the TMDB API but is not endorsed or certified by TMDB."/>
+     <TextBlock FontSize="16" Foreground="#AFCEDE" Margin="0,8,0,0" Text="TMDB logo: Travis Bell, CC BY-SA 4.0. Credits are included with the runtime."/>
+    </StackPanel>
+   </StackPanel></Border>
+   <Border x:Name="OptionsPanel" Canvas.Left="535" Canvas.Top="185" Width="1050" Height="670" Padding="20" Visibility="Collapsed">
+    <StackPanel>
+     <TextBlock FontSize="42" FontWeight="SemiBold" Text="Options" Margin="0,0,0,38"/>
+     <CheckBox x:Name="PartitionTargetOption" FontSize="26" Foreground="#F3F6F8" VerticalContentAlignment="Center" Content="Use an existing USB partition"/>
+     <TextBlock FontSize="24" LineHeight="36" TextWrapping="Wrap" Margin="0,24,0,0" Text="Create the installer in an existing FAT32 partition instead of erasing the whole USB drive. Use an empty partition or replace a recognized Linux installer. Other partitions are preserved."/>
+     <TextBlock FontSize="22" LineHeight="34" Foreground="#AFCEDE" TextWrapping="Wrap" Margin="0,28,0,0" Text="Return to Create Installer USB to choose the partition. Its disk, model and capacity are shown before any write. The HomeworkForProbation partition is always excluded."/>
+    </StackPanel>
+   </Border>
+  </Canvas>
+ </Viewbox>
+</Window>

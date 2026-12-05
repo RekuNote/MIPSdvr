@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems><AssemblyName>DebianIsoDownload.Tests</AssemblyName></PropertyGroup>
+ <ItemGroup><Compile Include="DebianIsoDownloadTests.cs"/><Compile Include="../DebianIsoDownload.cs" Link="DebianIsoDownload.cs"/></ItemGroup>
+</Project>

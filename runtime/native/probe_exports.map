@@ -1,0 +1,4 @@
+{
+ global: Probe_Init;
+ local: *;
+};

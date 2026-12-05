@@ -1,6 +1,7 @@
 # MIPSdvr
 
 **Initial public release: Release 48**  
+**Current Media Creation Tool: corrected test build 49 · OpenTiVo Desktop 0.2.3**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -20,7 +21,7 @@ Jellyfin supplies the content:
 | Music & Photos | Jellyfin music/photos and enabled PC shares |
 | My Shows → Devices | Videos shared by your PCs |
 
-The appliance boots into the original television interface. Jellyfin remains necessary for incoming live streams, recording those streams, new guide data and remote On Demand playback. Completed recordings and downloaded copies are stored locally, Plex support is planned alongside existing Jellyfin support.
+The appliance boots into the original television interface. Jellyfin remains necessary for incoming live streams, recording those streams, new guide data and remote On Demand playback. Completed recordings and downloaded copies are stored locally. Plex support is planned alongside existing Jellyfin support.
 
 ## What you need
 
@@ -37,7 +38,7 @@ The appliance boots into the original television interface. Jellyfin remains nec
 
 Internet access is needed to download Debian and installation packages. Jellyfin Live TV must already have channels and guide data configured, whether supplied by a tuner or an IPTV playlist and programme guide.
 
-Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Being able to boot into the USB installer environment is usually a good sign for compat 
+Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Booting the USB installer is a useful first compatibility check.
 
 ## Media Creation Tool
 
@@ -45,17 +46,25 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
+Use MCT build 49 to create installation media. If your USB was created with build 48, recreate it with the current MCT to include the offline setup fix.
+
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
 3. Select the intended USB destination and review its displayed identity and capacity. Whole-drive creation erases the selected USB drive.
 4. Choose **Create Installer USB**, then boot the appliance PC using the USB drive's UEFI entry.
 5. Follow the installer to connect to the network and install MIPSdvr. A fresh installation uses the selected target disk, so back up its contents first.
 6. Remove the installer USB when prompted and restart. MIPSdvr starts automatically.
-7. Open **Settings → MIPSdvr settings → Manage Jellyfin Servers** to configure your server accounts and content sources.
+7. Open **Settings → OpenTiVo → Manage Jellyfin Servers** to configure your server accounts and content sources.
 
 The VHD selected at startup is reused throughout the main interface and Desktop generation. You are not asked to choose it again there.
 
 The optional ISO download uses the supported release at the supplied Debian mirror. Existing destination files are not overwritten; cancelled or failed downloads remove their own partial file. If Debian's moving download directory no longer contains that release, choose a local supported ISO instead. The downloader does not silently substitute a different Debian version. It verifies the published checksum over HTTPS; PGP signature verification is not implemented.
+
+### Keyboard controls during USB setup
+
+Use the arrow keys to move through the original SD setup menus and on-screen keyboard. **Enter/OK** selects the highlighted item or character. When a letter such as **A** is highlighted, Enter types that letter; select the on-screen **Continue** button to finish the field. You can also type directly with the physical keyboard, use **Backspace** to delete, and **Escape** to return to the previous setup step.
+
+Keyboard navigation, text entry and setup updates remain available while the PC is waiting to connect to Wi-Fi. Build 49 preserves the installer's internal connection when disconnected from a network, preventing the reproduced freeze after about a minute. Internet access is still needed to download installation packages and finish installation. This fix does not increase the stated hardware requirements.
 
 ### USB partition mode
 
@@ -65,7 +74,7 @@ The optional ISO download uses the supported release at the supplied Debian mirr
 
 The MCT can prepare a verified USB software update. The appliance checks the update and asks for confirmation before installation. Update mode preserves settings, recordings and data. Release 48 is the initial public release; this capability is included for maintenance and subsequent compatible software packages.
 
-### Building the Desktop Companion Application
+### Generate OpenTiVo Desktop
 
 After selecting the VHD, open **Desktop companion → Save Desktop...**. No ISO, USB drive, administrator elevation or developer SDK is needed for this step.
 
@@ -132,7 +141,7 @@ Supported On Demand playback uses the original player and programme banner. **In
 
 **Autoplay Next Episode** is available in settings and is off by default. It is intended to continue after natural completion only when an unambiguous next episode is available in the same series, server and selected library.
 
-Autoplay and subtitle controls have fixture coverage, but complete on-device behavior across sources still needs validation. A reported square glyph in subtitles remains unresolved. Do not assume every subtitle format, provider or source version works identically.
+Autoplay and subtitle behavior across providers still needs further on-device validation. A reported square glyph in subtitles remains unresolved. Do not assume every subtitle format, provider or source version works identically.
 
 ### Download to My Shows
 
@@ -156,7 +165,7 @@ Videos shared from a PC appear under **My Shows → Devices**. Browse that PC an
 
 ## Applications
 
-| Application or menu | Release 48 status |
+| Application or menu | Availability |
 | --- | --- |
 | YouTube | Custom full-screen integration with remote navigation and working playback. Occasional display-frame loss remains. |
 | Original Netflix client | Not operational with the supplied image; valid device provisioning is absent. |
@@ -171,7 +180,7 @@ The presence of an original app's files or launcher does not establish that its 
 
 **Remote Control Setup** includes **IR Remote Setup** for learning a supported USB receiver's buttons and **Keyboard Binding Setup** for assigning keys. IR and keyboard bindings are kept separately. Repeat handling is included for supported receivers, but receiver compatibility and wake support vary.
 
-The paired Desktop app supplies an on-screen remote as another input method. A theme picker and an authentic Virgin Media UK remote-buttontip selector are not included in release 48.
+The paired Desktop app supplies an on-screen remote as another input method. A theme picker and an authentic Virgin Media UK remote-buttontip selector are not included in this release.
 
 ### Server, display, sound and storage options
 
@@ -181,7 +190,7 @@ The paired Desktop app supplies an on-screen remote as another input method. A t
 | Live TV From | Choose the Live TV source when multiple servers are configured. |
 | Hide Unavailable Channels | Apply the channel-availability policy described above. |
 | Restart & Refresh Channels | Request an explicit runtime restart and channel refresh. A restart interrupts active playback and splits an in-progress recording. |
-| Connect Desktop | Open the device pairing flow for the companion. |
+| Connect OpenTiVo Desktop | Open the device pairing flow for the companion. |
 | Autoplay Next Episode | Enable the optional On Demand continuation behavior; default off. |
 | Show Battery Percentage | Show battery percentage and level on supported portable PCs, including HD menus and the Guide. The indicator follows modal dimming. |
 | 4K Support (Experimental) | Raise the decoder's resolution limit; default off. It does not promise a 4K interface, 4K source compatibility or 60 fps playback. |
@@ -196,7 +205,7 @@ Native standby can request host suspend when power management is supported and s
 
 If internet connectivity is absent for ten minutes, the appliance can open its Connect to the Internet page. This helps reconnect the PC; it cannot fix an unavailable Jellyfin server or upstream channel provider.
 
-## Desktop Companion Application 0.2.3
+## OpenTiVo Desktop 0.2.3
 
 Generate the .exe from the MCT's Desktop companion page, open it on a Windows PC on the same network, select your DVR and pair using the code shown by the appliance. Saved pairing credentials are protected for your Windows account.
 
@@ -206,7 +215,7 @@ Generate the .exe from the MCT's Desktop companion page, open it on a Windows PC
 | What to Watch Now | Browse available On Demand content, inspect details and select episodes or source versions. |
 | Item actions | Device-advertised Play on TiVo, Stream on this PC, Transfer to this PC, Watchlist, WishList and Download to TiVo actions. Not every device or item offers every action. |
 | TV Guide | Browse channel listings and send a selected channel to the appliance. |
-| PC Media Library | Add, name, scan, enable, disable and remove movie, TV, music and photo folders; share them with the selected MIPSdvr. |
+| PC Media Library | Add, name, scan, enable, disable and remove movie, TV, music and photo folders; share them with the selected DVR. |
 | Remote Control | Use the on-screen remote, keyboard shortcuts and Remote Display. |
 | Settings & Messages / Manage | Read device messages, manage saved devices and pairing, configure Discord activity and send compatible update packages for confirmation on the appliance. |
 | Apps | Launch supported apps such as YouTube on the appliance. |
@@ -234,16 +243,16 @@ An actual test showed roughly 30 fps with 245 ms of client buffering. This is an
 
 **Manage → Discord activity** controls Rich Presence through the Discord desktop client on the same PC. Sharing is enabled for paired devices by default and can be switched off.
 
-The current programme and active recordings can appear together. Idle, offline, unavailable or unpaired states clear the activity. Descriptions, artwork, server addresses, media URLs and account tokens are not included in the shared activity. Local IPC fixtures passed; publication on an actual Discord profile has not been verified.
+The current programme and active recordings can appear together. Idle, offline, unavailable or unpaired states clear the activity. Descriptions, artwork, server addresses, media URLs and account tokens are not included in the shared activity. Activity display on an actual Discord profile has not yet been verified.
 
 ## Validation and known limits
 
-Release 48 is a user-test release. The following observations describe their measured scope:
+This is a user-test release. The current installer is corrected test build 49. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
-| Full MCT | Bundled files, signed software export, supported-VHD UI and actual Desktop generation passed verification. |
-| Clean public source | Both Windows application projects built; 349 selected offline checks passed across Desktop, VHD reading, ISO downloading and selected display/catalogue/artwork fixtures. This was not the entire Linux or hardware test suite. |
+| Full MCT | Build 49 passed bundled-file and signed software-export checks. The unchanged VHD-first interface and Desktop generator retain their build 48 verification. |
+| Offline USB setup | The original SD Wi-Fi keyboard was tested through repeated setup-page entries and 90 seconds of idle time without an external connection. Text entry and native navigation continued after the network timeout. This was an isolated firmware test; hardware compatibility still varies. |
 | Native DVR | Guide recording, OnePass and auto-recording WishList flows, saved playback and native Live TV controls have on-device evidence. All four native inputs started successfully on the test laptop. |
 | VOD cadence | Steady 24 and 29.97 fps samples had no additional audio drops in their measured intervals. |
 | Live TV cadence | Settled BBC Two samples held its source 50 fps without additional audio drops. This does not certify every channel. |
@@ -252,12 +261,10 @@ Release 48 is a user-test release. The following observations describe their mea
 
 Some live feeds still return upstream timeouts or HTTP 503 errors. Slow additional servers can fail to start media, and provider metadata may be incomplete or incorrect. The full Debian ISO was not downloaded during the downloader's validation; metadata checks and controlled offline transfer/checksum tests were used.
 
-Other open limits include long-running DVR reliability and recording endpoints, subtitle behavior and the square glyph, complete autoplay validation, sustained disc-image playback, Desktop's native recording inventory/transfer coverage, and legacy app provisioning. The retained native source also has a documented legacy NIM diagnostic-read issue; see the source status notes before changing that adapter.
+Other open limits include long-running DVR reliability and recording endpoints, subtitle behavior and the square glyph, complete autoplay validation, sustained disc-image playback, Desktop's native recording inventory/transfer coverage, and legacy app provisioning.
 
 A configured frame-rate target, decoded-frame count and physical display refresh are different measurements. Playback retains source cadence where possible; 24 fps content is not automatically converted into genuine 30 or 60 fps material.
 
-## Source distribution and reporting problems
+## Reporting problems
 
-The separate Git-ready source ZIP includes the project-written runtime adapters and services, MCT, Desktop, tests, build guidance, `AGENTS.md` and plaintext import/commit notes. It excludes TiVo firmware and extracted proprietary assets, font binaries, Linux OS images, compiled products/dependencies, personal settings and credentials. A full production installer requires the documented external inputs. The normal compiled MCT contains its installation payloads.
-
-The project was developed with AI assistance. When reporting a problem, include **release 48**, the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **49**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.

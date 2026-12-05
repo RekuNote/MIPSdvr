@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>OpenTiVo Desktop</AssemblyName><RootNamespace>MIPSdvr.Desktop</RootNamespace>
+    <Version>0.2.3</Version><ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF needs its native DLLs beside the runtime after a single-file publish. -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup><Resource Include="assets\icons\*.svg" /><Compile Remove="tests\**\*.cs" /></ItemGroup>
+  <ItemGroup Condition="Exists('assets/fonts/HelveticaNeue-Roman.otf') And Exists('assets/fonts/HelveticaNeueBold.ttf')"><Resource Include="assets\fonts\HelveticaNeue-Roman.otf;assets\fonts\HelveticaNeueBold.ttf" /></ItemGroup>
+</Project>

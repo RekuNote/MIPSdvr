@@ -1,0 +1,165 @@
+"""TiVo Central classic menu wording (session copy of ResCentral.val).
+
+native/central_menu.c makes tcdui build its original classic Central menu
+(ResCentral.TIVO_LEFT_MENU). This module gives that menu the item set the user
+chose (the TiVo Central of the 2013 HD UI):
+
+    My Shows / Find TV, Movies, & Videos / Manage Recordings & Downloads /
+    Music & Photos / Showcases & Apps / Settings & Messages
+
+Only values in the firmware's own Haxe-serialised locale resource change:
+three titles and the left-menu id list (What to Watch Now, id 1, is not in
+that set). A session copy is bound over the original path; the original file
+is unchanged. Keys are checked so another firmware build is left alone.
+"""
+import urllib.parse
+from pathlib import Path
+
+LOCALES = ('en_us_720p_domestic', 'en_ca_720p_domestic')
+RELATIVE = 'tvlib/locale/{}/com.tivo.encore.central.ResCentral.val'
+VALUE_CLASS = 'com.tivo.core.locale._ValFile.ValFileValue'
+
+# key: (original value, new value)
+CHANGES = {
+    'TV_GUIDE_MENU_TITLE': ('-X-', 'TV Guide'),
+    'FIND_MENU_TITLE': ('Find TV, Movies  & Videos', 'Find TV, Movies, & Videos'),
+    'SHOWCASES_MENU_TITLE': ('Apps & Games', 'Showcases & Apps'),
+    'FIND_WISHLIST_TITLE': ('WishList Searches', 'WishList Saved Searches'),
+    'TIVO_LEFT_MENU': ('0;1;2;3;4;5;6', '0;2;3;4;5;6'),
+    # With OnePass enabled Encore titles Manage with this value instead of
+    # MANAGE_MENU_TITLE. The user chose "Manage Recordings & OnePass".
+    # Music & Photos names its DLNA hosts "Music on X" / "Photos on X" itself.
+    'PREPEND_DLNA_SERVER_NAME': ('Media Player', ''),
+    'NO_KNOWNHOST_APPS_MESSAGE': ('Music & Photos is currently unavailable. Please try again later.',
+        'To access Music & Photos, make sure DLNA is installed on at least one connected Jellyfin provider.'),
+    'MANAGE_ONE_PASS_MENU_TITLE': ('Manage Recordings & %(ResRuntimeFeatures.SEASON_PASS_NAME)',
+                                   'Manage Recordings & OnePass'),
+}
+
+
+class Value:
+    def __init__(self, kind, value):
+        self.kind, self.value = kind, value
+
+
+def load(data):
+    """Haxe unserialize for the subset used by .val files."""
+    text = data.decode('latin1')
+    pos = 0
+    cache = []
+
+    def number():
+        nonlocal pos
+        start = pos
+        while pos < len(text) and (text[pos].isdigit() or text[pos] == '-'):
+            pos += 1
+        return int(text[start:pos])
+
+    def value():
+        nonlocal pos
+        tag = text[pos]
+        pos += 1
+        if tag == 'y':
+            length = number()
+            pos += 1
+            result = urllib.parse.unquote(text[pos:pos + length], encoding='utf-8')
+            pos += length
+            cache.append(result)
+            return result
+        if tag == 'R':
+            return cache[number()]
+        if tag == 'i':
+            return number()
+        if tag == 'z':
+            return 0
+        if tag in 'tfn':
+            return {'t': True, 'f': False, 'n': None}[tag]
+        if tag == 'b':
+            mapping = {}
+            while text[pos] != 'h':
+                key = value()
+                mapping[key] = value()
+            pos += 1
+            return mapping
+        if tag == 'c':
+            if value() != VALUE_CLASS:
+                raise ValueError('Unexpected locale value class')
+            fields = {}
+            while text[pos] != 'g':
+                key = value()
+                fields[key] = value()
+            pos += 1
+            return Value(fields.get('type'), fields.get('value'))
+        raise ValueError(f'Unsupported serialized tag {tag!r}')
+
+    result = value()
+    if pos != len(text) or not isinstance(result, dict):
+        raise ValueError('Unrecognized locale resource')
+    return result
+
+
+def dump(mapping):
+    cache = {}
+    out = []
+
+    def string(item):
+        if item in cache:
+            out.append('R%d' % cache[item])
+            return
+        cache[item] = len(cache)
+        encoded = urllib.parse.quote(item, safe='')
+        out.append('y%d:%s' % (len(encoded), encoded))
+
+    def value(item):
+        if isinstance(item, bool):
+            out.append('t' if item else 'f')
+        elif item is None:
+            out.append('n')
+        elif isinstance(item, int):
+            out.append('z' if item == 0 else 'i%d' % item)
+        elif isinstance(item, str):
+            string(item)
+        elif isinstance(item, Value):
+            out.append('c')
+            string(VALUE_CLASS)
+            string('type')
+            value(item.kind)
+            string('value')
+            value(item.value)
+            out.append('g')
+        else:
+            raise ValueError('Unsupported locale value')
+
+    out.append('b')
+    for key, item in mapping.items():
+        string(key)
+        value(item)
+    out.append('h')
+    return ''.join(out).encode('latin1')
+
+
+def rewrite(data):
+    mapping = load(data)
+    if dump(mapping) != data:
+        raise ValueError('Locale resource does not round-trip')
+    for key, (original, new) in CHANGES.items():
+        entry = mapping.get(key)
+        if not isinstance(entry, Value) or entry.value != original:
+            raise ValueError(f'Unexpected original value for {key}')
+        entry.value = new
+    return dump(mapping)
+
+
+def prepare(session, firmware):
+    """Return [(session file, guest path)] for each locale to bind."""
+    session, firmware = Path(session), Path(firmware)
+    binds = []
+    for locale in LOCALES:
+        relative = RELATIVE.format(locale)
+        source = firmware / relative
+        if not source.is_file():
+            continue
+        target = session / ('central-' + locale + '.val')
+        target.write_bytes(rewrite(source.read_bytes()))
+        binds.append((target, '/' + relative))
+    return binds

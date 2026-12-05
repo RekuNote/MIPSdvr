@@ -1,0 +1,89 @@
+MIPSdvr Source-Available License 1.0
+4 December 2026
+
+This is a custom source-available license. It is not the MIT License and is
+not an OSI-approved open-source license.
+
+1. Scope
+
+"Software" means the project-authored code made available under this license,
+including any portion of that code incorporated into a modified version.
+"Licensor" means each copyright holder granting rights in their contribution.
+Each grant extends only to rights that the relevant Licensor may grant.
+
+Separately licensed material and identified third-party material remain
+subject to their own terms. This license neither replaces those terms nor imposes its
+restrictions on that material. In particular, runtime/native/bluray-1.3.4.h
+retains its GNU Lesser General Public License terms, with the license text in
+runtime/native/COPYING.libbluray. Third-party notices must remain intact.
+
+2. Broad permission
+
+Subject to sections 3 and 4, each Licensor grants you a worldwide,
+non-exclusive, royalty-free, perpetual copyright license to use, study, copy,
+modify, merge, fork, publish, distribute, sublicense and sell the Software
+and works containing it, in source or compiled form. Personal, educational,
+research and commercial uses are permitted. You may keep your modifications
+private; this license does not require disclosure of source code.
+
+3. Preservation of terms
+
+Include this entire license and applicable copyright and attribution notices
+with copies or substantial portions of the Software, including compiled
+distributions. You may apply additional terms to your own contributions,
+provided they do not remove the conditions of this license from the Software
+received from a Licensor. No sublicense may grant permission for an activity
+excluded by section 4. Recipients receive the same permissions directly from
+the relevant Licensors, subject to the same conditions.
+
+4. Limited restriction on TiVo paid-service spoofing
+
+Unless authorized by TiVo or the applicable service operator, you must not
+use, modify, distribute or sublicense the Software, or a work containing it,
+for the purpose of:
+
+  a. Impersonating or substituting for TiVo-operated paid subscription,
+     activation, authentication or entitlement services so that a TiVo
+     device, account or client accepts an activation or service entitlement
+     that the service operator has not granted;
+
+  b. Falsifying TiVo subscription, payment or activation status, or bypassing
+     the authorization or payment required to obtain a TiVo-operated paid
+     service; or
+
+  c. Knowingly supplying a fork, product or hosted service incorporating the
+     Software specifically to enable the activities in paragraphs a or b.
+
+This restriction does not prohibit local execution or CPU translation of
+lawfully obtained firmware, hardware compatibility adapters, independent
+guide or media providers, or interoperability research merely because they
+use TiVo-compatible interfaces. Those activities remain permitted when they
+are not undertaken for the restricted purposes above. This license does not
+restrict independently created code that does not incorporate the Software,
+or rights available independently of this license under applicable law.
+
+5. Other rights
+
+No ownership of the Software is transferred. This license grants no rights
+in TiVo firmware, application binaries, artwork, fonts, trademarks or other
+third-party property. It grants no right to use a service contrary to the
+service operator's applicable permissions. It does not represent approval,
+affiliation, endorsement or legal clearance by TiVo or any other party.
+
+6. Termination
+
+Your permissions under this license terminate if you fail to comply with
+its conditions. This does not terminate the permissions of recipients who
+continue to comply. Any rights you hold under a separate license or by law
+are unaffected.
+
+7. Warranty and liability
+
+THE SOFTWARE IS SUPPLIED AS IS AND AS AVAILABLE, AT YOUR OWN RISK. TO THE
+MAXIMUM EXTENT ALLOWED BY APPLICABLE LAW, THE LICENSORS AND CONTRIBUTORS
+DISCLAIM ALL WARRANTIES, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE, TITLE AND NON-INFRINGEMENT. THEY ACCEPT NO LIABILITY FOR LOSSES,
+DAMAGES OR CLAIMS ARISING FROM THE SOFTWARE OR ITS USE, UNDER CONTRACT, TORT
+OR ANY OTHER LEGAL THEORY, EVEN IF ADVISED THAT SUCH HARM MIGHT OCCUR.
+NOTHING HERE EXCLUDES LIABILITY THAT APPLICABLE LAW DOES NOT ALLOW TO BE
+EXCLUDED.

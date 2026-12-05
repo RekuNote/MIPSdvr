@@ -1,0 +1,4 @@
+{
+    global: NEXUS_*; TvGfxProxy_Render; TvGfxProxy_Suspend; TvGfxProxy_Resume;
+    local: *;
+};

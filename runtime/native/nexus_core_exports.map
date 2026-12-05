@@ -1,0 +1,4 @@
+{
+    global: NEXUS_*;
+    local: *;
+};

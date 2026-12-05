@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MIPSdvr Media Creation Tool</AssemblyName><RootNamespace>MIPSdvrMedia</RootNamespace>
+    <Version>0.1.4</Version><ApplicationManifest>app.manifest</ApplicationManifest>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract><DebugType>none</DebugType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Compile Include="App.xaml.cs;MainWindow.xaml.cs;EmbeddedFiles.cs;DesktopGenerator.cs;VhdAssetExtractor.cs;MctStartup.cs;DebianIsoDownload.cs" />
+    <Compile Include="..\desktop\DesktopAssetPackage.cs" Link="DesktopAssetPackage.cs" />
+    
+    
+    <!-- Installer and payload live inside the single executable (EmbeddedFiles.cs). -->
+    <EmbeddedResource Include="installer\**" Exclude="installer\**\__pycache__\**" LogicalName="bundle/installer/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
+    <EmbeddedResource Include="payload\**" Exclude="payload\**\__pycache__\**;payload\**\*.pyc" LogicalName="bundle/payload/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
+    <EmbeddedResource Include="desktop-bundle\**" LogicalName="bundle/desktop/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
+    <None Remove="installer\**;payload\**;desktop-bundle\**" />
+  </ItemGroup>
+</Project>

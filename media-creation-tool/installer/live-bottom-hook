@@ -1,0 +1,25 @@
+#!/bin/sh
+PREREQ=""
+case "$1" in prereqs) echo "$PREREQ"; exit 0;; esac
+root="${rootmnt:-/root}"
+printf 'MIPSdvr\n' > "$root/etc/issue"
+printf 'MIPSdvr\n' > "$root/etc/issue.net"
+printf 'MIPSdvr\n' > "$root/etc/motd"
+mkdir -p "$root/usr/share/xsessions" "$root/etc/lightdm/lightdm.conf.d" "$root/usr/local/bin"
+cat > "$root/usr/share/xsessions/opentivo-installer.desktop" <<'EOF'
+[Desktop Entry]
+Name=MIPSdvr Installer
+Exec=/usr/local/bin/opentivo-live-installer
+Type=Application
+EOF
+cp /scripts/live-bottom/opentivo-live-start.sh "$root/usr/local/bin/opentivo-live-installer"
+chmod 755 "$root/usr/local/bin/opentivo-live-installer"
+cat > "$root/etc/lightdm/lightdm.conf.d/99-opentivo-installer.conf" <<'EOF'
+[Seat:*]
+autologin-user=tivo
+autologin-user-timeout=0
+user-session=opentivo-installer
+autologin-session=opentivo-installer
+allow-guest=false
+xserver-command=X -s 0 -dpms
+EOF
