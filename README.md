@@ -44,6 +44,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/34ce59c6-e8c4-4091-930e-029191a74931" />
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/2dcacc37-b590-4916-a668-682109363bbb" />
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/325654eb-5bf4-4db8-a208-414d5044e8e2" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/791822a8-26c8-4971-9e14-2bb356c01b82" />
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/acac5297-92ac-4c26-a130-e6585f562651" />
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/6481f474-3f14-4a0e-9bf5-1f720bf45237" />
 
