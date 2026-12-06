@@ -47,10 +47,7 @@ def main():
     frame.columnconfigure(0,weight=1)
     autoboot=tk.BooleanVar(value=config.getboolean('startup','autoboot',fallback=False))
     fullscreen=tk.BooleanVar(value=config.getboolean('startup','fullscreen',fallback=True))
-    from vod_autoplay import enabled as autoplay_enabled
-    autoplay=tk.BooleanVar(value=autoplay_enabled(config))
     ttk.Checkbutton(frame,text='Start OpenTiVo automatically on boot',variable=autoboot).grid(row=10,column=0,sticky='w',pady=(14,0))
-    ttk.Checkbutton(frame,text='Autoplay the next On Demand episode',variable=autoplay).grid(row=11,column=0,sticky='w')
     status=tk.StringVar(value='Use the server’s LAN address when Jellyfin runs on another computer.')
     ttk.Label(frame,textvariable=status,wraplength=600).grid(row=12,column=0,sticky='w',pady=10)
     def save():
@@ -59,8 +56,6 @@ def main():
         for key in ('server','access_token','user_id'):config.set('jellyfin',key,fields[key].get().strip())
         config.set('startup','autoboot',str(autoboot.get()).lower())
         config.set('startup','fullscreen','true')
-        if not config.has_section('playback'):config.add_section('playback')
-        config.set('playback','autoplay_next_episode',str(autoplay.get()).lower())
         save_settings(config);status.set('Saved. Startup changes apply next boot. Restart OpenTiVo to use a changed server.')
     def connect():
         values={k:v.get() for k,v in fields.items()};status.set('Connecting…')

@@ -265,7 +265,17 @@ class ProbeFairnessTests(unittest.TestCase):
             selected,turn=live_health.next_probe(inventory,states,now,turn);seen.append(selected)
             states[selected]={'available':selected in ('healthy','unknown'),'checked_at':now}
         self.assertIn('healthy',seen);self.assertIn('unknown',seen)
-        self.assertEqual(sum(name not in ('healthy','unknown') for name in seen),2)
+        self.assertGreaterEqual(sum(name not in ('healthy','unknown') for name in seen),1)
+
+    def test_untested_channels_get_half_the_turns(self):
+        now=10000;states={'f%d'%i:{'available':False,'checked_at':100} for i in range(30)}
+        states['healthy']={'available':True,'checked_at':100};inventory=[*states,*('u%d'%i for i in range(10))]
+        turn=0;seen=[]
+        for unused in range(8):
+            selected,turn=live_health.next_probe(inventory,states,now,turn);seen.append(selected)
+            states[selected]={'available':False,'checked_at':now}
+        self.assertGreaterEqual(sum(name.startswith('u') for name in seen),4)
+        self.assertIn('healthy',seen)
 
     def test_fresh_rows_are_not_probed_and_only_permitted_inventory_is_selected(self):
         states={'bad':{'available':False,'checked_at':9999},'good':{'available':True,'checked_at':9999},'other':{'available':False,'checked_at':0}}

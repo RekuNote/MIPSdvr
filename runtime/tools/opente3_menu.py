@@ -155,8 +155,6 @@ def items():
         result.append((EVENTS['battery'],'Show Battery Percentage: '+('On' if enabled(config) else 'Off')))
     from uhd import enabled as uhd_enabled
     result.append((EVENTS['uhd'],'4K Support (Experimental): '+('On' if uhd_enabled(config) else 'Off')))
-    from vod_autoplay import enabled as autoplay_enabled
-    result.append((EVENTS['autoplay'],'Autoplay Next Episode: '+('On' if autoplay_enabled(config) else 'Off')))
     result.append((EVENTS['autoboot'], 'Reboot to Linux Desktop'))
     return result
 

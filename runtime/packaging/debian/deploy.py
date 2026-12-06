@@ -294,6 +294,24 @@ WantedBy=multi-user.target
 '''}
 
 
+# Releases up to 53 authorized one project SSH key on every installation.
+SHARED_KEY_SHA256='6d78e7886a21e9d9b247a37add1b8ca15ad83dfaa4e1bc9c1077b5691a10b0ac'
+KEEP_SHARED_KEY=Path('/etc/opentivo/keep-support-key')
+
+
+def remove_shared_key(home):
+    """Remove exactly that key; every other authorized key is the owner's."""
+    authorized=Path(home)/'.ssh/authorized_keys'
+    if KEEP_SHARED_KEY.exists() or authorized.is_symlink() or not authorized.is_file():return False
+    lines=authorized.read_text().splitlines(keepends=True)
+    kept=[line for line in lines if not any(hashlib.sha256(word.encode()).hexdigest()==SHARED_KEY_SHA256 for word in line.split())]
+    if kept==lines:return False
+    owner=authorized.stat();pending=authorized.with_name('authorized_keys.new')
+    pending.write_text(''.join(kept));pending.chmod(0o600)
+    if hasattr(os,'chown'):os.chown(pending,owner.st_uid,owner.st_gid)
+    pending.replace(authorized);return True
+
+
 def install_services(media,account,home,config):
     """Launchers, units and kiosk session. Safe to repeat on an update."""
     version=Path('/etc/opentivo/version.json');version.parent.mkdir(parents=True,exist_ok=True)
@@ -307,16 +325,7 @@ def install_services(media,account,home,config):
         write(Path('/usr/share/applications')/filename,text)
     write('/etc/xdg/autostart/opente3.desktop','[Desktop Entry]\nType=Application\nName=OpenTiVo startup\nExec=opente3 --autostart\nOnlyShowIn=LXDE;\nTerminal=false\n')
     write('/etc/ssh/sshd_config.d/50-opente3.conf','PermitRootLogin no\nPubkeyAuthentication yes\nPasswordAuthentication yes\n')
-    # Optional project key authorizes only the installed normal user.
-    key=media/'opente3-client.pub'
-    if key.exists():
-        ssh=home/'.ssh';ssh.mkdir(mode=0o700,exist_ok=True)
-        authorized=ssh/'authorized_keys';line=key.read_text().strip()
-        present=authorized.read_text().splitlines() if authorized.exists() else []
-        if line not in present:
-            with authorized.open('a') as output:output.write(line+'\n')
-        authorized.chmod(0o600)
-        for path in (ssh,authorized):os.chown(path,account.pw_uid,account.pw_gid)
+    remove_shared_key(home)
     services=service_definitions(account)
     for name,text in services.items():write(Path('/etc/systemd/system')/name,text)
     write('/etc/opente3/ssh-lan.nft','''table inet opente3_ssh {

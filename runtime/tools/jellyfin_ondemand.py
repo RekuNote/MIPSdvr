@@ -30,6 +30,7 @@ class EpisodeList(list):
         self.total=total
 
 
+MIN_DOWNLOAD_BYTES=64<<20
 DOWNLOAD_STATES={'queued':'scheduled','started':'inProgress','completed':'complete','failed':'deleted','cancelled':'cancelled'}
 
 
@@ -159,9 +160,13 @@ class OnDemand:
 
     def offer_groups(self,numbers):
         groups={}
+        full=[n for n in numbers if self.media_size(n)>=MIN_DOWNLOAD_BYTES]
         for number in numbers:
             offers=[self.offer(number)]
-            if hasattr(self.source,'client'):offers.append(self.download_offer(number))
+            # Samples and loose disc clips are not worth a download row when a
+            # full-size version of the same title exists.
+            if hasattr(self.source,'client') and (not full or number in full):
+                offers.append(self.download_offer(number))
             for offer in offers:
                 # An example is the only offer serialized inside each group.
                 # Hiding DOD behind an IP-VOD example makes the native chooser
@@ -774,6 +779,13 @@ class OnDemand:
         # and silently substitutes Download for the quick Watch now action.
         return streams+([self.download_partner(section) for section,_ in sources]
                         if hasattr(self.source,'client') else [])
+
+    def media_size(self,number):
+        try:
+            self.ensure_item(number)
+            sources=self.items[number].get('MediaSources') or []
+            return int((sources[0] if sources else {}).get('Size') or 0)
+        except (KeyError,ValueError,TypeError,OSError):return 0
 
     def download_partner(self,section='jellyfin'):
         stream=self.partner(section)

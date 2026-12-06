@@ -100,7 +100,8 @@ shutil.copyfile(root/'installer/black-boot.py',p/'black-boot.py')
 # Start-up splash shown by Plymouth before the kiosk (black when absent).
 if (root/'installer/boot-splash.png').is_file():shutil.copyfile(root/'installer/boot-splash.png',p/'boot-splash.png')
 else:(p/'boot-splash.png').unlink(missing_ok=True)
-shutil.copyfile(Path.home()/'.ssh/opente3_laptop.pub',p/'opente3-client.pub')
+# Public releases must never authorize anyone's SSH key (Release54).
+(p/'opente3-client.pub').unlink(missing_ok=True)
 base=json.loads(Path('D:/OpenTE3-Translation/debian-deploy/data-manifest.json').read_text())
 # The preserved clean filesystem contains this exact original tivoapp. Current
 # host application/adapters come from the live laptop snapshot, not that seed.

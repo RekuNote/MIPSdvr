@@ -34,6 +34,50 @@ def origin_identity(media):
     return dict(uuid=uuid,disk=parents[0],partition=str(device.resolve()))
 
 
+def runs_from_usb():
+    """True when live-memory kept the Linux base on the USB (under ~7 GB RAM)."""
+    result=subprocess.run(['findmnt','-rn','-o','FSTYPE','/run/live/medium'],capture_output=True,text=True)
+    return bool(result.stdout.strip()) and result.stdout.strip()!='tmpfs'
+
+
+class Status:
+    """Text shown by live_status.py until the native installer has a window."""
+    def __init__(self,media,small):
+        self.path=Path('/run/opentivo-live-status');self.process=None;self.last=None
+        self.note='Keep the USB drive connected.' if small else 'This can take a few minutes.'
+        if not os.environ.get('DISPLAY'):return
+        self('Starting the MIPSdvr installer...')
+        # The text window is a convenience: its failure must not stop the installer.
+        try:self.process=subprocess.Popen([sys.executable,str(media/'live_status.py'),str(self.path)])
+        except OSError:pass
+    def __call__(self,text,done=None,total=None):
+        if total:text+=f' {min(100,done*100//total)}%'
+        if text==self.last:return
+        self.last=text;temporary=self.path.with_suffix('.new')
+        try:temporary.write_text(text+'\n'+self.note+'\n');temporary.replace(self.path)
+        except OSError:pass
+    def close(self):
+        self.path.unlink(missing_ok=True)
+        if self.process:
+            try:self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
+
+
+def compressed_swap():
+    """Swap into compressed RAM on small computers. Never uses a physical disk."""
+    if any('zram' in line for line in Path('/proc/swaps').read_text().splitlines()):return
+    try:
+        total=int(re.search(r'MemTotal:\s+(\d+)',Path('/proc/meminfo').read_text())[1])
+        subprocess.run(['modprobe','zram'],check=True)
+        device=subprocess.run(['zramctl','--find','--algorithm','zstd','--size',str(total)+'KiB'],
+                              capture_output=True,text=True,check=True).stdout.strip()
+        if not re.fullmatch(r'/dev/zram\d+',device):raise RuntimeError('No zram device')
+        subprocess.run(['mkswap',device],check=True,stdout=subprocess.DEVNULL)
+        subprocess.run(['swapon','-p','100',device],check=True)
+    except (OSError,RuntimeError,subprocess.CalledProcessError) as error:
+        print('Compressed swap is unavailable:',error,flush=True)
+
+
 def release_media(origin):
     if 'toram=filesystem.squashfs' not in Path('/proc/cmdline').read_text().split():
         raise RuntimeError('The live Linux base must be loaded into RAM before USB removal')
@@ -44,13 +88,13 @@ def release_media(origin):
         subprocess.run(['umount',mount['target']],check=True)
 
 
-def expand_verified(source, destination, expected):
+def expand_verified(source, destination, expected, report=lambda done,total:None):
     """Sparse RAM file: zero ranges cost no resident memory, hashes include them."""
     destination.parent.mkdir(parents=True,exist_ok=True)
     digest=hashlib.sha256();size=0
     with gzip.open(source,'rb') as src,destination.open('xb') as dst:
         while block:=src.read(1<<20):
-            digest.update(block);size+=len(block)
+            digest.update(block);size+=len(block);report(size,expected['source_bytes'])
             if block.count(0)==len(block):dst.seek(len(block),1)
             else:dst.write(block)
         dst.truncate(size)
@@ -65,11 +109,12 @@ def extract_owned(archive, destination):
         tar.extractall(destination,filter='data')
 
 
-def compressed_vhd(media,app,expected):
+def compressed_vhd(media,app,expected,small=False,report=lambda done,total:None):
     """Keep the immutable disk compressed in RAM; index reads, never expand it.
 
     This leaves headroom alongside the Linux base's toram filesystem on an
     8 GiB device. The gzip bytes and index are in RAM before any USB removal.
+    A small computer runs from the USB anyway, so there only the index is in RAM.
     """
     private=ROOT/'python'
     if not private.exists():shutil.copytree(media/'live-python',private)
@@ -78,10 +123,12 @@ def compressed_vhd(media,app,expected):
     from indexed_gzip import IndexedGzipFile
     target=ROOT/'premiere.vhd.gz';index=Path(str(target)+'.gzidx')
     if not index.exists():
-        shutil.copyfile(media/expected['file'],target);target.chmod(0o444)
+        target.unlink(missing_ok=True)
+        if small:target.symlink_to(media/expected['file'])
+        else:shutil.copyfile(media/expected['file'],target);target.chmod(0o444)
         digest=hashlib.sha256();size=0
         with IndexedGzipFile(str(target),spacing=1<<20) as src:
-            while block:=src.read(1<<20):digest.update(block);size+=len(block)
+            while block:=src.read(1<<20):digest.update(block);size+=len(block);report(size,expected['source_bytes'])
             if size!=expected['source_bytes'] or digest.hexdigest()!=expected['sha256']:
                 raise RuntimeError('Premiere image checksum mismatch')
             src.export_index(str(index))
@@ -91,7 +138,7 @@ def compressed_vhd(media,app,expected):
     return link
 
 
-def prepare(media,user='tivo'):
+def prepare(media,user='tivo',small=False,status=lambda text,done=None,total=None:None):
     if os.geteuid()!=0:raise RuntimeError('Native live bootstrap requires root')
     if ROOT.is_symlink():raise RuntimeError('Invalid live runtime directory')
     ROOT.mkdir(mode=0o755,exist_ok=True)
@@ -102,16 +149,19 @@ def prepare(media,user='tivo'):
     app=ROOT/'project';data=ROOT/'data';data.mkdir(exist_ok=True)
     manifest=json.loads((media/'data-manifest.json').read_text())
     manifest['runtime.ext4']=json.loads((media/'live-runtime-manifest.json').read_text())
-    if not app.exists():extract_owned(media/'application.tar.gz',ROOT)
+    if not app.exists():status('Unpacking the MIPSdvr software...');extract_owned(media/'application.tar.gz',ROOT)
     target=data/'runtime.ext4'
-    if not target.exists():expand_verified(media/manifest['runtime.ext4']['file'],target,manifest['runtime.ext4'])
-    vhd=compressed_vhd(media,app,manifest['premiere.vhd'])
+    if not target.exists():expand_verified(media/manifest['runtime.ext4']['file'],target,manifest['runtime.ext4'],
+        lambda done,total:status('Preparing the installer... step 1 of 2,',done,total))
+    vhd=compressed_vhd(media,app,manifest['premiere.vhd'],small,
+        lambda done,total:status('Checking your TiVo image... step 2 of 2,',done,total))
+    status('Starting the TiVo installer...')
     for name in ('adapters','toolchain','storage'):
         if not (data/name).exists():shutil.copytree(media/name,data/name)
     shutil.copyfile(media/'firmware-manifest.json',data/'firmware-manifest.json')
     for path in (data/'toolchain').rglob('*'):
         if path.is_file() and path.suffix not in ('.json','.py','.txt'):path.chmod(0o755)
-    vhd.chmod(0o444)
+    if not small:vhd.chmod(0o444)  # the USB itself is mounted read-only
     extracted=app/'research/extracted';extracted.mkdir(parents=True,exist_ok=True)
     root=extracted/'root'
     if not root.exists() and not root.is_symlink():root.symlink_to(data/'linuxfs/firmware',target_is_directory=True)
@@ -146,8 +196,12 @@ def main():
     cli.add_argument('--preview',action='store_true',help='Fixture drives; installation disabled')
     args=cli.parse_args();media=args.media.resolve()
     origin=None if args.preview else origin_identity(media)
-    app,data,config=prepare(media,args.user)
+    small=not args.preview and runs_from_usb();status=Status(media,small)
+    if small:compressed_swap()
+    try:app,data,config=prepare(media,args.user,small,status)
+    except BaseException:status.close();raise
     if args.prepare_only:
+        status.close()
         print(json.dumps(dict(application=str(app),data=str(data),config=str(config))));return
     # No installed/provider configuration is inherited by the live runtime.
     environment={k:v for k,v in os.environ.items() if not k.startswith('OPENTE3_JELLYFIN_')}
@@ -165,6 +219,10 @@ def main():
         import types
         backend=types.SimpleNamespace(disks=lambda:[dict(path='/dev/preview',model='Preview SSD',size=64_000_000_000,serial='preview')],existing_install=lambda _:None)
     def finished(controller):
+        if small:
+            # The running system is on this USB; it can only be removed after
+            # the restart has begun.
+            controller.completion_page('Unplug the USB drive when the screen goes dark',ready=True);return
         release_media(origin)
         def watch():
             removed=False
@@ -197,9 +255,10 @@ def main():
                 except (OSError,ValueError):pass
                 time.sleep(.1)
             raise RuntimeError('Native installer runtime stopped; see its private log')
+        status.close()
         Viewer(start,lambda session:None,fps=60,audio=False,video=False,fullscreen=True,kiosk=True,boot_image=media/'boot-splash.png').run()
     finally:
-        stop.touch()
+        status.close();stop.touch()
         try:process.wait(timeout=40)
         except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=10)
         for server in servers:server.shutdown();server.server_close()

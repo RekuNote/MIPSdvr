@@ -75,7 +75,7 @@ def _remember_numbers(remembered,result):
     except OSError:pass
 
 
-def channel_script(entries, *, existing=(), native_rf=False):
+def channel_script(entries, *, existing=(), native_rf=False, logo_majors=()):
     existing=set(map(tuple,existing))
     lines=['set accepted 0', 'set failed 0']
     if native_rf:
@@ -102,6 +102,17 @@ def channel_script(entries, *, existing=(), native_rf=False):
             f'  puts "OPENTE3_CHANNEL_CREATED {key} [tvidl serialtoxml $reply]"; incr accepted',
             ' } else {puts "OPENTE3_CHANNEL_REJECTED [tvidl serialtoxml $reply]"; incr failed}',
             '}']
+    majors=sorted({int(m) for m in logo_majors if 1<=int(m)<=65535})
+    if majors:
+        # channel_logos.prepare runs before this import creates new channels,
+        # so set their logo index once they exist (Release53).
+        lines += ['if {[catch {',
+            ' sqlite3 npk /db/NpkDb.sqlite -create 0',
+            ' npk eval {UPDATE CsChannel SET logoIndex=majorNumber WHERE channelSourceId=1 AND (channelBits&256)!=0 '
+            'AND logoIndex IS NULL AND majorNumber IN ('+','.join(map(str,majors))+')}',
+            ' puts "OPENTE3_CHANNEL_LOGO_INDEX updated=[npk changes]"',
+            ' npk close',
+            '} error]} {puts "OPENTE3_CHANNEL_LOGO_INDEX_SKIPPED $error"}']
     lines += ['puts "OPENTE3_CHANNEL_IMPORT accepted=$accepted failed=$failed"','exit']
     return '\n'.join(lines)+'\n'
 

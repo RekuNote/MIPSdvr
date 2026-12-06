@@ -21,11 +21,10 @@ PROOF_SECONDS=30
 DEBOUNCE_SECONDS=.8
 
 def enabled(config=None):
-    if config is None:
-        from debian_config import read_settings
-        config=read_settings()
-    try:return config.getboolean('playback',OPTION,fallback=False)
-    except ValueError:return False
+    """Retired (Release53): the original folder action "Play all recordings
+    in this group" covers continuous playback, so episode autoplay is off and
+    no longer offered in Settings, whatever an older config saved."""
+    return False
 
 def set_enabled(value,path=None):
     if type(value) is not bool:raise ValueError('Invalid episode autoplay setting')

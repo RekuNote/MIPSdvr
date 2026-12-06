@@ -1,0 +1,18 @@
+# Sourced last by Debian live-boot (/usr/lib/live/boot/????-*).
+# live-boot copies the 2.8 GB system image to RAM whenever it just fits. On a
+# 4 GB computer that leaves too little for the installer, which then runs out
+# of memory on a black screen. Below about 7 GB, run from the USB drive.
+eval "$(sed 's/^copy_live_to ()/debian_copy_live_to ()/' /usr/lib/live/boot/9990-toram-todisk.sh)"
+copy_live_to ()
+{
+	opentivo_total=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+	if [ "${2}" = "ram" ] && [ "${opentivo_total:-0}" -lt 7000000 ]
+	then
+		echo " * $((opentivo_total / 1024)) MB of memory: running from the USB drive. Keep it connected." 1>/dev/console
+		TORAM=""
+		MODULETORAM=""
+		MODULETORAMFILE=""
+		return 1
+	fi
+	debian_copy_live_to "$@"
+}

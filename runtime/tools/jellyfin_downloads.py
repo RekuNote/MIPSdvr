@@ -72,6 +72,10 @@ class Downloads:
 
     def save(self, row):
         folder = self.folder(row['id']);folder.mkdir(parents=True,exist_ok=True)
+        # A running transfer saves its in-memory row every 8 MB. Never let that
+        # progress save undo a cancel written meanwhile by another process.
+        if row.get('state')=='started' and (self.read(row['id']) or {}).get('state')=='cancelled':
+            row['state']='cancelled'
         row['updated'] = stamp()
         temporary = folder/f'.download.{os.getpid()}.{threading.get_ident()}.tmp'
         temporary.write_text(json.dumps(row,ensure_ascii=False),encoding='utf-8')

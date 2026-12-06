@@ -127,12 +127,17 @@ static void version_rows(void **out,void *controller,void **offers)
             void *row=NULL;array_get(&row,(void *)rows,j);
             if(row && *(void **)row==FW_ADDRESS(0x4902828) &&
                version_label((void *)offer,label,sizeof label)){
-                struct Text old={0},suffix={0},joined={0};char tail[164];
+                struct Text old={0},suffix={0},joined={0};char tail[176];
                 memcpy(&old,(char *)row+sizeof(void *),sizeof old);
                 if(old.data && old.length>0 && old.length<=500){
-                    snprintf(tail,sizeof tail," - %s",label);
+                    /* "Download from <server> - " filled the row before the
+                     * version, so every download looked identical. Download
+                     * rows name the version itself; Watch rows keep the server. */
+                    int download=owned_download((void *)offer);
+                    snprintf(tail,sizeof tail,download?"Download %s":" - %s",label);
                     ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&suffix,tail);
-                    ((void (*)(struct Text *,const struct Text *,const struct Text *))FW_ADDRESS(0x3386918))(&joined,&old,&suffix);
+                    if(download)joined=suffix;
+                    else ((void (*)(struct Text *,const struct Text *,const struct Text *))FW_ADDRESS(0x3386918))(&joined,&old,&suffix);
                     memcpy((char *)row+sizeof(void *),&joined,sizeof joined);
                 }
             }
@@ -140,6 +145,83 @@ static void version_rows(void **out,void *controller,void **offers)
         }
     }
     *out=(void *)combined;
+}
+/* "Get this show" > "Watch now" normally lists our download-to-My-Shows
+ * offer groups beside the streaming ones. ProgramMenuDelegate::addWatchNowMenu
+ * (tcdui 0x30a41dc, vtable slot 284) adds each group with the original
+ * MenuBuilder slot 180. While it runs, owned download rows are held back; they
+ * are then added with the same builder calls under a sibling "Download" item,
+ * directly below "Watch now". Row callbacks (btnWatchNow), highlight callback
+ * (onWatchNowHighlight) and labels are the firmware's own. */
+struct OfferRow {
+    struct Text label;void *callback;void *argument;
+    unsigned char first[2],second[2];void *icon;
+};
+struct OfferStash {void *builder;int count;struct OfferRow rows[16];};
+typedef void (*OfferRowFn)(void *,void *,void **,struct Text *,void **,void **,
+                           unsigned char *,unsigned char *,void **);
+static void (*original_add_watch_now)(void *,void *,void **);
+static OfferRowFn original_offer_row;
+static struct OfferStash *volatile active_stash;
+static void stash_offer_row(void *out,void *builder,void **parent,struct Text *label,void **callback,
+                            void **argument,unsigned char *first,unsigned char *second,void **icon)
+{
+    struct OfferStash *stash=active_stash;
+    if(stash && builder==stash->builder && stash->count<16 && argument && *argument &&
+       label && callback && first && second && icon && owned_download(*argument)){
+        struct OfferRow *row=&stash->rows[stash->count++];
+        row->label=*label;row->callback=*callback;row->argument=*argument;row->icon=*icon;
+        /* Under "Download", "Download from <server>" is cut off; keep the server. */
+        static const char prefix[]="Download from ";const int skip=(int)sizeof prefix-1;
+        if(label->data && label->length>skip && label->length<=160 &&
+           !memcmp(label->data,prefix,(size_t)skip)){
+            char server[161];memcpy(server,label->data+skip,(size_t)(label->length-skip));
+            server[label->length-skip]=0;
+            struct Text shorter={0};
+            ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&shorter,server);
+            if(shorter.data && shorter.length>0)row->label=shorter;
+        }
+        memcpy(row->first,first,2);memcpy(row->second,second,2);
+        return;
+    }
+    original_offer_row(out,builder,parent,label,callback,argument,first,second,icon);
+}
+static void add_watch_now_and_download(void *out,void *delegate,void **data)
+{
+    void *builder=NULL;
+    if(delegate)((void (*)(void **,void *))method(delegate,156))(&builder,delegate);
+    void **slot=builder?(void **)((char *)*(void **)builder+180):NULL;
+    uintptr_t page=(uintptr_t)sysconf(_SC_PAGESIZE);
+    if(!slot || active_stash || !page ||
+       mprotect((void *)((uintptr_t)slot&~(page-1)),page,PROT_READ|PROT_WRITE)){
+        original_add_watch_now(out,delegate,data);return;
+    }
+    /* Local: hxcpp scans this stack conservatively, keeping the held closures,
+     * labels and offers alive until they are added below. */
+    struct OfferStash stash;memset(&stash,0,sizeof stash);stash.builder=builder;
+    OfferRowFn previous,ours=stash_offer_row;memcpy(&previous,slot,sizeof previous);
+    original_offer_row=previous;memcpy(slot,&ours,sizeof ours);active_stash=&stash;
+    original_add_watch_now(out,delegate,data);
+    active_stash=NULL;memcpy(slot,&previous,sizeof previous);
+    if(!stash.count)return;
+    struct Text label={0};void *parent=NULL,*highlight=NULL;
+    struct {unsigned char flag;unsigned char pad[3];int width;} options={0,{0,0,0},0};
+    void *width=FW_VALUE(0x4acc140);
+    if(width)memcpy(&options.width,width,sizeof options.width);
+    ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&label,"Download");
+    ((void (*)(void **,void *))FW_ADDRESS(0x30a2160))(&highlight,delegate);
+    ((void (*)(void **,void *,struct Text *,void *,void **))method(builder,160))(
+        &parent,builder,&label,&options,&highlight);
+    if(!parent){
+        fprintf(stderr,"OPENTE3_DOWNLOAD_MENU parent_unavailable=1 rows=%d\n",stash.count);
+        return;
+    }
+    for(int i=0;i<stash.count;i++){
+        struct OfferRow *row=&stash.rows[i];unsigned char result[8];
+        previous(result,builder,&parent,&row->label,&row->callback,&row->argument,
+                 row->first,row->second,&row->icon);
+    }
+    fprintf(stderr,"OPENTE3_DOWNLOAD_MENU rows=%d\n",stash.count);
 }
 static int route_owned(void *out,void *controller,void **offer)
 {
@@ -215,6 +297,14 @@ __attribute__((constructor)) static void install_local_download_route(void)
     *(uintptr_t *)0x49072bc=(uintptr_t)route_watch;
     *(uintptr_t *)0x48e5448=(uintptr_t)route_app_start;
     *(uintptr_t *)0x4902604=(uintptr_t)version_rows;
-    fprintf(stderr,"OPENTE3_LOCAL_DOWNLOAD installed=1 quick_menu=1 version_rows=1\n");
+    int download_menu=0;
+    /* ProgramMenuDelegate vtable 0x4a527b0: slot 284 addWatchNowMenu. */
+    if(*(uintptr_t *)(0x4a527b0+284)==0x30a41dc && *(uintptr_t *)(0x4a527b0+288)==0x30a3924 &&
+       !mprotect((void *)((0x4a527b0+284)&~(page-1)),page,PROT_READ|PROT_WRITE)){
+        original_add_watch_now=(void *)0x30a41dc;
+        *(uintptr_t *)(0x4a527b0+284)=(uintptr_t)add_watch_now_and_download;
+        download_menu=1;
+    }
+    fprintf(stderr,"OPENTE3_LOCAL_DOWNLOAD installed=1 quick_menu=1 version_rows=1 download_menu=%d\n",download_menu);
 }
 #endif

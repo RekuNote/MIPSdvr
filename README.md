@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 53**
+**Latest public release: 0.1.5 · Release 54**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -32,7 +32,7 @@ The appliance boots into the original television interface. Jellyfin remains nec
 | Debian installer | **Debian Live 13.8.0 LXDE amd64**. Choose an existing ISO or let the MCT download it. Allow about 4 GB of free space for the download. |
 | Installer USB | At least 8 GB, with enough capacity for the selected ISO and installation files. |
 | Jellyfin | A reachable server and account with access to the libraries and Live TV sources you want to use. Multiple servers are supported. |
-| Optional controls | A supported USB IR receiver, a keyboard, or the paired Desktop remote. |
+| Optional controls | A supported USB IR receiver, a Mac's built-in IR receiver with an Apple Remote, a keyboard, or the paired Desktop remote. |
 | Optional companion | A Windows x64 PC on the same local network. The generated Desktop executable includes its .NET runtime. |
 
 Internet access is needed to download Debian and installation packages. Jellyfin Live TV must already have channels and guide data configured, whether supplied by a tuner or an IPTV playlist and programme guide.
@@ -54,7 +54,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 53 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 54 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -79,6 +79,10 @@ Build 51 also corrects a post-install startup race that could leave **Almost the
 Build 52 fixes first boot without a configured Jellyfin server, which could stay on **Almost there** while menu sounds repeated. On Wi-Fi systems the firmware's wireless setup now has its supporting service during setup, and the original **Add Jellyfin Server** screen opens automatically.
 
 Build 53 fixes new installations staying on **Almost there**: the original setup screen now opens within about 30 seconds. It also makes the native TiVo-disk DVR the default, keeps the Guide and Settings at full HD after 1080i output changes, and plays Blu-ray images from slow servers.
+
+Build 54 puts **Download** under **Get this show**, directly below **Watch now**, and names each download option by its version (for example "Download 1080p / TS / 3.5 GB"). It also lets On Demand series such as **Adventure Time** get a working OnePass, keeps channel logos when a logo download fails, hides channels with dead streams sooner, and fixes a restart loop that could follow a firmware reboot.
+
+Build 54 also starts the installer on computers with 4 GB of memory by running it from the USB drive, shows progress while it prepares, and adds a boot entry for computers whose screen stays black. New installations include a faster driver for many Broadcom Wi-Fi adapters and keep the clock correct. Build 54 also removes an SSH key that earlier releases added to every installation; update existing systems to remove it.
 
 ### USB partition mode
 
@@ -271,7 +275,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 53. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 54. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
@@ -291,4 +295,4 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **53**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **54**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.

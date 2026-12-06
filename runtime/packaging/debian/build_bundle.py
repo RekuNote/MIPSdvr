@@ -56,7 +56,6 @@ def build():
         with sqlite3.connect(STAGE/'storage/premiere-overlay.sqlite3') as output:source.backup(output)
     digest=hashlib.file_digest((ROOT/'research/extracted/root/tvbin/tivoapp').open('rb'),'sha256').hexdigest()
     (STAGE/'firmware-manifest.json').write_text(json.dumps({'tivoapp_sha256':digest},indent=2))
-    shutil.copyfile(BASE/'remote-client-ed25519.pub',STAGE/'opente3-client.pub')
     preseed=(STAGE/'preseed.cfg').read_bytes()
     extra=cpio_file('preseed.cfg',preseed)+cpio_file('TRAILER!!!',b'',0)
     with (STAGE/'installer-initrd.gz').open('rb') as source,(STAGE/'initrd-opente3.gz').open('wb') as destination:
@@ -80,7 +79,7 @@ Enable autoboot then reboot for automatic login and fullscreen OpenTiVo.
 SSH uses your Debian username and password, or the project client key.
 ''')
     files=[STAGE/name for name in ('application.tar.gz','runtime.ext4.gz','premiere.vhd.gz','data-manifest.json',
-        'firmware-manifest.json','opente3-client.pub','install.sh','install-target.sh','install-dependencies.sh','preseed.cfg','boot-menu.cfg','README.txt')]
+        'firmware-manifest.json','install.sh','install-target.sh','install-dependencies.sh','preseed.cfg','boot-menu.cfg','README.txt')]
     for name in ('adapters','toolchain','storage'):files.extend(p for p in (STAGE/name).rglob('*') if p.is_file())
     lines=[]
     for path in sorted(files):

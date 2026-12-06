@@ -29,7 +29,7 @@ def unavailable(identity):
 def next_probe(inventory,states,now,turn=0):
  """Choose one due channel without starving untested or stale healthy rows.
 
- Failed channels retain half the turns while every populated class receives
+ Untested channels get half the turns while every populated class receives
  service within four attempts. This changes no probe rate or concurrency.
  """
  groups={0:[],1:[],2:[]}
@@ -39,10 +39,12 @@ def next_probe(inventory,states,now,turn=0):
   if not isinstance(checked,(int,float)):checked=0
   available=state.get('available')
   group=0 if available is False else 2 if available is True else 1
-  interval=120 if group==0 else 900
+  interval=600 if group==0 else 900
   if group==1 or now-checked>=interval:
    groups[group].append((checked,identity))
- order=(0,1,0,2)
+ # Untested channels get half the turns: after a lineup change every identity
+ # is new, and a large failed pool used to delay Hide Unavailable by hours.
+ order=(1,0,1,2)
  for step in range(len(order)):
   position=(turn+step)%len(order);due=groups[order[position]]
   if due:return min(due)[1],(position+1)%len(order)

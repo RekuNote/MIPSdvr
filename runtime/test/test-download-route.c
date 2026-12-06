@@ -70,6 +70,43 @@ static void fallback_app(void *out,void *self)
 {assert(self==controller || !self);delegated++;*(void **)out=NULL;}
 static void fallback_offer(void *out,void *self,void **offer)
 {assert(self==controller && offer);delegated++;*(void **)out=NULL;}
+/* Download submenu: a fake MenuBuilder and ProgramMenuDelegate. */
+static unsigned char builder_methods[256],delegate_methods[512];
+static void *builder[1]={builder_methods},*delegate[1]={delegate_methods};
+static int width_value=420;static void *width_pointer=&width_value;
+static int highlight_value,parent_value,callback_value,icon_value;
+struct MenuRow {void *parent;char label[64];void *callback,*argument,*icon;unsigned char first[2],second[2];};
+static struct MenuRow menu[16];static int menu_count,parents,parent_width;static char parent_label[32];
+static const void *watch_rows[3];static int watch_row_count;
+static void get_builder(void **out,void *self){assert(self==delegate);*out=builder;}
+static void make_highlight(void **out,void *self){assert(self==delegate);*out=&highlight_value;}
+static void offer_row(void *out,void *self,void **parent,struct Text *label,void **callback,void **argument,
+                      unsigned char *first,unsigned char *second,void **icon)
+{
+    assert(out && self==builder && menu_count<16);struct MenuRow *row=&menu[menu_count++];
+    row->parent=*parent;snprintf(row->label,sizeof row->label,"%.*s",label->length,label->data);
+    row->callback=*callback;row->argument=*argument;row->icon=*icon;
+    memcpy(row->first,first,2);memcpy(row->second,second,2);
+}
+static void make_parent(void **out,void *self,struct Text *label,void *options,void **highlight)
+{
+    assert(self==builder && *highlight==&highlight_value);parents++;
+    snprintf(parent_label,sizeof parent_label,"%.*s",label->length,label->data);
+    struct {unsigned char flag;unsigned char pad[3];int width;} *o=options;assert(o->flag==0);parent_width=o->width;
+    *out=&parent_value;
+}
+static void stock_watch_now(void *out,void *self,void **data)
+{
+    assert(self==delegate && data);
+    OfferRowFn add;memcpy(&add,builder_methods+180,sizeof add);
+    static int watch_parent;struct Text label;unsigned char first[2]={0,0},second[2]={0,1};
+    for(int i=0;i<watch_row_count;i++){
+        void *callback=&callback_value,*argument=(void *)watch_rows[i],*icon=&icon_value,*parent=&watch_parent;
+        make_text(&label,i==1?"Download from Jellyfin (US)":"Jellyfin (US)");
+        unsigned char result[8];add(result,builder,&parent,&label,&callback,&argument,first,second,&icon);
+    }
+    (void)out;
+}
 static void *test_address(uintptr_t address)
 {
     switch(address){
@@ -88,6 +125,8 @@ static void *test_address(uintptr_t address)
     case 0x3386e30:return (void *)make_text;
     case 0x3386918:return (void *)join_text;
     case 0x4902828:return (void *)address;
+    case 0x30a2160:return (void *)make_highlight;
+    case 0x4acc140:return &width_pointer;
     default:assert(!"Unknown firmware address");return NULL;
     }
 }
@@ -159,11 +198,28 @@ int main(void)
     struct FakeRow *r0=result->values[0],*r1=result->values[1];
     assert(r0->offer==first && r1->offer==second);
     assert(!strcmp(r0->text.data,"Jellyfin (US) - 1080p / TS / 3.5 GB"));
-    assert(!strcmp(r1->text.data,"Jellyfin (US) - Blu-ray ISO / 40.5 GB"));
+    assert(!strcmp(r1->text.data,"Download Blu-ray ISO / 40.5 GB"));
     ((struct FakeArray *)offers)->values[1]=(void *)foreign[0];group_calls=0;
     version_rows(&rows,controller,&offers);assert(group_calls==1 && ((struct FakeArray *)rows)->count==1);
     offers=NULL;group_calls=0;version_rows(&rows,controller,&offers);assert(group_calls==1);
+    /* Download moves out of Watch now into its own sibling item. */
+    put_method(delegate_methods,156,(void *)get_builder);
+    put_method(builder_methods,160,(void *)make_parent);
+    put_method(builder_methods,180,(void *)offer_row);
+    original_add_watch_now=stock_watch_now;
+    watch_rows[0]=versions[0];watch_rows[1]=owned;watch_rows[2]=foreign[0];watch_row_count=3;
+    void *data=&kind_value,*unused=NULL;menu_count=parents=0;
+    add_watch_now_and_download(&unused,delegate,&data);
+    assert(menu_count==3 && parents==1 && !strcmp(parent_label,"Download") && parent_width==420);
+    assert(menu[0].argument==versions[0] && menu[1].argument==foreign[0] && menu[0].parent==menu[1].parent);
+    assert(menu[2].argument==owned && menu[2].parent==&parent_value);
+    assert(!strcmp(menu[2].label,"Jellyfin (US)") && menu[2].callback==&callback_value);
+    assert(menu[2].icon==&icon_value && menu[2].second[1]==1 && !active_stash);
+    OfferRowFn restored;memcpy(&restored,builder_methods+180,sizeof restored);assert(restored==offer_row);
+    /* No owned download: Watch now is unchanged and no extra item appears. */
+    watch_rows[1]=versions[0];menu_count=parents=0;
+    add_watch_now_and_download(&unused,delegate,&data);assert(menu_count==3 && parents==0);
     for(int i=0;i<allocation_count;i++)free(allocations[i]);
-    puts("PASS: 27 production download dispatch, ownership, version identity and label cases");
+    puts("PASS: 37 production download dispatch, ownership, version identity and label cases");
     return 0;
 }

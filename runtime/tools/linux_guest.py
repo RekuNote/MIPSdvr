@@ -4,12 +4,23 @@ from pathlib import Path
 from setup_linux_translation import data_root
 DATA=data_root()
 
+def storage_ready(session):
+    """True once this session's original mfsd has finished starting."""
+    try:
+        with (Path(session)/'firmware.log').open('rb') as log:head=log.read(1<<20)
+    except OSError:return False
+    return b'TOTAL for mfsd' in head
+
 def execute(script,timeout=60,library=None,session_id=None):
     current=json.loads((DATA/'viewer-session.json').read_text())['session_id']
     if session_id is not None and current!=session_id:raise RuntimeError('MIPSdvr runtime session changed before Tcl probe')
     session=DATA/'linuxfs/sessions'/current
     pid=json.loads((session/'namespace.json').read_text())['child_pid']
     if not Path(f'/proc/{pid}/root/.opente3/qemu-mips').is_file():raise RuntimeError('MIPSdvr namespace is not running')
+    # viewer-session.json says "running" before the firmware starts. A tivosh
+    # started before mfsd has mounted MFS asserts in Init, and the firmware
+    # watchdog then reboots the whole runtime (a boot loop if it repeats).
+    if not storage_ready(session):raise RuntimeError('MIPSdvr firmware storage is not ready yet')
     target=session/f'etc/opente3-live-probe-{os.getpid()}-{time.time_ns()}.tcl';shutil.copyfile(script,target);target.chmod(0o644)
     if library is not None:
         library=Path(library).resolve(strict=True)

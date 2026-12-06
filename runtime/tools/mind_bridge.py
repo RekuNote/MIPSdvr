@@ -299,8 +299,17 @@ async def run(args):
                                 destination.write(wire + b'\0')
                                 await destination.drain()
                         else:
+                            wire=frame['_wire']
+                            adapt_request=getattr(adapter,'adapt_request',None)
+                            if direction=='request' and adapt_request and isinstance(frame['_body'],dict):
+                                try:changed=adapt_request(headers.get('RequestType'),frame['_body'])
+                                except (OSError,ValueError,KeyError,TypeError):changed=None
+                                if changed is not None:
+                                    wire=encode_frame(headers,changed)
+                                    trace.write(json.dumps({'connection':number,'direction':'adapter-request',
+                                        'headers':headers,'body':redact(changed)})+'\n')
                             async with upstream_lock:
-                                destination.write(frame['_wire'] + b'\0')
+                                destination.write(wire + b'\0')
                                 await destination.drain()
 
             tasks = [asyncio.create_task(copy(reader, upstream, 'request')),

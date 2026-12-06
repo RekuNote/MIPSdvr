@@ -135,17 +135,22 @@ try {
  # initrd has no live-bottom directory. The kernel does not create missing
  # parents, so add the directory, the hook and an ORDER file that runs it.
  $order=[Text.Encoding]::ASCII.GetBytes("/scripts/live-bottom/99opentivo `"`$@`"`n[ -e /conf/param.conf ] && . /conf/param.conf`n")
- $extra=(Cpio 'scripts/live-bottom' ([byte[]]@()) 16877)+(Cpio 'scripts/live-bottom/99opentivo' $hook 33261)+(Cpio 'scripts/live-bottom/opentivo-live-start.sh' $liveStart 33261)+(Cpio 'scripts/live-bottom/ORDER' $order 33188)+(Cpio 'TRAILER!!!' ([byte[]]@()) 0)
+ $memory=[Text.Encoding]::UTF8.GetBytes([IO.File]::ReadAllText((Join-Path $j.Installer 'live-memory')).Replace("`r`n","`n"))
+ $extra=(Cpio 'usr/lib/live/boot/9999-opentivo-memory' $memory 33188)+(Cpio 'scripts/live-bottom' ([byte[]]@()) 16877)+(Cpio 'scripts/live-bottom/99opentivo' $hook 33261)+(Cpio 'scripts/live-bottom/opentivo-live-start.sh' $liveStart 33261)+(Cpio 'scripts/live-bottom/ORDER' $order 33188)+(Cpio 'TRAILER!!!' ([byte[]]@()) 0)
  $dest=[IO.File]::Open($initrd,[IO.FileMode]::Append)
  try {$gz=[IO.Compression.GZipStream]::new($dest,[IO.Compression.CompressionLevel]::Optimal,$true);try{$gz.Write($extra,0,$extra.Length)}finally{$gz.Dispose()}}finally{$dest.Dispose()}
  $grub=Join-Path $root 'boot\grub\grub.cfg';[IO.File]::Copy($grub,$grub+'.debian-original',$script:ReplaceInstaller)
  $menu=@'
 set default=0
-set timeout=3
+set timeout=5
 set color_normal=white/black
 set color_highlight=black/white
 menuentry "Install MIPSdvr" {
  linux /live/vmlinuz boot=live components toram=filesystem.squashfs username=tivo hostname=mipsdvr-installer quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0 logo.nologo plymouth.enable=0 @MEDIA_ID@ ---
+ initrd /live/initrd-opentivo.img
+}
+menuentry "Install MIPSdvr (if the screen stays black)" {
+ linux /live/vmlinuz boot=live components toram=filesystem.squashfs username=tivo hostname=mipsdvr-installer nomodeset plymouth.enable=0 @MEDIA_ID@ ---
  initrd /live/initrd-opentivo.img
 }
 menuentry "Restart" { reboot }

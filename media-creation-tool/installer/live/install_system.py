@@ -309,6 +309,73 @@ def update(media, selected, existing, progress, log=None, country=None):
         for p in reversed(mounted):subprocess.run(['umount','-R',str(p)],check=False)
         subprocess.run(['umount','-R',str(target)],check=False)
 
+# Broadcom Wi-Fi that Debian's free drivers leave unusable or very slow and
+# Broadcom's own driver (Debian broadcom-sta, non-free) supports. Measured on a
+# Mac mini 4,1 (4353): brcmsmac 20-180 KB/s, wl about 2400 KB/s.
+BROADCOM_STA={'4311','4312','4313','4315','4328','4329','432a','432b','432c','432d','4331',
+              '4353','4357','4358','4359','4365','4727','43a0','43b1'}
+
+
+def broadcom_wifi(devices=Path('/sys/bus/pci/devices')):
+    """PCI id of a Wi-Fi adapter that needs Broadcom's driver, or None."""
+    for device in sorted(devices.glob('*')):
+        try:vendor,kind,model=((device/name).read_text().strip().lower().removeprefix('0x') for name in ('vendor','class','device'))
+        except OSError:continue
+        if vendor=='14e4' and kind.startswith('0280') and model in BROADCOM_STA:return model
+    return None
+
+
+def secure_boot(variables=Path('/sys/firmware/efi/efivars')):
+    """True when the firmware would refuse a locally built driver."""
+    for path in variables.glob('SecureBoot-*'):
+        try:return path.read_bytes()[4:5]==b'\x01'
+        except OSError:return True
+    return False
+
+
+def add_broadcom_driver(target,ch,env,log):
+    """Optional: a failure leaves the free driver in place and never stops the install."""
+    model=broadcom_wifi()
+    if not model:return False
+    if secure_boot():log('Broadcom Wi-Fi '+model+': kept the free driver because Secure Boot is on');return False
+    source=target/'etc/apt/sources.list.d/debian-non-free.sources'
+    apt=['apt-get','-o','Dpkg::Use-Pty=0']
+    try:
+        source.write_text('Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: non-free\n'
+                          'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n')
+        ch([*apt,'update'],env=env)
+        ch([*apt,'install','-y','--no-install-recommends','linux-headers-amd64','broadcom-sta-dkms'],env=env)
+        # dkms builds for the running live kernel by default; build for the
+        # kernels of the installed system and prove that each has the module.
+        kernels=[path.name for path in sorted((target/'lib/modules').iterdir()) if (path/'build').is_symlink()]
+        if not kernels:raise RuntimeError('No kernel headers')
+        for kernel in kernels:
+            ch(['dkms','autoinstall','-k',kernel],env=env);ch(['modinfo','-k',kernel,'wl'],env=env)
+        log('Broadcom Wi-Fi '+model+': installed the Broadcom driver');return True
+    except Exception as error:
+        log('Broadcom Wi-Fi '+model+': kept the free driver ('+type(error).__name__+')')
+        # The package blacklists the free driver, so it must not stay half installed.
+        try:ch([*apt,'purge','-y','broadcom-sta-dkms'],env=env)
+        except Exception:
+            for path in (target/'etc/modprobe.d').glob('broadcom-sta*'):path.unlink()
+        source.unlink(missing_ok=True);return False
+
+
+def select_next_boot(target,ch,log,create):
+    """Prefer the installed system at the next start. Some firmware, including
+    Macs, refuses boot entries; EFI/BOOT/BOOTX64.EFI still starts the system."""
+    def find():
+        entries=subprocess.check_output(['chroot',str(target),'efibootmgr'],text=True);log(entries.strip())
+        return re.search(r'^Boot([0-9A-Fa-f]{4})\*?\s+OpenTiVo\b',entries,re.M)
+    try:
+        boot=find()
+        if create or not boot:ch(['efibootmgr','--create',*(create or [])]);boot=find() or boot
+        if boot:ch(['efibootmgr','--bootnext',boot[1]])
+        return bool(boot)
+    except Exception as error:
+        log('This computer did not accept a boot entry ('+type(error).__name__+'); its default boot file is installed');return False
+
+
 def install(media, selected, region, timezone, hostname, progress, log=None, device_name=None):
     global _log,_pct,_task
     install_password = os.environ.get('MIPSDVR_INSTALL_PASSWORD', '')
@@ -400,8 +467,9 @@ def install(media, selected, region, timezone, hostname, progress, log=None, dev
         stage('Removing live-system packages...',43)
         ch([*apt,'purge','-y','live-tools','live-config','live-config-systemd','live-boot','live-boot-initramfs-tools','calamares','calamares-settings-debian'],env=env,span=(43,45),parse=_apt_fraction,apt_status=True)
         stage('Installing hardware support and the UEFI bootloader...',45)
-        ch([*apt,'install','-y','linux-image-amd64','grub-efi-amd64','grub-efi-amd64-signed','shim-signed','efibootmgr','firmware-sof-signed','firmware-iwlwifi','plymouth','plymouth-themes','openssh-server','python3-tk',
+        ch([*apt,'install','-y','linux-image-amd64','grub-efi-amd64','grub-efi-amd64-signed','shim-signed','efibootmgr','firmware-sof-signed','firmware-iwlwifi','plymouth','plymouth-themes','openssh-server','systemd-timesyncd','python3-tk',
             'libgtk-3-0t64','libnotify4','libnss3','libxss1','libxtst6','libatspi2.0-0t64','libuuid1','libsecret-1-0','libgbm1','libasound2t64'],env=env,span=(45,68),parse=_apt_fraction,apt_status=True)
+        if broadcom_wifi():_task('Install the Broadcom Wi-Fi driver');add_broadcom_driver(target,ch,env,_log)
         ch(['locale-gen'],env=env,span=(68,69),expect=10,task='Generate language settings')
         network=Path('/etc/NetworkManager/system-connections')
         if network.is_dir():
@@ -425,12 +493,7 @@ def install(media, selected, region, timezone, hostname, progress, log=None, dev
         ch(['grub-install','--target=x86_64-efi','--efi-directory=/boot/efi','--bootloader-id=OpenTiVo','--removable','--no-nvram'],span=(92,93),expect=10,task='Install fallback UEFI boot files')
         if Path('/sys/firmware/efi/efivars').is_dir():
             _task('Set MIPSdvr as the next boot option')
-            ch(['efibootmgr','--create','--disk',disk,'--part','1','--label','OpenTiVo','--loader','\\EFI\\OpenTiVo\\shimx64.efi'])
-            entries=subprocess.check_output(['chroot',str(target),'efibootmgr'],text=True);_log(entries.strip())
-            # New entries are first in BootOrder. Verify that entry's label
-            # before selecting it for the immediate reboot.
-            order=re.search(r'^BootOrder:\s*([0-9A-Fa-f]{4})',entries,re.M)
-            if order and re.search(r'^Boot'+order[1]+r'\*?\s+MIPSdvr\s*$',entries,re.M):ch(['efibootmgr','--bootnext',order[1]])
+            select_next_boot(target,ch,_log,['--disk',disk,'--part','1','--label','OpenTiVo','--loader','\\EFI\\OpenTiVo\\shimx64.efi'])
         stage('Preparing the first boot...',93)
         ch(['update-initramfs','-u','-k','all'],span=(93,98),expect=60,task='Build the installed-system boot image')
         ch(['update-grub'],span=(98,99),expect=15,task='Write the MIPSdvr boot menu')

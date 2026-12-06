@@ -51,6 +51,26 @@ OnDemand = importlib.reload(jellyfin_ondemand).OnDemand
 CHANNEL_PARTNER_BASE=0x70000000
 
 
+def guide_series_id(title, database=None):
+    """Episodic guide series id for an exact (case-insensitive) title, or None."""
+    import os,sqlite3
+    from pathlib import Path
+    title=' '.join(str(title or '').split())
+    if not title:return None
+    if database is None:
+        from setup_linux_translation import data_root
+        folder=data_root()/'linuxfs/runtime/db';link=folder/'PgDb.sqlite'
+        try:target=Path(os.readlink(link))
+        except OSError:target=link
+        database=folder/target.name
+    try:
+        db=sqlite3.connect(f'file:{database}?mode=ro',uri=True,timeout=2)
+        try:rows=db.execute('SELECT seriesId FROM series WHERE episodic=1 AND title=? COLLATE NOCASE ORDER BY seriesId DESC',(title,)).fetchall()
+        finally:db.close()
+    except sqlite3.Error:return None
+    return rows[0][0] if rows else None
+
+
 def channel_partner_ids(values):
     """Channel majors when every requested partner id is a recording channel."""
     if isinstance(values,str):values=[values]
@@ -802,6 +822,24 @@ class JellyfinMind:
             try:channels.name(item)
             except (OSError,ValueError,KeyError,TypeError):pass
         return rows
+
+    def adapt_request(self, kind, body):
+        """On Demand OnePass -> the guide series the native scheduler knows.
+
+        A OnePass created from an On Demand series page carries the Jellyfin
+        collection id, which the original scheduler rejects ("Unknown
+        collection."). When the guide has an episodic series with the same
+        title, subscribe to that series instead (Release54)."""
+        if kind!='subscribe':return None
+        source=body.get('idSetSource') or {}
+        if source.get('type')!='seasonPassSource':return None
+        numbers=self._numbers(source.get('collectionId'))
+        if len(numbers)!=1 or not self.on_demand.knows(f'tivo:cl.{numbers[0]}','tivo:cl.'):return None
+        item=self.on_demand.items.get(numbers[0]) or {}
+        series=guide_series_id(item.get('SeriesName') or item.get('Name'))
+        if series is None:return None
+        print(f'OPENTE3_ONEPASS_GUIDE_SERIES vod={numbers[0]} guide={series}',flush=True)
+        return {**body,'idSetSource':{**source,'collectionId':f'tivo:cl.{series}'}}
 
     def recording_channels(self):
         value=self.__dict__.get('_recording_channels')

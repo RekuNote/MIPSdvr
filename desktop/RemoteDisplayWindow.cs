@@ -110,7 +110,7 @@ public sealed class RemoteDisplayWindow : Window
   if(e.Key==Key.F11){e.Handled=true;ToggleFullScreen();return;}
   if(e.Key==Key.Escape&&fullScreen){e.Handled=true;ToggleFullScreen();return;}
   if(remote==null||Keyboard.Modifiers!=ModifierKeys.None)return;
-  string? key=e.Key switch{Key.Up=>"UP",Key.Down=>"DOWN",Key.Left=>"LEFT",Key.Right=>"RIGHT",Key.Enter=>"SELECT",Key.Escape=>"EXIT",Key.T=>"TIVO",Key.G=>"GUIDE",Key.I=>"INFO",Key.L=>"LIVETV",Key.P=>"PLAY",Key.Space=>"PAUSE",Key.X=>"FPSTOP",Key.F=>"FORWARD",Key.V=>"REVERSE",Key.S=>"REPLAY",Key.N=>"ADVANCE",Key.PageUp=>"CHANNELUP",Key.PageDown=>"CHANNELDOWN",_=>null};
+  string? key=e.Key switch{Key.Up=>"UP",Key.Down=>"DOWN",Key.Left=>"LEFT",Key.Right=>"RIGHT",Key.Enter=>"SELECT",Key.Escape=>"EXIT",Key.T=>"TIVO",Key.M=>"NOWSHOWING",Key.G=>"GUIDE",Key.I=>"INFO",Key.L=>"LIVETV",Key.P=>"PLAY",Key.Space=>"PAUSE",Key.X=>"FPSTOP",Key.F=>"FORWARD",Key.V=>"REVERSE",Key.S=>"REPLAY",Key.N=>"ADVANCE",Key.PageUp=>"CHANNELUP",Key.PageDown=>"CHANNELDOWN",_=>null};
   if(e.Key>=Key.D0&&e.Key<=Key.D9)key="NUM"+(e.Key-Key.D0);if(e.Key>=Key.NumPad0&&e.Key<=Key.NumPad9)key="NUM"+(e.Key-Key.NumPad0);
   if(key==null)return;e.Handled=true;if(!await remoteGate.WaitAsync(0))return;
   try{if(!closed)await remote(key);}

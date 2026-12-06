@@ -6,6 +6,7 @@ Before NPK starts: download each Jellyfin channel's logo as
 MIPSdvr-owned channels that have one. Channels without a Jellyfin logo keep a
 NULL logoIndex, so the guide shows the name as before.
 """
+import json
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -68,6 +69,14 @@ def prepare(data, source, entries):
         major = entry['number'][0] if entry.get('number') else None
         if major and entry.get('id'):
             jobs[major] = entry['id']
+    # Which channel each <major>.png was prepared for; a kept logo must still
+    # belong to the same channel after a lineup renumbering.
+    try:
+        owners = json.loads((folder / 'owners.json').read_text())
+        if not isinstance(owners, dict):
+            owners = {}
+    except (OSError, ValueError):
+        owners = {}
     originals = folder / 'original'
     originals.mkdir(exist_ok=True)
     with ThreadPoolExecutor(8) as pool:
@@ -79,8 +88,23 @@ def prepare(data, source, entries):
                 fit(originals / f'{major}.png', target)
             except (OSError, ValueError):
                 found[major] = False
-        if not found[major]:
+        # A failed fetch (Jellyfin rate-limits image requests) must not delete
+        # the logo already prepared for this channel number, or the guide shows
+        # names instead until a later boot fetches it again (Release54).
+        if (not found[major] and target.is_file() and not target.is_symlink()
+                and owners.get(str(major)) == jobs[major]):
+            found[major] = True
+        if found[major]:
+            owners[str(major)] = jobs[major]
+        else:
             target.unlink(missing_ok=True)
+            owners.pop(str(major), None)
+    try:
+        pending = folder / 'owners.json.tmp'
+        pending.write_text(json.dumps(owners, sort_keys=True))
+        pending.replace(folder / 'owners.json')
+    except OSError:
+        pass
     database = data / 'linuxfs/runtime/db/NpkDb.sqlite'
     if not database.is_file():
         return 0

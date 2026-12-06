@@ -132,7 +132,8 @@ class Backend:
                 db.execute('PRAGMA query_only=ON')
                 existing={(major,max(0,minor)) for major,minor in db.execute('SELECT majorNumber,minorNumber FROM CsChannel WHERE channelSourceId=1 AND (channelBits&256)!=0')}
         native_rf=(self.data/'native-tuners').is_file()
-        (folder/'import-channels.tcl').write_text(channel_script(entries,existing=existing,native_rf=native_rf))
+        logo_majors=[e['number'][0] for e in entries if (folder/'logos'/f"{e['number'][0]}.png").is_file()]
+        (folder/'import-channels.tcl').write_text(channel_script(entries,existing=existing,native_rf=native_rf,logo_majors=logo_majors))
         if native_rf:
             # First native playback can precede the post-UI lineup watcher.
             # Publish only the current authorized opaque channel identities;
