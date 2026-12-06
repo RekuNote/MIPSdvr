@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 52**
+**Latest public release: 0.1.5 · Release 53**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -291,4 +291,4 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **51**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **53**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
