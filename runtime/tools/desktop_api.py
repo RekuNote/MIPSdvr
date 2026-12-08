@@ -80,10 +80,12 @@ class Service:
         self.display=display if display is not None else Display(self.data)
         self.upload=threading.Lock();self.streams=threading.BoundedSemaphore(2)
         self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=4,thread_name_prefix='Desktop inventory')
-        self.cache={};self.lock=threading.Lock()
+        self.cache={};self.lock=threading.Lock();self.session=secrets.token_hex(8)
         try:machine=Path('/etc/machine-id').read_text().strip()
         except OSError:machine=str(Path(state).resolve())
         self.identity=uuid.uuid5(uuid.NAMESPACE_DNS,'opentivo:'+machine).hex
+        from multiroom import Rooms
+        self.rooms=Rooms(state,self.data,self.pc_libraries,self.identity,self.info)
     def version(self):
         if self.version_fn:return self.version_fn()
         from usb_updates import installed
@@ -95,7 +97,7 @@ class Service:
         from app_identity import dvr_name
         return dict(schema=1,id=self.identity,name=dvr_name(),version=self.version()['version'],
             api_port=PORT,pairing_required=True,platform='OpenTiVo',
-            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity'])
+            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms'])
     def query(self,key,action,empty):
         category=key[0]
         if hasattr(self.media,'generation'):key=(self.media.generation(),key)
@@ -167,6 +169,9 @@ class Service:
                 if not lan(self.client_address[0]):return self.reply(403,{'error':'Local network access only'},head)
                 parsed=urlsplit(self.path);path=parsed.path;query=parse_qs(parsed.query)
                 try:
+                    if path=='/native/rooms':
+                        if not self.local():return self.reply(403,{'error':'Local runtime action only'},head)
+                        return self.reply(200,service.rooms.status(),head)
                     if path.startswith('/native/pc-libraries'):
                         if not self.pc_native_local():return self.reply(403,{'error':'Local runtime action only'},head)
                         return self.pc_native(path,query,head)
@@ -246,6 +251,13 @@ class Service:
                 if not lan(self.client_address[0]):return self.reply(403,{'error':'Local network access only'})
                 path=urlsplit(self.path).path
                 try:
+                    if path=='/v1/rooms/ask':
+                        # Any box on the home network may ask; only a person
+                        # at this TiVo can answer.
+                        return self.reply(200,service.rooms.ask(self.body(),self.client_address[0]))
+                    if path=='/native/rooms/decide':
+                        if not self.local():return self.reply(403,{'error':'Local runtime action only'})
+                        row=self.body();return self.reply(200,{'ok':service.rooms.decide(row.get('key'),row.get('status'))})
                     action=re.fullmatch(r'/native/pc-libraries/tivoconnect/(stream|download)',path)
                     if action:
                         if not self.pc_native_local():return self.reply(403,{'error':'Local runtime action only'})
@@ -410,7 +422,7 @@ class Service:
                 return {'ok':True}
             def tivoconnect(self,path,query,head=False):
                 from desktop_library_tivoconnect import Shares
-                shares=Shares(service.pc_libraries)
+                shares=Shares(service.pc_libraries,service.rooms)
                 transfer=re.fullmatch(r'/TiVoConnect/OpenTiVo/([0-9a-f]{32})\.ts',path)
                 if transfer:
                     print('OPENTIVO_TIVOCONNECT transfer',self.command,transfer[1],flush=True)
@@ -429,7 +441,7 @@ class Service:
                     else:return self.reply(404,{'error':'Unsupported TiVoConnect command'},head)
                 except KeyError:return self.reply(404,{'error':'Unknown PC share'},head)
                 data=body.encode('utf-8')
-                self.send_response(200);self.send_header('Content-Type','text/xml; charset=utf-8')
+                self.send_response(200);self.send_header('X-MIPSdvr-Session',service.session);self.send_header('Content-Type','text/xml; charset=utf-8')
                 self.send_header('Content-Length',str(len(data)));self.end_headers()
                 if not head:self.wfile.write(data)
             def pc_transfer(self,identity,head=False):
@@ -575,6 +587,7 @@ def discovery(service,stop):
             parts=packet.decode('ascii',errors='ignore').strip().split()
             if len(parts)!=3 or parts[:2]!=['OPENTIVO_DISCOVER','1'] or not re.fullmatch('[A-Za-z0-9_-]{1,64}',parts[2]):continue
             server.sendto(json.dumps(dict(service.info(),nonce=parts[2])).encode(),peer)
+            service.rooms.searched_by(peer[0])
 
 
 class Server(ThreadingHTTPServer):
@@ -615,6 +628,8 @@ def main():
     service=Service();stop=threading.Event()
     os.environ['OPENTE3_TRANSPORT_STATUS_DIR']=str(private(STATE/'transport'))
     threading.Thread(target=discovery,args=(service,stop),name='Desktop discovery',daemon=True).start()
+    from multiroom import serve
+    media=serve(service.rooms,stop)
     with Server(('0.0.0.0',PORT),service.handler()) as server:
         from companion_lifetime import watch_release
         lifetime=watch_release(server)
@@ -622,6 +637,7 @@ def main():
         print('OPENTIVO_DESKTOP_READY',flush=True)
         try:server.serve_forever()
         finally:
+            if media:media.shutdown()
             lifetime.set();stop.set();service.pool.shutdown(wait=False,cancel_futures=True)
             service.activity.close()
 

@@ -1,10 +1,22 @@
 """Apply automatic login and select the appliance session from literal settings."""
-import subprocess
+import shutil,subprocess
 from pathlib import Path
 from debian_config import host_settings,read_settings
 
 def choose_session(config,desktop_once=False):
     return 'opente3' if not desktop_once and config.getboolean('startup','autoboot',fallback=False) else 'LXDE'
+
+def wifi_power(folder=Path('/etc/NetworkManager/conf.d'),network=Path('/sys/class/net'),run=subprocess.run):
+    """Keep Wi-Fi awake: with power saving a TV box misses the broadcasts that
+    other devices use to find it, and streams can stutter."""
+    target=folder/'60-mipsdvr-wifi.conf';text='[connection]\nwifi.powersave=2\n'
+    if not folder.is_dir() or target.exists() and target.read_text()==text:return False
+    target.write_text(text);target.chmod(0o644)
+    run(['nmcli','general','reload','conf'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    if shutil.which('iw'):
+        for device in network.glob('*/wireless'):run(['iw','dev',device.parent.name,'set','power_save','off'],check=False)
+    return True
+
 
 def main():
     from desktop_session import consume_request
@@ -23,6 +35,8 @@ def main():
         if not grub.exists() or grub.read_text()!=quiet:grub.write_text(quiet);changed=True
     elif grub.exists():grub.unlink();changed=True
     if changed and Path('/usr/sbin/update-grub').exists():subprocess.run(['/usr/sbin/update-grub'],check=True,stdout=subprocess.DEVNULL)
+    try:wifi_power()
+    except OSError:pass
     ssh=settings.getboolean('remote','ssh',fallback=True)
     subprocess.run(['systemctl','enable' if ssh else 'disable','ssh.service'],check=False,stdout=subprocess.DEVNULL)
     if not ssh:subprocess.run(['systemctl','stop','ssh.service'],check=False)

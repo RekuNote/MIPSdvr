@@ -1,5 +1,5 @@
 """Bounded local hardware actions for the installed MIPSdvr account."""
-import fcntl,json,os,pwd,re,socket,socketserver,stat,struct,subprocess,tempfile,threading,time
+import contextlib,fcntl,json,os,pwd,re,socket,socketserver,stat,struct,subprocess,tempfile,threading,time
 from pathlib import Path
 ROOT=Path('/run/opentivo-hardware')
 DATA=Path('/var/lib/opente3')
@@ -8,6 +8,23 @@ DATA=Path('/var/lib/opente3')
 def atomic(path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
     temporary=path.with_suffix('.new');temporary.write_text(json.dumps(value),encoding='utf-8');temporary.chmod(0o644);temporary.replace(path)
+
+
+@contextlib.contextmanager
+def foreground():
+    """The viewer is waiting: this low-priority service starts one helper first."""
+    from foreground_priority import low_end
+    thread=threading.get_native_id();nice=os.getpriority(os.PRIO_PROCESS,thread);raised=False
+    try:
+        os.setpriority(os.PRIO_PROCESS,thread,0)
+        if low_end():os.sched_setscheduler(thread,os.SCHED_RR,os.sched_param(2));raised=True
+    except OSError:pass
+    try:yield
+    finally:
+        try:
+            if raised:os.sched_setscheduler(thread,os.SCHED_OTHER,os.sched_param(0))
+            os.setpriority(os.PRIO_PROCESS,thread,nice)
+        except OSError:pass
 
 
 def system_leds(root=Path('/sys/class/leds')):
@@ -133,7 +150,7 @@ class Hardware:
                         view=json.loads((DATA/'viewer-session.json').read_text())
                         if not view.get('running') or view.get('session_id')!=lease:raise ValueError('Settings session changed')
                         if current_top(DATA)!=('atlas_settings:TvSettingsSettingsMenu',parent):raise ValueError('Settings parent changed')
-                        output=execute(path,timeout=8,session_id=lease)
+                        with foreground():output=execute(path,timeout=15,session_id=lease)
                         if 'OPENTE3_SETTINGS_SUBMENU_EVENT_SENT' not in output.splitlines():raise ValueError('Settings event was not sent')
                 except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError):
                     raise ValueError('Unable to open Settings submenu') from None
@@ -150,7 +167,7 @@ class Hardware:
 def request(action,**values):
     message=json.dumps(dict(action=action,**values)).encode()+b'\n'
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
-        connection.settimeout(12);connection.connect(str(ROOT/'control.sock'));connection.sendall(message)
+        connection.settimeout(25);connection.connect(str(ROOT/'control.sock'));connection.sendall(message)
         reply=b''
         while b'\n' not in reply:
             chunk=connection.recv(65536)

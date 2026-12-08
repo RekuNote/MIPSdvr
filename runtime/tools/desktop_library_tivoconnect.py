@@ -36,8 +36,16 @@ def container_url(path):
 
 
 class Shares:
-    def __init__(self, registry):
+    def __init__(self, registry, rooms=None):
         self.registry = registry
+        self.rooms = rooms
+
+    def waiting(self):
+        """Other MIPSdvr boxes that have not allowed this one yet."""
+        if self.rooms is None:
+            return {}
+        ready = {pc['id'] for pc in self.pcs()}
+        return {key: row for key, row in self.rooms.known().items() if key not in ready}
 
     # ---- data -----------------------------------------------------------
     def pcs(self):
@@ -66,8 +74,13 @@ class Shares:
         ('video', item)."""
         parts = [p for p in path.strip('/').split('/') if p]
         if not parts:
-            return ROOT_TITLE, [('share', pc['name'], pc['id'], None) for pc in self.pcs()]
+            return ROOT_TITLE, ([('share', pc['name'], pc['id'], None) for pc in self.pcs()] +
+                                [('share', row['name'], key, None) for key, row in self.waiting().items()])
         pc = parts[0]
+        if pc in self.waiting():
+            # Opening the box asks it; its owner answers on that TiVo Central.
+            name, rows = self.rooms.details(pc)
+            return name, [('folder', row, f'{pc}/{number}', None) for number, row in enumerate(rows)]
         name = next((p['name'] for p in self.pcs() if p['id'] == pc), None)
         if name is None:
             raise KeyError('Unknown PC share')
@@ -105,7 +118,7 @@ class Shares:
     # ---- XML ------------------------------------------------------------
     def video_xml(self, item):
         title = item.get('series_title') if item['type'] == 'Episode' and item.get('series_title') else item['title']
-        episode = item['title'] if item['type'] == 'Episode' else ''
+        episode = item['title'] if item['type'] == 'Episode' and item['title'] != title else ''
         captured = self.capture(item)
         details = [f'<Title>{x(title)}</Title>', f'<ContentType>video/x-tivo-mpeg</ContentType>',
                    f'<SourceFormat>video/x-tivo-mpeg</SourceFormat>',
@@ -194,7 +207,7 @@ class Shares:
         seconds = int(item.get('duration_seconds') or 0)
         duration = f'PT{seconds // 3600}H{seconds // 60 % 60}M{seconds % 60}S'
         episodic = 'true' if item['type'] == 'Episode' else 'false'
-        episode = x(item['title']) if item['type'] == 'Episode' else ''
+        episode = x(item['title']) if item['type'] == 'Episode' and item['title'] != title else ''
         return ('<?xml version="1.0" encoding="utf-8"?>\n'
                 '<TvBusMarshalledStruct:TvBusEnvelope xmlns:xs="http://www.w3.org/2001/XMLSchema-instance" '
                 'xmlns:TvBusMarshalledStruct="http://tivo.com/developer/xml/idl/TvBusMarshalledStruct" '

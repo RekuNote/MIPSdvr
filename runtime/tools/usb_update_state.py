@@ -6,6 +6,7 @@ ROOT=Path('/run/opentivo-update')
 ACTIVE={'validating','copying','preparing','installing','finalizing','restarting'}
 UPDATE_MIX='tivo:mx.2147482990'
 _confirmation_lock=threading.Lock()
+_room_tickets={}
 
 
 def support_installing():
@@ -35,18 +36,49 @@ def available(state=None):
 
 def gold_star():
     candidate=available()
-    if not candidate:return []
+    if not candidate:
+        # The same notice asks whether another box may browse My Shows.
+        from setup_linux_translation import data_root
+        from multiroom import question
+        asked=None if active() else question(data_root())
+        if not asked:return []
+        return [{'type':'uiElement','uiElementId':'tivo:ue.2147482990','displayName':asked[1],'displayRank':0,
+            'displayArea':'tivoCentralGoldStar','buttonType':'simpleRotatingAd','action':{'type':'mixUiAction','mixId':UPDATE_MIX}}]
     return [{'type':'uiElement','uiElementId':'tivo:ue.2147482990',
         'displayName':'USB Update: OpenTiVo '+candidate['version'],'displayRank':0,
         'displayArea':'tivoCentralGoldStar','buttonType':'simpleRotatingAd',
         'action':{'type':'mixUiAction','mixId':UPDATE_MIX}}]
 
 
+def prepare_room(data):
+    from multiroom import question,prompt
+    asked=None if active() else question(data)
+    if not asked:return False
+    nonce=secrets.token_hex(16);folder=Path(data)/'system-info'
+    with _confirmation_lock:
+        _room_tickets.clear();_room_tickets[nonce]=(asked[0],time.time()+300)
+        path=folder/'update-confirmation.tsv';temporary=path.with_suffix('.new')
+        temporary.write_text('\n'.join((nonce,*prompt(asked)))+'\n',encoding='utf-8');temporary.replace(path)
+    return True
+
+
+def decide_room(data,nonce,allow):
+    """True or False once a room question was answered, None for an update."""
+    with _confirmation_lock:
+        ticket=_room_tickets.pop(nonce,None)
+        if ticket is None:return None
+        (Path(data)/'system-info/update-confirmation.tsv').unlink(missing_ok=True)
+    if ticket[1]<time.time():return False
+    from multiroom import local
+    try:return bool(local('/decide',{'key':ticket[0],'status':'allowed' if allow else 'declined'}).get('ok'))
+    except (OSError,ValueError):return False
+
+
 def prepare_confirmation(data):
     """Prepare a short-lived native prompt, never an update request."""
-    if support_installing():return False
     candidate=available()
-    if not candidate:return False
+    if not candidate:return prepare_room(data)
+    if support_installing():return False
     identity=candidate.get('release_id','')
     if len(identity)!=64 or any(c not in '0123456789abcdef' for c in identity):return False
     nonce=secrets.token_hex(16)
@@ -67,6 +99,8 @@ def prepare_confirmation(data):
 
 
 def cancel_confirmation(data,nonce):
+    answered=decide_room(data,nonce,False)
+    if answered is not None:return answered
     with _confirmation_lock:
         pending=Path(data)/'usb-update-confirmation.json'
         try:ticket=json.loads(pending.read_text())
@@ -80,7 +114,10 @@ def cancel_confirmation(data,nonce):
 def request_start(data,nonce=None):
     # Only the confirmation button may create this marker. The ticket binds
     # consent to the exact release that was shown, not a subsequently inserted USB.
-    if not nonce or support_installing():return False
+    if not nonce:return False
+    answered=decide_room(data,nonce,True)
+    if answered is not None:return answered
+    if support_installing():return False
     with _confirmation_lock:
         pending=Path(data)/'usb-update-confirmation.json'
         try:ticket=json.loads(pending.read_text())

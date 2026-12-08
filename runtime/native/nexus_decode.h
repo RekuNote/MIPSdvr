@@ -30,6 +30,12 @@ static pthread_mutex_t decoder_lifecycle_lock=PTHREAD_MUTEX_INITIALIZER;
 #define OPENTE3_DECODER_PORT 11409
 #define OPENTE3_DECODER_STATUS_PORT 11410
 #endif
+/* A late reply closes the Playpump connection, and the picture then stays
+   frozen until the next keyframe. A busy two-core host needs well over 100 ms
+   to answer; a stopped decoder still refuses the connection at once. */
+#ifndef OPENTE3_DECODER_WAIT_MS
+#define OPENTE3_DECODER_WAIT_MS 1000
+#endif
 
 static int decoder_connect(void)
 {
@@ -39,12 +45,12 @@ static int decoder_connect(void)
  if(connect(fd,(struct sockaddr*)&host,sizeof host) && errno!=EINPROGRESS){close(fd);return -1;}
  struct pollfd ready={.fd=fd,.events=POLLOUT};
  int error=0;socklen_t size=sizeof error;
- if(poll(&ready,1,100)<=0 || getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&size) || error){close(fd);return -1;}
+ if(poll(&ready,1,OPENTE3_DECODER_WAIT_MS)<=0 || getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&size) || error){close(fd);return -1;}
  fcntl(fd,F_SETFL,fcntl(fd,F_GETFL)&~O_NONBLOCK);
  /* Header and compressed bytes are separate writes. Do not let Nagle's
     delayed-ACK interaction batch picture input across the user-mode network. */
  int no_delay=1;setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&no_delay,sizeof no_delay);
- struct timeval timeout={.tv_usec=100000};
+ struct timeval timeout={.tv_sec=OPENTE3_DECODER_WAIT_MS/1000,.tv_usec=OPENTE3_DECODER_WAIT_MS%1000*1000};
  setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
  setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);
  return fd;

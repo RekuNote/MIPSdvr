@@ -62,6 +62,7 @@ static const struct { const char *event, *path, *then; } opente3_events[] = {
     {"TvSettingsDisplayMenu:lights", "/control/host/lights", "opente3:reload"},
     {"TvSettingsRemoteAndDevice:Storage", "/control/host/storage", "opente3:reload"},
     {"TvSettingsRemoteAndDevice:Remote", "/control/host/remote", "opente3:reload"},
+    {"TvSettings:OpenTE3AudioOutput", "/control/host/audio", "opente3:reload"},
     {"TvSettings:OpenTE3", "/control/opente3/open", "TvSettings:Recording"},
     {"TvSettings:OpenTE3HideUnavailable", "/control/opente3/hide-unavailable", "global:back"},
     {"TvSettings:OpenTE3Refresh", "/control/opente3/refresh", NULL},

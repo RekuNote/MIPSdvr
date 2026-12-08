@@ -25,9 +25,10 @@ DEFAULTS={103:'UP',108:'DOWN',105:'LEFT',106:'RIGHT',28:'SELECT',352:'SELECT',10
 DEFAULTS.update({2+n:'NUM'+str(n+1) for n in range(9)});DEFAULTS[11]='NUM0'
 DEFAULTS.update({512+n:'NUM'+str(n) for n in range(10)})
 
-# Built-in receiver of Mac mini, iMac and MacBook (Linux hid-appleir). Its
-# firmware only passes on Apple Remote codes: Menu, the ring (volume, forward,
-# back), the centre button and Play/Pause.
+# Built-in receiver of Mac mini, iMac and MacBook. Linux's hid-appleir turns
+# only Apple Remote codes into keys: Menu, the ring (volume, forward, back),
+# the centre button and Play/Pause. The receiver itself also reports the NEC
+# codes of other remotes, which are read from its hidraw node (apple_nec).
 APPLE_IR={('05ac',product) for product in ('8240','8241','8242','8243','1440')}
 APPLE_DEFAULTS={139:'TIVO',115:'UP',114:'DOWN',159:'RIGHT',158:'LEFT',28:'SELECT',164:'PAUSE'}
 
@@ -137,6 +138,20 @@ def same_button(held,fingerprint):
     pair={held.split(':')[0],fingerprint.split(':')[0]}
     if pair!={'scan','rc5'}:return False
     return held.split(':')[1]==fingerprint.split(':')[1]
+def hidraw_node(sysfs):
+    """The raw HID node beside an input device of the same receiver."""
+    for entry in sorted((Path(sysfs).parent.parent/'hidraw').glob('hidraw*')):return '/dev/'+entry.name
+    return None
+def apple_nec(report):
+    """Binding code of another remote's button, from one receiver report.
+
+    A report is its ID (24-26 hex), two address bytes, the command and the
+    inverted command. Apple's own remotes (87 EE, low battery 87 E0) already
+    arrive as keys. The inverted byte rejects damaged codes.
+    """
+    if len(report)!=5 or report[0] not in (0x24,0x25,0x26) or report[1]==0x87 and report[2] in (0xee,0xe0):return None
+    if report[3]^report[4]!=0xff:return None
+    return 'nec:'+report[1:4].hex()
 def lirc_node(sysfs):
     match=re.search(r'(.*/rc/rc\d+)(/|$)',sysfs)
     if not match:return None
@@ -165,6 +180,7 @@ def receivers(base=Path('/sys/class/input')):
         identity=(vendor+':'+product+':'+name).strip(':')[:100]
         rows.append(dict(id=identity,name=name or 'USB IR receiver',path='/dev/input/'+event.name,
                          kind='rc' if is_rc else 'hid',sysfs=str(device.resolve()),
+                         apple=(vendor.lower(),product.lower()) in APPLE_IR,
                          defaults=APPLE_DEFAULTS if (vendor.lower(),product.lower()) in APPLE_IR else DEFAULTS))
     return rows
 
@@ -172,7 +188,7 @@ class InputLoop(threading.Thread):
     def __init__(self,account):
         super().__init__(name='Native USB IR input',daemon=True);self.account=account;self.devices={};self.remote=RemoteControl(31340,timeout=.2)
         self.last_scan=0;self.last_send=0;self.protocols=set();self.profile={};self.profile_at=0;self.holds={};self.last_press=0
-        self.lirc={};self.raw_pending=[];self.last_decoded={};self.clipped_frames={};self.raw_whole={};self.raw_noisy={}
+        self.apple={};self.lirc={};self.raw_pending=[];self.last_decoded={};self.clipped_frames={};self.raw_whole={};self.raw_noisy={}
     def focused(self):
         marker=root()/'viewer-input-active'
         try:return time.time()-marker.stat().st_mtime<1.5 and marker.read_text().strip()=='1'
@@ -187,10 +203,23 @@ class InputLoop(threading.Thread):
         except OSError:pass
         if row.get('kind')=='rc':self.protocols.clear()
         self.clipped_frames.pop(path,None)
-        raw=self.lirc.pop(path,None)
-        if raw:
+        for raw in (self.lirc.pop(path,None),self.apple.pop(path,None)):
+            if not raw:continue
             try:os.close(raw[0])
             except OSError:pass
+    def open_apple(self,path,row):
+        node=hidraw_node(row.get('sysfs',''))
+        if not node:return
+        try:self.apple[path]=(os.open(node,os.O_RDONLY|os.O_NONBLOCK),row)
+        except OSError:pass
+    def read_apple(self,values):
+        # One read returns one report.
+        for _ in range(16):
+            try:report=os.read(values[0],64)
+            except OSError:return
+            if not report:return
+            code=apple_nec(report)
+            if code:self.key(values[1],set(),None,0,1,code)
     def open_raw(self,path,row):
         node=lirc_node(row.get('sysfs',''))
         if not node:return
@@ -289,6 +318,7 @@ class InputLoop(threading.Thread):
                 fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK);fcntl.ioctl(fd,GRAB,1)
                 self.devices[path]=[fd,row,set(),None,False,False]
                 if row['kind']=='rc':self.protocols.clear();self.open_raw(path,row)
+                elif row.get('apple'):self.open_apple(path,row)
             except OSError:
                 if fd is not None:
                     try:os.close(fd)
@@ -369,12 +399,14 @@ class InputLoop(threading.Thread):
                 except OSError:pass
             by_fd={values[0]:values for values in self.devices.values()}
             raw_fd={values[0]:values for values in self.lirc.values()}
+            apple_fd={values[0]:values for values in self.apple.values()}
             if not by_fd:time.sleep(.2);continue
-            try:ready,_,_=select.select(list(by_fd)+list(raw_fd),[],[],.05)
+            try:ready,_,_=select.select([*by_fd,*raw_fd,*apple_fd],[],[],.05)
             except OSError:continue
             now=time.monotonic()
             for fd in ready:
                 if fd in raw_fd:self.read_raw(raw_fd[fd],now);continue
+                if fd in apple_fd:self.read_apple(apple_fd[fd]);continue
                 values=by_fd[fd];_,row,held,scan=values[:4]
                 try:raw=os.read(fd,EVENT.size*64)
                 except OSError:

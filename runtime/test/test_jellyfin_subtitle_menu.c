@@ -78,6 +78,12 @@ int main(void)
     model[4]=SUBTITLE_ID_BASE+7;assert(selected_subtitle(widget,model)==0);expect_choice(0,7);
     assert(set_subtitle(widget,1)==0);expect_choice(1,7);
     assert(!stock_set_calls&&!stock_selected_calls);
+    /* The Track row starts on its own entry for the saved track. */
+    int first[5]={0},second[5]={0},copy[5]={0};void *rows[]={first,second};
+    first[4]=SUBTITLE_ID_BASE+3;second[4]=copy[4]=SUBTITLE_ID_BASE+7;
+    assert(subtitle_list_entry(rows,2,copy)==second);
+    copy[4]=SUBTITLE_ID_BASE+9;assert(subtitle_list_entry(rows,2,copy)==copy);
+    assert(subtitle_list_entry(NULL,0,copy)==copy);
     rename_failure=1;set_subtitle(widget,0);expect_choice(1,7);rename_failure=0;
     write_failure=1;set_subtitle(widget,0);expect_choice(1,7);write_failure=0;
     model[4]=SUBTITLE_ID_BASE+8;assert(selected_subtitle(widget,model)==79);assert(stock_selected_calls==1);

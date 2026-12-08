@@ -76,12 +76,15 @@ def shares(port):
     try:
         request = urllib.request.Request(url, headers={'Host': f'127.0.0.1:{port}'})
         with urllib.request.urlopen(request, timeout=10) as response:
+            # The firmware forgets a server whose companion restarted, even
+            # when its shares are the same again: announce it anew then.
+            session = response.headers.get('X-MIPSdvr-Session', '')
             body = response.read(256 * 1024)
     except OSError:
         return None
     if b'<Item>' not in body:
         return None
-    return hashlib.sha256(body).hexdigest()
+    return hashlib.sha256(session.encode() + body).hexdigest()
 
 
 def beacon(port):

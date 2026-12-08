@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from art_crop import crop_4x3,ranked_browse_crop,VERSION
+from art_crop import crop_4x3,ranked_browse_crop,VERSION,LOW_END
 from urllib.error import HTTPError
 from urllib.parse import urljoin,urlsplit
 from urllib.request import Request, urlopen,build_opener,HTTPRedirectHandler
@@ -466,7 +466,8 @@ class Artwork:
                             else:
                                 candidate=crop_4x3(candidate,title,focus_title=focus_title);rank=(False,-1.0,0.0)
                             if best is None or rank>best[0]:best=(rank,candidate)
-                            if rank[0] and rank[1]>=-.12:break
+                            # Without title detection there is nothing to compare.
+                            if LOW_END or rank[0] and rank[1]>=-.12:break
                         except (OSError,ValueError):continue
                     if best is None:continue
                     data=best[1]

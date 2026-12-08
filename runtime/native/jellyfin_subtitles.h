@@ -96,6 +96,30 @@ static void *current_subtitle(void **out,void *pool,void **listener)
     int index;if(!subtitle_count())return original_current_subtitle(out,pool,listener);
     subtitle_selection(&index);return subtitle_language_model(out,pool,SUBTITLE_ID_BASE+index);
 }
+/* The Track row finds its starting entry by object, not by value: stock
+   language strings are shared objects. Ours are built for each list, so hand
+   the row its own entry for the saved track or it stays on the first one. */
+static void *subtitle_list_entry(void **rows,int count,void *item)
+{
+    for(int i=0;rows && item && i<count;i++)
+        if(rows[i] && ((int*)rows[i])[4]==((int*)item)[4])return rows[i];
+    return item;
+}
+static void (*original_subtitle_value)(void*,void**);
+static void subtitle_value(void *area,void **item)
+{
+    if(!item || !*item || !subtitle_count()){original_subtitle_value(area,item);return;}
+    void *document=*(void**)((uint8_t*)area+288);
+    void *line=document?*(void**)((uint8_t*)document+120):NULL;
+    void *field=line?*(void**)((uint8_t*)line+332):NULL;
+    void *list=field?*(void**)((uint8_t*)field+392):NULL;
+    void *entry=*item;
+    if(list){
+        int (*size)(void*)=*(int(**)(void*))(*(uint8_t**)list+44);
+        entry=subtitle_list_entry(*(void***)((uint8_t*)list+44),size(list),*item);
+    }
+    original_subtitle_value(area,&entry);
+}
 static int (*original_subtitle_state)(void*),(*original_subtitle_layout)(void*);
 static int (*original_subtitle_on)(void*);
 static int (*original_subtitle_available)(void*);
@@ -225,6 +249,7 @@ __attribute__((constructor)) static void install_jellyfin_subtitles(void)
         {"_ZNK27TvIconWellClosedCaptionItem29GetAlternateSubtitleLanguagesER3refI24TvNpkAvailableStreamsTmkER11TmkIntArrayI17TvNpkLanguageCodeE",0x15b8618,(uintptr_t)subtitle_languages,(void**)&original_subtitle_languages},
         {"_ZN18TvPresentationUtil21GetLanguageCodeStringEP10TmkMempooll",0x23977d0,(uintptr_t)subtitle_language_model,(void**)&original_language_model},
         {"_ZN18TvPresentationUtil23GetCurrentSubtitleValueEP10TmkMempoolR3refI27TvVideoOutputListenerClientE",0x23a13c4,(uintptr_t)current_subtitle,(void**)&original_current_subtitle},
+        {"_ZN20TvBannerSubtitleArea15SetCurrentValueER3refI27TvModelListOfStringsItemIntE",0x15ed804,(uintptr_t)subtitle_value,(void**)&original_subtitle_value},
         {"_ZN27TvIconWellClosedCaptionItem23GetCurrentSubtitleStateEv",0x15b4590,(uintptr_t)subtitle_state,(void**)&original_subtitle_state},
         {"_ZNK27TvIconWellClosedCaptionItem23IsClosedCaptionTurnedOnEv",0x15b4440,(uintptr_t)subtitle_on,(void**)&original_subtitle_on},
         {"_ZNK27TvIconWellClosedCaptionItem24FDisplayMultitrackLayoutEv",0x15b47ac,(uintptr_t)subtitle_layout,(void**)&original_subtitle_layout},

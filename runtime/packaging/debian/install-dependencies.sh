@@ -32,8 +32,9 @@ fi
 python3 -c 'import av; import PIL; import tkinter'
 python3 "$checker" mark
 if [ "${OPENTIVO_DEPENDENCIES_NO_SERVICE_START:-0}" != 1 ]; then
-    systemctl enable ssh.service avahi-daemon.service opente3-ssh-lan.service
+    # debian_boot_config.py turns SSH on or off from the owner's setting.
+    systemctl enable avahi-daemon.service opente3-ssh-lan.service
     if [ -d /run/systemd/system ]; then
-        systemctl start opente3-ssh-lan.service ssh.service avahi-daemon.service
+        systemctl start opente3-ssh-lan.service avahi-daemon.service
     fi
 fi

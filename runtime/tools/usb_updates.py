@@ -279,8 +279,10 @@ def prepare_dependencies(app):
     subprocess.run([sys.executable,str(checker),'check'],check=True)
 
 
-def wait_healthy(previous_session,timeout=600):
-    """Require a stable new native Central, independently of channel availability."""
+def wait_healthy(previous_session,timeout=1200):
+    """Require a stable new native Central, independently of channel availability.
+
+    An older dual-core machine can need about 14 minutes to reach it."""
     deadline=time.monotonic()+timeout
     candidate=None;since=None;seen_central=False;observed_at=None
     while time.monotonic()<deadline:

@@ -28,6 +28,7 @@ class BookmarkProjectionTest(unittest.TestCase):
         self.assertEqual(row['image'], IMAGES)
         self.assertEqual(row['collectionForCollectionId']['description'], 'Four couples gather for dinner.')
         self.assertEqual(row['levelOfDetail'], 'medium')
+        self.assertEqual(row['attribute'], ['movie'])  # the pane's only film check
         self.assertFalse(row['isFolder'])
 
     def test_series_bookmark_keeps_folder_shape_and_gains_images(self):

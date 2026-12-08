@@ -97,6 +97,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
     output.parent.mkdir(parents=True, exist_ok=True)
     source = None
     stamp = None
+    roles = None
     generation = 0
     owners=NativeDrawOwners()
     startup=None
@@ -159,6 +160,12 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                                 from vm_framebuffer import VmFramebuffer
                                 source = VmFramebuffer(session)
                             stamp = current
+                        if current != roles:
+                            # Keep these after a missed draw in the same session:
+                            # re-reading a long boot log took longer than the
+                            # producer holds a frame, so every later draw was
+                            # missed too and the screen stayed black.
+                            roles = current
                             owners=NativeDrawOwners()
                             from startup_frames import StartupFrames
                             startup=StartupFrames(session.get('first_run',False)) if session.get('hold_boot_frame') else None

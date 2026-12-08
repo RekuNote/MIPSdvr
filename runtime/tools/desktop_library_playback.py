@@ -33,7 +33,9 @@ class Client:
                                    self.bridge.media_url(self.identity,'file')],capture_output=True,timeout=15)
             if result.returncode or len(result.stdout)>1024*1024:raise ValueError('The PC media file could not be inspected')
             raw=json.loads(result.stdout)
-            duration=float((raw.get('format') or {}).get('duration') or item.get('duration_seconds') or 0)
+            listed=item.get('duration_seconds') if item.get('container')=='ts' else 0
+            # A recording in several parts has gaps in its own clock.
+            duration=float(listed or (raw.get('format') or {}).get('duration') or item.get('duration_seconds') or 0)
             if not math.isfinite(duration) or not 0<duration<=7*86400:raise ValueError('The PC media has no valid duration')
             streams=[];default=-1
             for stream in (raw.get('streams') or [])[:64]:
@@ -52,6 +54,7 @@ class Client:
                 streams.append(value)
             if not any(s['Type']=='Video' for s in streams):raise ValueError('The PC item has no video stream')
             media=dict(Id=self.identity,RunTimeTicks=int(duration*10000000),MediaStreams=streams,DefaultSubtitleStreamIndex=default)
+            if item.get('container')=='ts':media['Container']='ts'
             with _lock:
                 _probes[key]=(time.monotonic(),media);_probes.move_to_end(key)
                 while len(_probes)>256:_probes.popitem(last=False)

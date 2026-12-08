@@ -11,6 +11,7 @@ struct SubtitleFeedbackOps {
     void (*playback_dispatch)(void*,void*);
     int (*caption_select)(void*);
     int (*tracks)(void);
+    int (*area_in_focus)(void*);
     const void *banner_vtable,*caption_vtable;
 };
 static struct SubtitleFeedbackOps subtitle_feedback_ops;
@@ -35,8 +36,14 @@ static int subtitle_feedback_caption_select(void *self)
     int available=subtitle_feedback_key && subtitle_feedback_ops.tracks &&
         subtitle_feedback_ops.tracks()>0;
     int handled=subtitle_feedback_ops.caption_select(self);
-    /* Opening the native multitrack panel does not yet write a track choice.
-     * An actual write callback records its own success/failure above. */
+    /* The banner sees SELECT before the focused control does. With the track
+     * panel focused, this same key still has to reach its "Turn Closed
+     * Captioning ON/OFF" button or track row, which consume it themselves.
+     * Consuming it here left that button dead. */
+    void *area;memcpy(&area,(uint8_t*)self+48,sizeof area);
+    if(area && subtitle_feedback_ops.area_in_focus &&
+       subtitle_feedback_ops.area_in_focus(area))return handled;
+    /* An actual write callback records its own success/failure above. */
     if(available && !subtitle_feedback_attempt && handled)
         subtitle_feedback_result(1);
     return handled;
@@ -84,7 +91,8 @@ static void install_subtitle_feedback(void)
         {"_ZN10TvIconWell15GetSelectedItemEv",0x15b0e74,(void**)&subtitle_feedback_ops.selected_item},
         {"_ZN10TvWatchVod16DispatchKeyEventEP10SiKeyEvent",0xe691f8,(void**)&subtitle_feedback_ops.vod_dispatch},
         {"_ZN21TvVideoPlaybackScreen16DispatchKeyEventEP10SiKeyEvent",0x1530668,(void**)&subtitle_feedback_ops.playback_dispatch},
-        {"_ZN27TvIconWellClosedCaptionItem8OnSelectEv",0x15bd378,(void**)&subtitle_feedback_ops.caption_select}
+        {"_ZN27TvIconWellClosedCaptionItem8OnSelectEv",0x15bd378,(void**)&subtitle_feedback_ops.caption_select},
+        {"_ZN20TvBannerSubtitleArea9IsInFocusEv",0x15ed310,(void**)&subtitle_feedback_ops.area_in_focus}
     };
     for(unsigned i=0;i<sizeof methods/sizeof *methods;i++) {
         if((uintptr_t)dlsym(RTLD_DEFAULT,methods[i].name)!=methods[i].address)return;

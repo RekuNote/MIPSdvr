@@ -47,4 +47,13 @@ class Permission(unittest.TestCase):
         self.assertFalse(self.allowed({},{'Type':'Movie','Id':'d'*32}));self.assertFalse(self.allowed({},{'Type':'Series','Id':KEY}))
         with self.assertRaises(ValueError):self.allowed({},ValueError('HTTP 404'))
 
+class SecondOpening(unittest.TestCase):
+    def test_only_an_immediate_repeat_is_declined(self):
+        gateway=MediaGateway.__new__(MediaGateway);gateway.lock=threading.Lock();request=object();ask=gateway.already_opening
+        self.assertFalse(ask(KEY,None));gateway.opened(KEY,0,request)
+        self.assertTrue(ask(KEY,'bytes=0-'));self.assertTrue(ask(KEY,None));self.assertFalse(ask('d'*32,'bytes=0-'))
+        self.assertFalse(ask(KEY,'bytes=40000000-'));self.assertFalse(ask(KEY,'nonsense'))
+        gateway.forget_opening(object());self.assertTrue(ask(KEY,None));gateway.OPENING_SECONDS=0;self.assertFalse(ask(KEY,None))
+        del gateway.OPENING_SECONDS;gateway.forget_opening(request);self.assertFalse(ask(KEY,None))
+
 if __name__=='__main__':unittest.main()

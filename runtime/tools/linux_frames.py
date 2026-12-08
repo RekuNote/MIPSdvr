@@ -45,7 +45,9 @@ class FrameServer:
                     pixels,width,height,generation=frame
                     with self.encode_lock:
                         if self.encoded is None or self.encoded[0]!=generation:
-                            self.encoded=(generation,zlib.compress(pixels,1))
+                            # Local only, so store rather than compress: level 1
+                            # cost a slow machine over 100 ms for each menu draw.
+                            self.encoded=(generation,zlib.compress(pixels,0))
                         compressed=self.encoded[1]
                     connection.sendall(HEADER.pack(b'OTLF',1,width,height,generation,len(compressed),len(pixels))+compressed)
             except (OSError,ValueError,ConnectionError):return

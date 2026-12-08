@@ -93,7 +93,7 @@ class Tracks:
                 # film has claimed the native player. Do not replace its menu.
                 self.choice=(False,-1);return
             rows=[identity]
-            for stream in self.subtitles:
+            for stream in self.menu_order():
                 title=subtitle_title(stream)
                 rows.append(str(int(stream['Index']))+'\t'+title)
             _write(directory/'opente3-vod-subtitle-tracks.tsv','\n'.join(rows)+'\n')
@@ -124,7 +124,10 @@ class Tracks:
                 default=media_source.get('DefaultSubtitleStreamIndex',-1)
                 if default is None:default=-1
                 found=any(int(s['Index'])==int(default) for s in self.subtitles)
-                index=int(default) if found else int(self.subtitles[0]['Index']) if self.subtitles else -1
+                # Off, but ready with the track a viewer most likely wants. The
+                # first one can be "Forced - Czech": on, yet nothing to see.
+                order=self.menu_order()
+                index=int(default) if found else int(order[0]['Index']) if order else -1
                 _write(state,f'{identity} {int(found)} {index}\n')
         self.choice=selection(identity)
 
@@ -167,6 +170,18 @@ class Tracks:
             pending.write_bytes(data);pending.chmod(0o600);pending.replace(target)
         return target,stream
 
+    def menu_order(self):
+        """English first and forced tracks last. The menu starts on the first."""
+        from playable_formats import english
+        return sorted(self.subtitles,key=lambda s:(bool(s.get('IsForced')),not english(s)))
+
+    def current_choice(self):return selection(self.identity)
+
+    def prepare(self,choice):
+        """Fetch the chosen text subtitles before the film has to restart."""
+        enabled,index=choice
+        if enabled and any(int(s['Index'])==index for s in self.subtitles):self.subtitle_path(index)
+
     def video_options(self,start_ms):
         enabled,index=self.choice
         if not enabled or not any(int(s['Index'])==index for s in self.subtitles):return ['-c:v','copy']
@@ -187,10 +202,12 @@ class Tracks:
                     if any(c in str(fonts) for c in "':,;[]\\"):raise ValueError('Unsafe subtitle font path')
                     subtitle_filter+=f':fontsdir={fonts}'
                 subtitle_filter+=f":force_style='{style}'"
-            graph=f'setpts=PTS+{offset}/TB,{subtitle_filter},setpts=PTS-{offset}/TB'
+            # TiVo's screen is 1280x720. Drawing on and encoding a 1080p film
+            # took more than one processor core and made playback uneven.
+            graph=f"scale=w='min(1280,iw)':h=-2,setpts=PTS+{offset}/TB,{subtitle_filter},setpts=PTS-{offset}/TB"
             filters=['-vf',graph]
         elif not stream.get('IsExternal'):
-            filters=['-filter_complex',f'[0:v:0][0:{index}]overlay=eof_action=pass[v]','-map','[v]']
+            filters=['-filter_complex',f"[0:v:0][0:{index}]overlay=eof_action=pass,scale=w='min(1280,iw)':h=-2[v]",'-map','[v]']
         else:raise ValueError('External bitmap subtitle requires a supported sidecar decoder')
-        return [*filters,'-c:v','libx264','-preset','veryfast','-crf','20','-tune','zerolatency',
-                '-threads','2','-filter_threads','2','-g','50','-bf','0','-pix_fmt','yuv420p']
+        return [*filters,'-c:v','libx264','-preset','superfast','-crf','20','-tune','zerolatency',
+                '-threads','4','-filter_threads','2','-g','50','-bf','0','-pix_fmt','yuv420p']

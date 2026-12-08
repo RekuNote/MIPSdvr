@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 54**
+**Latest public release: 0.1.5 · Release 55**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
 
@@ -18,7 +18,7 @@ Jellyfin supplies the content:
 | Browse TV & Movies / On Demand | Movies and series available to your selected Jellyfin accounts and libraries |
 | My Shows | Native DVR recordings, explicitly completed local Jellyfin downloads and bookmarks you choose to add |
 | Music & Photos | Jellyfin music/photos and enabled PC shares |
-| My Shows → Devices | Videos shared by your PCs |
+| My Shows → Devices | Recordings on your other MIPSdvr boxes and videos shared by your PCs |
 
 The appliance boots into the original television interface. Jellyfin remains necessary for incoming live streams, recording those streams, new guide data and remote On Demand playback. Completed recordings and downloaded copies are stored locally. Plex support is planned alongside existing Jellyfin support.
 
@@ -54,7 +54,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 54 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 55 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -83,6 +83,10 @@ Build 53 fixes new installations staying on **Almost there**: the original setup
 Build 54 puts **Download** under **Get this show**, directly below **Watch now**, and names each download option by its version (for example "Download 1080p / TS / 3.5 GB"). It also lets On Demand series such as **Adventure Time** get a working OnePass, keeps channel logos when a logo download fails, hides channels with dead streams sooner, and fixes a restart loop that could follow a firmware reboot.
 
 Build 54 also starts the installer on computers with 4 GB of memory by running it from the USB drive, shows progress while it prepares, and adds a boot entry for computers whose screen stays black. New installations include a faster driver for many Broadcom Wi-Fi adapters and keep the clock correct. Build 54 also removes an SSH key that earlier releases added to every installation; update existing systems to remove it.
+
+Build 55 adds multi-room viewing between MIPSdvr boxes, plays more film formats and DVD images, continues a film by itself after its server breaks off, and fixes rewind, fast-forward and the closed captions button in films. It also runs much better on older two-core computers.
+
+New installations start with SSH off. To use it, set `ssh = true` under `[remote]` in `~/.config/opente3/settings.ini` and restart. Existing systems keep their setting.
 
 ### USB partition mode
 
@@ -187,7 +191,9 @@ Jellyfin music/photos and enabled Desktop shares appear in the original Music & 
 
 Music uses the original TiVo music player, whose full-screen black background is normal. **Info** opens the track banner during supported playback.
 
-Videos shared from a PC appear under **My Shows → Devices**. Browse that PC and use **Transfer** to copy a supported video into My Shows. Direct streaming from that original Devices menu is not offered by this path. Keep Desktop running on the sharing PC while using its libraries.
+Videos shared from a PC appear under **My Shows → Devices**. Browse that PC, then use **Play** to watch a video or **Transfer** to copy a supported video into My Shows. Keep Desktop running on the sharing PC while you use it.
+
+Other MIPSdvr boxes on the same home network appear there too, without any setup. Opening one asks for access, and the question appears on that box's TiVo Central as **Allow (name)?**. Until somebody chooses **Allow** there, only its name and version are visible. After that you can list and play its finished recordings, or transfer them. Access works in one direction, can be changed under **Settings → Remote Control Setup → Multi-Room Access**, and never allows changing or deleting recordings. Both boxes need build 55 or later.
 
 ## Applications
 
@@ -275,7 +281,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 54. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 55. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
@@ -295,4 +301,4 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **54**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **55**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.

@@ -233,7 +233,7 @@ proc importStation {identity major minor callsign programmes} {
 '''
 
 
-def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers=None,start=None):
+def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers=None,start=None,budget=None,first=(),skip=None):
     if not 1<=hours<=8 or not 1<=limit<=1000:
         raise ValueError('Native guide import needs 1–8 hours and at most 1000 channels')
     channels=[]
@@ -278,7 +278,9 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
     quality=quality_read()
     lines=[PROCEDURES,GENRE_PROCEDURES,
            'if {[catch {set genreReady [opente3BootstrapGenres]}]} {puts "OPENTE3_NATIVE_GENRE_BOOTSTRAP ready=0 failed=1"} elseif {!$genreReady} {puts "OPENTE3_NATIVE_GENRE_BOOTSTRAP ready=0 foreign=1"}']
-    count=0;active=[]
+    if budget:lines.append(f'set importDeadline [expr {{[clock seconds]+{int(budget)}}}]')
+    if first:entries=sorted(entries,key=lambda e:(e['number'][0] not in first,e['number']))
+    count=0;active=[];records={}
     now_ts=int(now.timestamp())
     for entry in entries:
         items=[]
@@ -292,8 +294,7 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
         # The leading hour is kept for the guide grid, but a station whose
         # listings have all ended has nothing current to import.
         if not any(end>now_ts for _,_,end in items):continue
-        active.append(entry)
-        lines.append('set programmes {}')
+        programmes=[]
         for item,begin,end in items:
             key=uuid.UUID(item['Id']).hex
             year=movie_year(item)
@@ -302,17 +303,21 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
             showing_bits=4096 if high_definition else 0
             series=series_identity(item,providers[entry['id']])
             series_fields=' '.join(text(value) for value in series) if series else '{} {} {}'
-            lines.append(f'lappend programmes [list {key} {begin} {end} '+text(item['Name'])+' '+
+            programmes.append((begin,end,f'lappend programmes [list {key} {begin} {end} '+text(item['Name'])+' '+
                 text(item.get('EpisodeTitle'))+' '+text(item.get('Overview'))+
                 f' {int(not item.get("IsMovie",False))} {int(bool(item.get("IsLive")))} {int(year)} {showing_bits} {series_fields} '+
-                '[list '+' '.join(map(str,programme_labels(item)))+']]')
-            count+=1
+                '[list '+' '.join(map(str,programme_labels(item)))+']]'))
         major,minor=entry['number']
-        lines.append(f'importStation {entry["id"]} {major} {minor or -1} '+text(entry['name'])+' $programmes')
+        # (begin, end, exact import line): the refresher compares these.
+        if skip is not None and skip(major,programmes):continue
+        active.append(entry);records[major]=programmes;count+=len(programmes)
+        lines.append('set programmes {}');lines.extend(line for _,_,line in programmes)
+        station=f'importStation {entry["id"]} {major} {minor or -1} '+text(entry['name'])+' $programmes'
+        lines.append('if {[clock seconds]<$importDeadline} {'+station+'}' if budget else station)
     lines += ['dbclose $db','npk close','pg close',
               'puts "OPENTE3_NATIVE_EPG_COMPLETE stations=$stations programmes=$imported"','flush stdout','exit']
     output.write_text('\n'.join(lines)+'\n',encoding='ascii')
-    return {'channels':len(active),'programmes':count,'hours':hours,'numbers':[e['number'][0] for e in active]}
+    return {'channels':len(active),'programmes':count,'hours':hours,'numbers':[e['number'][0] for e in active],'records':records}
 
 
 if __name__=='__main__':

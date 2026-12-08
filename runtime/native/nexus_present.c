@@ -115,7 +115,8 @@ static void publish_pixels(uint32_t offset, uint32_t pitch, uint32_t width, uint
             opente3_present_diagnostic(OTV_PRESENT_SOCKET_FAIL,boundary,(uint32_t)errno,sequence,0);
             goto done;
         }
-        struct timeval timeout = {0, 100000};
+        /* A busy two-core host can need several hundred milliseconds. */
+        struct timeval timeout = {0, 500000};
         setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
         struct sockaddr_in host = {.sin_family=AF_INET, .sin_port=htons(11404)};

@@ -239,7 +239,7 @@ HDMI-5 connected
         result=subprocess.CompletedProcess([],0,'HDMI-7 connected\n audio: auto\n  supported: auto, on\n','')
         with patch.object(display.subprocess,'run',return_value=result) as runner:
             display.enable_hdmi_audio()
-        self.assertEqual([call.args[0] for call in runner.call_args_list],[['xrandr','--prop'],['xrandr','--output','HDMI-7','--set','audio','on']])
+        self.assertEqual([call.args[0] for call in runner.call_args_list],[['xrandr','--current','--prop'],['xrandr','--output','HDMI-7','--set','audio','on']])
         result.stdout=result.stdout.replace('audio: auto','audio: on')
         with patch.object(display.subprocess,'run',return_value=result) as runner:
             display.enable_hdmi_audio()

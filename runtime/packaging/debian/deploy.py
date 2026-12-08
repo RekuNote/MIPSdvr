@@ -247,6 +247,7 @@ Environment=PYTHONUNBUFFERED=1
 ExecStartPre=/usr/bin/python3 /opt/opente3/project/tools/runtime_dependencies.py prepare-adapters
 ExecStartPre=/usr/bin/python3 /opt/opente3/project/tools/runtime_dependencies.py check
 ExecStart=/usr/bin/python3 /opt/opente3/project/tools/debian_runtime.py
+CPUWeight=400
 Restart=always
 RestartSec=10
 KillMode=mixed
@@ -349,11 +350,12 @@ Connection settings are stored privately in {config}.
 Settings > OpenTiVo > Reboot to Linux Desktop opens this desktop for one
 boot. Normal OpenTiVo autoboot resumes on the following reboot.
 F11 toggles fullscreen; Alt+F4 closes
-the viewer while leaving the translation service available over SSH.
+the viewer while the translation service keeps running.
 
-SSH: {account.pw_name}@<this device's LAN address> (port 22).
-Use this Linux user's password or the project SSH key. Find the address
-with hostname -I. Local IPv4, link-local and IPv6 ULA connections are allowed.
+SSH is off on new installations. To use it, set ssh = true under [remote]
+in the settings file above and restart. Then connect to
+{account.pw_name}@<this device's LAN address> (port 22) with this Linux user's
+password. Find the address with hostname -I. Local IPv4, link-local and IPv6 ULA connections are allowed.
 No router port forwarding has been configured.
 
 MIPSdvr preserves the original MIPS firmware and uses QEMU user-mode JIT

@@ -117,6 +117,17 @@ class NativeRecordingMetadata:
         rows=[row for row in rows if isinstance(row,dict) and row.get('type')=='recording' and self.native_item(row)]
         with self.recording_lock:
             self.recordings=OrderedDict((row['recordingId'],dict(row)) for row in rows)
+        self._publish_recordings(rows)
+
+    def _publish_recordings(self, rows):
+        """Titles for other boxes in the home that may browse My Shows."""
+        fields=('title','subtitle','description','collectionType','movieYear','seasonNumber','episodeNum')
+        value={str(row['recordingId']).rsplit('.',1)[-1]:{key:row[key] for key in fields if row.get(key)} for row in rows}
+        path=self.root/'jellyfin/native-recordings.json';text=json.dumps(value,sort_keys=True)
+        try:
+            if path.exists() and path.read_text()==text:return
+            pending=path.with_suffix('.tmp');pending.write_text(text);pending.chmod(0o600);pending.replace(path)
+        except OSError:pass
 
     def owner(self, item):
         providers = list(getattr(self.source, 'sources', [(getattr(self.source, 'provider_section', 'jellyfin'), self.source)]))

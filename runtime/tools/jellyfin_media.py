@@ -6,6 +6,7 @@ media; decoding, video planes and the original player are separate components.
 """
 import concurrent.futures
 import argparse
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import shutil
@@ -375,8 +376,11 @@ class LiveStream:
             if separator and key in allowed and re.fullmatch(r'[0-9.\-+xNA/ ]{1,48}',value):
                 self.progress[key]=value
             elif line.startswith('progress='):
-                (folder/'live-transport.status.json').write_text(json.dumps({
+                # Diagnostics only. The recorder writes the same file under another
+                # account; failing here must not end the progress this film needs.
+                try:(folder/'live-transport.status.json').write_text(json.dumps({
                     'observed_at':time.monotonic(),'progress':self.progress,'warnings':self.warning_counts},indent=2))
+                except OSError:pass
             else:
                 # Count only known failure categories. Raw FFmpeg stderr can
                 # contain signed URLs or HTTP credentials and is never saved.
@@ -396,6 +400,7 @@ class LiveStream:
         if sys.platform=='linux':
             deadline=time.monotonic()+(getattr(self,'opening_timeout',8) if getattr(self,'first_read',True) else 25)
             while not select.select([self.process.stdout],[],[],.1)[0]:
+                if getattr(self,'idle',None):self.idle()
                 bad=sum(getattr(self,'warning_counts',{}).get(key,0) for key in ('http_401','http_403','http_404'))
                 if time.monotonic()>=deadline or getattr(self,'first_read',True) and bad>=4:
                     self._read_timeout();return b''
@@ -477,6 +482,41 @@ def try_another_way(stream):
     if not key or key in _conversion_failures:return False
     _direct_failures[key]=time.monotonic()+600
     return True
+
+
+# (server, media source) -> (expiry, title or None).
+_dvd_titles={}
+
+
+def dvd_source(client,identity,source):
+    """Play a DVD image's film directly when its server cannot convert it.
+
+    Some servers examined only the disc's menu: they list a two-hour film as a
+    few seconds with the menu's sound, and converting it never sends anything.
+    None leaves the film to the server.
+    """
+    import playable_formats
+    if str(source.get('IsoType') or '').lower()!='dvd' or str(source.get('VideoType') or '').lower()!='iso':return None
+    listed=int(source.get('RunTimeTicks') or 0)//10_000
+    if playable_formats.dvd_duration_ms(source)==listed and _conversion_failures.get((client.url,identity),0)<time.monotonic():return None
+    from dvd_image import DvdImageError,main_title,playable_source
+    from urllib.request import Request,urlopen
+    key=client.url,source['Id'];known=_dvd_titles.get(key)
+    if not known or known[0]<time.monotonic():
+        address=f"{client.url}/Videos/{identity}/stream?"+urlencode({'static':'true','mediaSourceId':source['Id']})
+        def read(offset,size):
+            request=Request(address,headers={'Authorization':client.authorization,'User-Agent':user_agent(),'Range':f'bytes={offset}-{offset+size-1}'})
+            with urlopen(request,timeout=20) as response:
+                if response.status!=206:raise DvdImageError('The server sends only whole files')
+                data=response.read(size)
+            if len(data)!=size:raise DvdImageError('The disc image ended early')
+            return data
+        try:title=main_title(read);reason='found'
+        except DvdImageError as error:title=None;reason=str(error).replace(' ','_')
+        except (OSError,ValueError,HTTPException) as error:title=None;reason=type(error).__name__
+        print(f'OPENTE3_MEDIA_DVD_TITLE {reason}',flush=True)
+        known=_dvd_titles[key]=(time.monotonic()+(6*3600 if title else 600),title)
+    return playable_source(source,known[1]) if known[1] else None
 
 
 def source_bitrate(source):
@@ -561,9 +601,110 @@ def plain_sibling(client,identity,expected=0):
     return (best[1],best[2]) if best and best[0][0]>=(2 if expected else 1) else None
 
 
+class Filler:
+    """Keep the player reading while a distant server prepares the picture.
+
+    The original player ends a film after ten seconds without data. MPEG-TS
+    null packets are data that every player ignores. They may only go between
+    whole packets, so film data passes through here too.
+    """
+    PACKET=bytes((0x47,0x1f,0xff,0x10))+bytes((0xff,))*184
+    EVERY=1.
+
+    def __init__(self,write):
+        self.output=write;self.lock=threading.Lock();self.part=b'';self.last=time.monotonic();self.sent=0
+        self.waiting=threading.Event();self.stopped=threading.Event();self.error=None;self.thread=None
+
+    def write(self,data):
+        with self.lock:
+            if self.error:raise self.error
+            data=self.part+data;whole=len(data)//188*188;self.part=data[whole:]
+            if whole:self.output(data[:whole]);self.last=time.monotonic();self.sent+=whole
+
+    def idle(self):
+        """Send one filler packet if nothing else was sent for a second."""
+        with self.lock:
+            if self.error or self.part or time.monotonic()-self.last<self.EVERY:return
+            self.output(self.PACKET);self.last=time.monotonic();self.sent+=188
+
+    def restart(self):
+        """A new stream follows; half a packet of the old one is useless."""
+        with self.lock:self.part=b''
+
+    def start(self):
+        self.restart();self.waiting.set()
+        if self.thread is None:
+            self.thread=threading.Thread(target=self._run,name='Film filler',daemon=True);self.thread.start()
+
+    def stop(self):
+        self.waiting.clear()
+        with self.lock:
+            if self.error:raise self.error
+
+    def close(self):self.stopped.set();self.waiting.set()
+
+    def _run(self):
+        while self.waiting.wait() and not self.stopped.is_set():
+            try:self.idle()
+            except OSError as error:
+                with self.lock:self.error=error
+                return
+            self.stopped.wait(.25)
+
+
+class Resume:
+    """Carry a film on after its server broke off, for a few minutes at most.
+
+    A converted film cannot continue at a byte, so ask for it again from the
+    last moment that was sent. The player only sees filler meanwhile.
+    """
+    SECONDS,PAUSE,SHORT,LIMIT=240,2,10,6
+
+    def __init__(self,clock=time.monotonic):self.clock=clock;self.until=0;self.short=0
+
+    def position(self,start_ms,stream):
+        """Where to continue in milliseconds, or None when the film is over."""
+        try:seconds=float((getattr(stream,'progress',None) or {}).get('out_time_us') or 0)/1e6
+        except ValueError:seconds=0
+        duration=int(getattr(stream,'duration_ms',0) or 0);at=start_ms+int(max(0,seconds)*1000)
+        self.short=0 if seconds>=self.SHORT else self.short+1
+        if self.short>=self.LIMIT or duration and at>=duration-15000:return None
+        self.until=self.clock()+self.SECONDS;return at
+
+    def again(self):
+        """True while another attempt is worthwhile."""
+        if not self.until or self.clock()>=self.until:return False
+        time.sleep(self.PAUSE);return True
+
+
+class TrackChange:
+    """Decide when a new subtitle choice should restart the film.
+
+    Every restart empties the player. Wait until the viewer stops moving
+    through the list, and fetch the subtitles while the old stream plays.
+    """
+    SETTLE,PREPARE=1.2,20
+
+    def __init__(self,current,prepare,clock=time.monotonic):
+        self.current,self.prepare,self.clock=current,prepare,clock;self.wanted=current;self.since=0;self.ready=None
+
+    def update(self,wanted):
+        now=self.clock()
+        if wanted!=self.wanted:self.wanted,self.since,self.ready=wanted,now,None
+        if wanted==self.current or now-self.since<self.SETTLE:return False
+        if self.ready is None:
+            self.ready=ready=threading.Event()
+            def work():
+                try:self.prepare(wanted)
+                except Exception as error:print('OPENTE3_MEDIA_SUBTITLES_NOT_READY '+type(error).__name__,flush=True)
+                finally:ready.set()
+            threading.Thread(target=work,name='Prepare subtitles',daemon=True).start()
+        return self.ready.is_set() or now-self.since>self.SETTLE+self.PREPARE
+
+
 class LibraryStream(LiveStream):
     """User-authorized library media, remuxed without a second video decode."""
-    def __init__(self,client,identity,ffmpeg,start_ms=0,*,native_controls=True):
+    def __init__(self,client,identity,ffmpeg,start_ms=0,*,native_controls=True,like=None,shared=None,second=False):
         self.client,self.source,self.process=client,None,None
         self.disc_reader=None
         self.duration_ms=0
@@ -580,16 +721,23 @@ class LibraryStream(LiveStream):
                 sources=[{**row['media_source'],'_local_path':str(local)}]
                 client=SimpleNamespace(url='opentivo-local://download',authorization='',user_id='local')
                 self.client=client
+            elif like:sources=like[0]
             else:
                 info=getattr(client,'steady_get',client.get)(f'Items/{identity}/PlaybackInfo',userId=client.user_id)
                 sources=info.get('MediaSources') or []
             if not sources:raise MediaError('No library media source')
             from library_transport import disc_image,disc_tracks
             import playable_formats
+            if not (local or like or getattr(client,'pc_library',False)):
+                sources=[dvd_source(client,identity,sources[0]) or sources[0],*sources[1:]]
+            sources=[playable_formats.prefer_english(sources[0]),*sources[1:]]
             disc=disc_image(sources[0]);self.converting_disc=bool(disc)
             remembered=None if local else _disc_fallbacks.get((client.url,identity))
             slow_transcode=False
-            if disc and remembered and remembered[0]>time.monotonic():
+            if like and not local:
+                # A track change keeps the way this film already plays.
+                if like[1]:slow_transcode=True;disc=None
+            elif disc and remembered and remembered[0]>time.monotonic():
                 # The firmware retries an open that took too long; go straight
                 # to what this disc already fell back to.
                 if remembered[1]=='transcode':slow_transcode=True
@@ -649,12 +797,20 @@ class LibraryStream(LiveStream):
                     'audioBitRate':192_000,'maxAudioChannels':2,
                     # Jellyfin doubled a 23.976p disc to 47.95 fps, which the
                     # player could not keep up with; keep the film rate.
-                    'maxFramerate':30,**self.converted_tracks(sources[0])})
+                    'maxFramerate':playable_formats.conversion_rate(sources[0]),**self.converted_tracks(sources[0])})
                 self.opening_timeout=TRANSCODE_OPEN_SECONDS
                 from read_ahead import ReadAhead
-                self.disc_reader=ReadAhead(f'{client.url}/Videos/{identity}/stream.ts?{query}',client.authorization,TRANSCODE_OPEN_SECONDS,user_agent())
-                self.conversion=(client.url,identity)
-                self.disc_reader.open();path='pipe:0'
+                title=sources[0].get('_dvd')
+                if shared is not None and isinstance(shared,ReadAhead) and shared.again():self.disc_reader=shared
+                elif title:
+                    from dvd_image import byte_range
+                    query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
+                    self.disc_reader=ReadAhead(f'{client.url}/Videos/{identity}/stream?{query}',client.authorization,TRANSCODE_OPEN_SECONDS,user_agent(),part=byte_range(title,start_ms))
+                    self.disc_reader.open()
+                else:
+                    self.disc_reader=ReadAhead(f'{client.url}/Videos/{identity}/stream.ts?{query}',client.authorization,TRANSCODE_OPEN_SECONDS,user_agent())
+                    self.disc_reader.open()
+                self.conversion=(client.url,identity);path='pipe:0'
             elif server_overlay:
                 query=urlencode({'static':'false','mediaSourceId':sources[0]['Id'],
                     'videoCodec':'h264','audioCodec':'aac','subtitleMethod':'Encode',
@@ -677,7 +833,8 @@ class LibraryStream(LiveStream):
                     video_mapping=video_options[mapped:mapped+2]
                     video_options=video_options[:mapped]+video_options[mapped+2:]
             elif slow_transcode and self.server_subtitle:video_mapping,video_options=['-map','0:v:0?'],['-c:v','copy']
-            elif getattr(client,'pc_library',False) and not self.tracks.choice[0]:
+            elif getattr(client,'pc_library',False) and not self.tracks.choice[0] and (
+                    sources[0].get('Container')!='ts' or playable_formats.needs_video(sources[0])):
                 video_options=['-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-threads','2']
             else:
                 try:video_options=self.tracks.video_options(start_ms)
@@ -689,29 +846,49 @@ class LibraryStream(LiveStream):
                     video_options=playable_formats.local_video_options()
             if not (local or server_transport or getattr(client,'pc_library',False)):
                 from read_ahead import BufferedFile
-                self.file_buffer=BufferedFile(path,client.authorization,user_agent());path=self.file_buffer.address
+                if shared is not None and isinstance(shared,BufferedFile) and shared.again():
+                    if not second:shared.hold()
+                    self.file_buffer=shared
+                else:self.file_buffer=BufferedFile(path,client.authorization,user_agent())
+                path=self.file_buffer.address
                 if sources[0].get('SupportsTranscoding') is not False:self.direct=(client.url,identity)
                 self.opening_timeout=35
+            dvd_sound=[]
+            if sources[0].get('_dvd'):
+                from library_transport import audio_stream
+                dvd_sound=['-map',f"0:i:{audio_stream(sources[0])['_stream']}"]
             from media_process import owned_command
             self.process=subprocess.Popen(owned_command([ffmpeg,'-hide_banner','-loglevel','error','-nostdin',
                 *(['-rw_timeout','35000000'] if getattr(self,'file_buffer',None) else [] if local or disc or slow_transcode else ['-rw_timeout','15000000','-headers','Authorization: '+client.authorization+'\r\n']),
                 # AVI files can leave out the times that a transport stream needs.
                 *(['-fflags','+genpts'] if not server_transport and str(sources[0].get('Container') or '').lower()=='avi' else []),
-                '-re',*(seek[0] if seek else []),*(disc_input_options() if disc else ['-f','mpegts','-probesize','33554432','-analyzeduration','30000000'] if slow_transcode else []),'-i',path,*video_mapping,
-                *(disc_mapping.audio_mapping() if disc else ['-map','0:a?']),*video_options,
-                *(['-c:a','aac'] if disc or getattr(client,'pc_library',False) else
+                '-re',*(seek[0] if seek else []),*(disc_input_options() if disc else playable_formats.converted_input(sources[0]) if slow_transcode else []),'-i',path,*video_mapping,
+                *(disc_mapping.audio_mapping() if disc else dvd_sound if dvd_sound else ['-map','0:a?'] if server_transport else playable_formats.audio_mapping(sources[0])),*video_options,
+                *(['-c:a','aac'] if disc or dvd_sound or getattr(client,'pc_library',False) else
                   ['-c:a','copy'] if server_transport else playable_formats.audio_options(sources[0])),
-                *(['-b:a','192k','-ac','2'] if disc else []),
+                *(['-b:a','192k','-ac','2'] if disc or dvd_sound else []),
                 *(seek[1] if seek else []),
                 '-mpegts_flags','+resend_headers+initial_discontinuity','-f','mpegts','pipe:1',
                 '-progress','pipe:2','-stats_period','1']),stdin=self.disc_reader.stdout if self.disc_reader else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            self.like=None if local or disc else (sources,slow_transcode)
             if self.disc_reader:self.disc_reader.release_stdout()
             self.progress={};self.warning_counts={}
             self.progress_thread=threading.Thread(target=self._progress,daemon=True);self.progress_thread.start()
         except Exception:
             self.close();raise
+
+    def hand_over(self):
+        """(how it plays, downloaded data) for the player's second opening.
+
+        This stream keeps its own FFmpeg, now without new data, until the
+        player closes the first connection.
+        """
+        like=getattr(self,'like',None);data=getattr(self,'file_buffer',None) or (getattr(self,'disc_reader',None) if like and like[1] else None)
+        if not like or data is None or self.tracks.choice!=self.tracks.current_choice():return None
+        self.file_buffer=self.disc_reader=None;self.handed_over=True
+        return like,data
 
     def converted_tracks(self,source):
         """Ask for the audio the menu shows and any picture subtitles drawn in."""
@@ -730,7 +907,10 @@ class LibraryStream(LiveStream):
 
     def read(self):
         result=super().read()
+        if not result and getattr(self,'handed_over',False):raise ConnectionError('Continued by the second opening')
         reader=getattr(self,'disc_reader',None)
+        if not result and (getattr(getattr(self,'file_buffer',None),'lost',False) or
+                getattr(self,'file_buffer',None) and getattr(self,'read_timed_out',False)):raise MediaError('The film server went away')
         if not result and reader and not reader.clean_eof:
             # A server/range/playlist failure can leave FFmpeg with a valid
             # final packet. It must not become a clean natural-end witness.
@@ -739,6 +919,8 @@ class LibraryStream(LiveStream):
 
 
 class MediaGateway:
+    opening=None
+
     def __init__(self, source, ffmpeg, stream_factory=LiveStream):
         self.source, self.ffmpeg, self.stream_factory = source, ffmpeg, stream_factory
         # A channel change opens the new stream before the old one has gone,
@@ -853,6 +1035,57 @@ class MediaGateway:
         item=wanted.result()
         return item.get('Type') in ('Movie','Episode','Video','Recording') and uuid.UUID(item['Id']).hex==identity
 
+    OPENING_SECONDS=20
+    FILM_SECONDS=900
+    film=None
+
+    def film_opened(self,identity,stream):
+        """Remember the film being watched, so a jump needs no new questions."""
+        like=getattr(stream,'like',None);data=getattr(stream,'file_buffer',None)
+        with self.lock:
+            old=self.film
+            if old and old['id']==identity and old['data'] is data:old.update(like=like,duration=stream.duration_ms,used=time.monotonic());return
+            if data is not None:data.hold()
+            self.film=dict(id=identity,like=like,duration=stream.duration_ms,data=data,used=time.monotonic()) if like else None
+        if old and old['data'] is not None:old['data'].close()
+
+    def same_film(self,identity):
+        """The film opened here minutes ago, with permission, or None."""
+        with self.lock:
+            film=self.film
+            if not film or film['id']!=identity or not film['duration']:return None
+            if time.monotonic()-film['used']>self.FILM_SECONDS:return None
+            film['used']=time.monotonic();return dict(film)
+
+    def forget_film(self):
+        with self.lock:film,self.film=self.film,None
+        if film and film['data'] is not None:film['data'].close()
+
+    def opened(self,identity,first_byte,request,stream=None):
+        with self.lock:self.opening=(identity,first_byte//VOD_BYTES_PER_MS,time.monotonic(),request,stream)
+
+    def second_opening(self,identity,header):
+        if not self.already_opening(identity,header):return None
+        with self.lock:opening,self.opening=self.opening,None
+        # Permission for this exact film was checked seconds ago.
+        try:return opening[4].hand_over() if opening and opening[4] else None
+        except (OSError,ValueError,AttributeError):return None
+
+    def forget_opening(self,request):
+        with self.lock:
+            if self.opening and self.opening[3] is request:self.opening=None
+
+    def already_opening(self,identity,header):
+        """The player has just opened this film here and is reopening it.
+
+        After examining the first data it seeks back and reconnects, and a
+        distant server then had to find or convert the film twice.
+        """
+        wanted=re.fullmatch(r'bytes=(\d{1,15})-\d*',(header or 'bytes=0-').strip())
+        with self.lock:opening=self.opening
+        return bool(wanted and opening and opening[0]==identity and opening[1]==int(wanted.group(1))//VOD_BYTES_PER_MS
+                    and time.monotonic()-opening[2]<self.OPENING_SECONDS)
+
     def library_client(self,identity):
         from desktop_libraries import Bridge
         if Bridge.known(identity):
@@ -912,7 +1145,7 @@ class MediaGateway:
                           *[f'/control/opente3/remove-{n}' for n in range(1, 6)],
                           '/control/connection-check','/control/usb-update/prepare','/control/app/youtube/start','/control/app/netflix/start',
                           *['/control/host-scene/'+kind for kind in ('atlas-enter','guide-request','guide-enter','guide-exit')],
-                          *['/control/host/'+kind for kind in ('discovery','lights','storage','remote')])
+                          *['/control/host/'+kind for kind in ('discovery','lights','storage','remote','audio')])
                 if self.path not in routes and not re.fullmatch(r'/control/usb-update/(confirm|cancel)/[0-9a-f]{32}',self.path):
                     self.send_error(404);return
                 done = False
@@ -950,7 +1183,12 @@ class MediaGateway:
                     return
                 try:
                     kind,identity=match.groups();arrived=time.monotonic()
-                    allowed = gateway.permitted(identity) if kind=='live' else gateway.permitted_library(identity)
+                    # libavformat 55 forgets the film's length when this second
+                    # request is refused, and then cannot rewind or forward.
+                    handed=gateway.second_opening(identity,self.headers.get('Range')) if kind=='vod' else None
+                    if handed:print('OPENTE3_MEDIA_SECOND_OPENING reused=1',flush=True)
+                    film=gateway.same_film(identity) if kind=='vod' and not handed else None
+                    allowed = bool(handed or film) or (gateway.permitted(identity) if kind=='live' else gateway.permitted_library(identity))
                 except Exception as error:
                     print(f'OPENTE3_MEDIA_INVENTORY_ERROR {type(error).__name__}', flush=True)
                     self.send_error(503)
@@ -989,7 +1227,7 @@ class MediaGateway:
                 if kind=='vod':
                     wanted=re.fullmatch(r'bytes=(\d{1,15})-(\d{0,15})',(self.headers.get('Range') or '').strip())
                     if wanted:first_byte=int(wanted.group(1));range_requested=True
-                stream, sent = None, False
+                stream, sent = None, False;filler=None
                 autoplay_proof=None
                 byte_count=0;started=time.monotonic();ending='eof'
                 # A paused/buffering firmware player can apply TCP pressure
@@ -998,16 +1236,31 @@ class MediaGateway:
                 self.connection.settimeout(None)
                 try:
                     factory=gateway.stream_factory if kind=='live' else LibraryStream
-                    offset=0.;short_sessions=0;reconnections=0;remaining=None
+                    offset=0.;short_sessions=0;reconnections=0;remaining=None;like=None;announced=False;filler=None;resume=Resume()
+                    if film and range_requested and first_byte<VOD_BYTES_PER_MS*film['duration']:
+                        # The player gives up a jump after about 20 seconds and
+                        # then cannot jump at all. Answer now; pictures follow.
+                        total=VOD_BYTES_PER_MS*film['duration'];remaining=total-first_byte
+                        self.send_response(206)
+                        for name,value in (('Content-Range',f'bytes {first_byte}-{total-1}/{total}'),('Accept-Ranges','bytes'),
+                                           ('Content-Length',str(remaining)),('Content-Type','video/mp2t'),('Cache-Control','no-store'),('Connection','close')):
+                            self.send_header(name,value)
+                        self.end_headers();self.wfile.flush();sent=True
+                        filler=Filler(self.wfile.write);filler.start()
                     while True:
                         options={'timestamp_offset':offset} if reconnections else {}
-                        if kind=='vod':options={'start_ms':first_byte//VOD_BYTES_PER_MS}
-                        for opening_attempt in range(6 if kind=='live' else 2):
+                        if kind=='vod':
+                            options={'start_ms':first_byte//VOD_BYTES_PER_MS}
+                            if handed:options['like'],options['shared']=handed;options['second']=True
+                            elif like:options['like']=like;like=None
+                            elif film:options.update(like=film['like'],shared=film['data'])
+                        for opening_attempt in range(6 if kind=='live' else 240 if resume.until else 2):
                             try:
                                 from jellyfin_downloads import Downloads
                                 local=kind=='vod' and Downloads().file(identity)
                                 client=None if local else gateway.library_client(identity) if kind=='vod' else gateway.source.client_for(identity)
                                 stream = factory(client, identity, gateway.ffmpeg,**options)
+                                handed=None
                                 first = stream.read()
                                 if kind=='live' and not gateway.visible_live(identity):
                                     raise HiddenChannel('Channel became hidden before playback')
@@ -1024,8 +1277,18 @@ class MediaGateway:
                                 warnings=dict(getattr(stream,'warning_counts',{}))
                                 print(f'OPENTE3_MEDIA_OPEN_RETRY attempt={opening_attempt+1} error={type(error).__name__}{getattr(error,"code","")} warnings={json.dumps(warnings)}',flush=True)
                                 failed=stream
+                                if handed:
+                                    handed[1].close();handed=None
+                                    options.pop('like',None);options.pop('shared',None);options.pop('second',None)
                                 if stream:stream.close();stream=None
-                                if kind=='vod' and not opening_attempt and not sent and try_another_way(failed):continue
+                                if kind=='vod' and resume.until:
+                                    # Leaving the film closes its connection.
+                                    if filler.error:raise filler.error
+                                    options.pop('shared',None)
+                                    if resume.again():continue
+                                    raise
+                                if kind=='vod' and not opening_attempt and not byte_count and (film and options.pop('like',None) or try_another_way(failed)):
+                                    options.pop('shared',None);film=None;continue
                                 if kind!='live' or opening_attempt==5 or not gateway.permitted(identity):raise
                                 if isinstance(error,HiddenChannel) or opening_attempt%2:
                                     if not isinstance(error,HiddenChannel):
@@ -1035,6 +1298,9 @@ class MediaGateway:
                                     if not target or target[2]==identity:raise
                                     identity=target[2];remember_live_channel(identity,live_owner,gateway.source.client_for(identity))
                                 time.sleep(.25)
+                        if kind=='vod' and not announced:
+                            gateway.opened(identity,first_byte,self,stream);gateway.film_opened(identity,stream);announced=True
+                            if sent:print('OPENTE3_MEDIA_VOD_JUMPED first_bytes_seconds='+format(time.monotonic()-started,'.3f')+f' start_ms={first_byte//VOD_BYTES_PER_MS}',flush=True)
                         if not sent:
                             total=VOD_BYTES_PER_MS*getattr(stream,'duration_ms',0) if kind=='vod' else 0
                             if total and range_requested:
@@ -1061,27 +1327,43 @@ class MediaGateway:
                             from video_quality import observe_source
                             observe_source(identity,stream.source)
                         visibility_checked=0.
+                        if kind=='vod':
+                            filler=filler or Filler(self.wfile.write);filler.stop();stream.idle=filler.idle
+                            if resume.until:print('OPENTE3_MEDIA_VOD_CONTINUED',flush=True);resume.until=0
+                        change=TrackChange(stream.tracks.choice,stream.tracks.prepare) if kind=='vod' else None
                         while first:
                             if kind=='vod' and time.monotonic()-visibility_checked>=.2:
                                 visibility_checked=time.monotonic()
                                 from jellyfin_tracks import selection
-                                if selection(identity)!=stream.tracks.choice:ending='tracks';break
+                                if change.update(selection(identity)):ending='tracks';break
                             if kind=='live' and time.monotonic()-visibility_checked>=.1:
                                 visibility_checked=time.monotonic()
                                 if not gateway.visible_live(identity):ending='hidden';break
                             if remaining is not None:
                                 first=first[:remaining]
                                 if not first:break
-                            self.wfile.write(first)
+                            if filler:filler.write(first)
+                            else:self.wfile.write(first)
                             byte_count+=len(first)
                             if remaining is not None:
                                 remaining-=len(first)
                                 if remaining<=0:break
-                            first = stream.read()
+                            try:first = stream.read()
+                            except MediaError:
+                                at=resume.position(first_byte//VOD_BYTES_PER_MS,stream) if kind=='vod' else None
+                                if at is None:raise
+                                ending='dropped';break
+                        if ending=='dropped':
+                            first_byte=at*VOD_BYTES_PER_MS;like=getattr(stream,'like',None);filler.start()
+                            stream.close();stream=None;reconnections+=1;ending='eof';autoplay_proof=None
+                            print(f'OPENTE3_MEDIA_VOD_DROPPED at_ms={at}',flush=True)
+                            continue
                         if ending=='tracks':
                             from setup_linux_translation import data_root
                             status=json.loads((data_root()/'native-video.status.json').read_text())
                             first_byte=max(0,int(status.get('published_video_pts90k',0)/90)-1400)*VOD_BYTES_PER_MS
+                            like=getattr(stream,'like',None)
+                            if filler:filler.start()
                             stream.close();stream=None;reconnections+=1;ending='eof'
                             request_owner=uuid.uuid4().hex
                             mark_kind(data_root(),'vod',identity,request_owner,new_request=True)
@@ -1124,6 +1406,7 @@ class MediaGateway:
                     if not sent:
                         self.send_error(502, 'Live source unavailable')
                 finally:
+                    if filler:filler.close()
                     process=getattr(stream,'process',None)
                     code=process.poll() if process else None
                     timeout=bool(getattr(stream,'read_timed_out',False))
@@ -1145,6 +1428,7 @@ class MediaGateway:
                             stream.close()
                     except Exception as error:
                         print(f'OPENTE3_MEDIA_CLOSE_ERROR {type(error).__name__}', flush=True)
+                    gateway.forget_opening(self)
                     gateway.slots.release()
                     self.close_connection = True
         return Handler

@@ -1,5 +1,5 @@
 """Host settings using the firmware's native settings and Wi-Fi list screens."""
-import json,secrets,threading,time
+import json,secrets,subprocess,threading,time
 from pathlib import Path
 from debian_config import read_settings,save_settings
 from jellyfin_server_menu import ServerMenu
@@ -26,8 +26,14 @@ class HostMenu(ServerMenu):
     def __init__(self,data,firmware,restart):
         super().__init__(data,firmware,restart);self.learning_kind=None;self.step=0;self.draft={};self.nonce='';self.receiver=None;self.raw_first=None
         self.drives=None;self.problem='';self.jobs=set();self.led_status=None;self.receiver_status=None
+    def reopen(self,target='atlas_settings:TvSettingsSettingsMenu',allow_current=False,keys=('SELECT',),action='open-settings-submenu'):
+        # These pages sit under Remote & Devices, so Settings keeps its focus
+        # there. The inherited Select works only with focus on the MIPSdvr
+        # entry: every deeper page (IR Remote Setup, for example) fell back to
+        # Settings. Re-enter each page with the same event as the first one.
+        super().reopen(target,allow_current,keys,action)
     def root_for(self,kind):
-        {'discovery':self.discovery,'lights':self.lights,'storage':self.storage,'remote':self.remote}[kind]()
+        {'discovery':self.discovery,'lights':self.lights,'storage':self.storage,'remote':self.remote,'audio':self.audio}[kind]()
     def change_discovery(self,key):
         config=read_settings()
         if not config.has_section('discovery'):config.add_section('discovery')
@@ -82,10 +88,55 @@ class HostMenu(ServerMenu):
     def use_storage(self,identity):
         from host_hardware import request
         request('use-storage',uuid=identity);self.drives=request('storage');self.storage()
+    def audio(self):
+        import audio_output_policy as policy
+        self.problem=''
+        try:outputs,current=policy.outputs()
+        except (policy.AudioError,OSError,ValueError,subprocess.SubprocessError):outputs,current=[],None
+        chosen=policy.preference()
+        rows=[('Automatic (TV when connected)'+(' (selected)' if not chosen else ''),lambda:self.use_audio(None))]
+        for output in outputs[:7]:
+            mark=' (selected)' if chosen and policy.same(chosen,output) else ' (in use)' if not chosen and policy.same(current,output) else ''
+            rows.append((output['label'][:48]+mark,lambda output=output:self.use_audio(output)))
+        if not outputs:rows.append(('No audio outputs were found.',lambda:None))
+        self.write('Audio Output',rows+[('Back to Settings',self.main)])
+    def use_audio(self,output):
+        import audio_output_policy as policy
+        policy.choose(output)
+        try:policy.Policy().reconcile()
+        except (policy.AudioError,OSError,ValueError,subprocess.SubprocessError):pass  # the watcher retries
+        self.audio()
     def remote(self):
         self.write('Remote Control Setup',[('Keyboard Binding Setup',lambda:self.begin('keyboard')),
-             ('IR Remote Setup',self.ir_setup),('Back to Settings',self.main)])
+             ('IR Remote Setup',self.ir_setup),('Multi-Room Access',self.rooms),('Back to Settings',self.main)])
+    def rooms(self,page=0):
+        """Boxes that asked to browse My Shows here; Select changes the answer."""
+        from multiroom import local
+        try:guests=local()['guests']
+        except (OSError,ValueError,KeyError):
+            self.write('Multi-Room Access',[('Not available. Select to check again',self.rooms),('Back',self.remote)]);return
+        labels={'allowed':'Allowed','declined':'Not allowed','pending':'Waiting for your answer'}
+        rows=[(row['name']+': '+labels[row['status']],lambda row=row:self.room(row)) for row in guests[page*5:page*5+5]]
+        if not guests:rows=[('No other box has asked yet',self.rooms)]
+        if len(guests)>page*5+5:rows.append(('More',lambda:self.rooms(page+1)))
+        self.write('Multi-Room Access',rows+[('Back',self.remote)])
+    def room(self,row):
+        def decide(status):
+            from multiroom import local
+            try:local('/decide',{'key':row['key'],'status':status})
+            except (OSError,ValueError):pass
+            self.rooms()
+        self.write(row['name'],[('Allow to see My Shows',lambda:decide('allowed')),("Don't allow",lambda:decide('declined')),
+                                # The cursor stays on the third row, so keep that one harmless.
+                                ('Back',self.rooms),('Remove from this list',lambda:decide(None))])
     def ir_setup(self):
+        if self.receiver_status is None:
+            # Listing receivers is immediate; ask for a manual check only if
+            # the hardware service does not answer.
+            try:
+                from host_hardware import request
+                self.receiver_status=request('receivers')
+            except (OSError,ValueError):pass
         if self.receiver_status is None:
             def scan():
                 from host_hardware import request

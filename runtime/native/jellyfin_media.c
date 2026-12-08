@@ -51,7 +51,15 @@ int av_read_frame(void *context,void *packet)
     int result=original(context,packet);
     live_read_context=NULL;
     autoplay_packet(context,result);
-    if(result)fprintf(stderr,"OPENTE3_NATIVE_AV_READ_RESULT pid=%ld code=%d\n",(long)getpid(),result);
+    static __thread int repeated;
+    if(!result)repeated=0;
+    else {
+        if(!repeated)fprintf(stderr,"OPENTE3_NATIVE_AV_READ_RESULT pid=%ld code=%d\n",(long)getpid(),result);
+        /* After the end of a film the original reader asks again at once
+         * until playback stops, which kept a whole processor core busy. */
+        if(repeated<2)repeated++;
+        else {struct timespec pause={0,20000000};nanosleep(&pause,NULL);}
+    }
     return result;
 }
 

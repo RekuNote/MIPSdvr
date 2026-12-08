@@ -3,6 +3,7 @@ import argparse
 import array
 import ctypes
 import ctypes.util
+import os
 from ctypes import wintypes
 import select
 import socket
@@ -60,6 +61,9 @@ class WaveHeader(ctypes.Structure):
                 ('next', ctypes.c_void_p), ('reserved', ctypes.c_size_t)]
 
 
+LOW_END=sys.platform=='linux' and (os.cpu_count() or 1)<=2
+
+
 class PcmBuffer:
     """Coalesce tiny UDP fragments and absorb media scheduling jitter.
 
@@ -67,25 +71,47 @@ class PcmBuffer:
     starts with 80 ms queued; short UI effects start immediately and flush
     their final partial block on idle.
     """
-    def __init__(self,format,media=False):
+    def __init__(self,format,media=False,slow=None):
         rate,bits,channels=format
         self.align=bits//8*channels
         self.block=max(1,rate//50)*self.align
-        self.prefill=self.block*4 if media else 0
+        # A busy two-core machine delivers packets up to about 80 ms late.
+        slow=LOW_END if slow is None else slow
+        self.prefill=self.block*(4 if media or slow else 0)
         self.media=media;self.started=False;self.data=bytearray();self.last=None
     def push(self,pcm,now):
         if self.last is not None and now-self.last>.2:self.started=False
         self.last=now;self.data.extend(pcm)
     def ready(self,now):
-        if not self.started:
-            if len(self.data)<self.prefill:return []
-            self.started=True
+        if not self.started and len(self.data)>=self.prefill:self.started=True
+        if not self.started and (self.media or self.last is None or now-self.last<.1 or not self.data):return []
         result=[]
         while len(self.data)>=self.block:
             result.append(bytes(self.data[:self.block]));del self.data[:self.block]
-        if not self.media and self.data and self.last is not None and now-self.last>=.02:
+        # The end of a short effect must play even if it never filled the buffer.
+        if not self.media and self.data and self.last is not None and now-self.last>=(.02 if not self.prefill else .1):
+            self.started=True
             result.append(bytes(self.data));self.data.clear()
         return result
+
+
+def quiet(block):
+    """16-bit silence, allowing for a little dither."""
+    samples=array.array('h',block[:len(block)//2*2])
+    return not samples or max(samples)<=8 and min(samples)>=-8
+
+
+def without_tail(blocks,queued,limit):
+    """Drop silence that would only delay the next menu sound.
+
+    The firmware sends each 80 ms beep with half a second of silence, faster
+    than it plays. Playing it all put quick presses up to a second behind.
+    """
+    kept=[]
+    for block in blocks:
+        if queued>=limit and quiet(block):continue
+        kept.append(block);queued+=len(block)
+    return kept
 
 
 class WaveOut:
@@ -108,6 +134,9 @@ class WaveOut:
         result = self.api.waveOutOpen(ctypes.byref(self.handle), 0xffffffff, ctypes.byref(self.format), 0, 0, 0)
         if result:
             raise OSError(f'waveOutOpen returned {result}')
+
+    def play(self, blocks, media):
+        for block in blocks:self.write(block)
 
     def reap(self):
         while self.pending and self.pending[0][0].flags & 1:
@@ -169,6 +198,11 @@ class LinuxAudioOut:
         self.average=rate*bits//8*channels;self.writes=self.underruns=0
         self.api.SDL_PauseAudioDevice(self.device,0)
     def reap(self):pass
+    def play(self,blocks,media):
+        # One call: SDL could otherwise take its next period between two
+        # pieces of a short sound and fill the rest with silence.
+        if not media:blocks=without_tail(blocks,self.api.SDL_GetQueuedAudioSize(self.device),self.average//10)
+        if blocks:self.write(b''.join(blocks))
     def write(self,pcm):
         queued=self.api.SDL_GetQueuedAudioSize(self.device)
         if self.writes and not queued:self.underruns+=1
@@ -230,7 +264,7 @@ def receive(stop, report=print, wav_path=None, play=True,tcp_port=None,mute_medi
                             outputs.pop(stream)[1].close();buffers.pop(stream,None)
                 if incoming is None:
                     for stream,(_,output) in outputs.items():
-                        for block in buffers[stream].ready(time.monotonic()):output.write(block)
+                        output.play(buffers[stream].ready(time.monotonic()),stream[1]==3)
                         output.reap()
                     continue
                 packet,peer=incoming
@@ -252,7 +286,7 @@ def receive(stop, report=print, wav_path=None, play=True,tcp_port=None,mute_medi
                         outputs[stream] = (format, (WaveOut if sys.platform=='win32' else LinuxAudioOut)(format))
                         buffers[stream]=PcmBuffer(format,media=channel==3)
                     buffers[stream].push(pcm,time.monotonic())
-                    for block in buffers[stream].ready(time.monotonic()):outputs[stream][1].write(block)
+                    outputs[stream][1].play(buffers[stream].ready(time.monotonic()),channel==3)
                 if wav_path:
                     if recording is None:
                         recording = wave.open(str(wav_path), 'wb')

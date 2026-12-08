@@ -27,6 +27,9 @@ RETRY_EXHAUSTED=3*3600
 GUIDE_REFRESH_AGE=6*3600   # ask Jellyfin to fetch fresh listings no more often than this
 
 
+REPAIR_AGE=3600      # retry a channel the firmware did not keep no more often than this
+imported_rows={}     # channel number -> {import line: end time} already in the native guide
+repaired={}          # channel number -> when unchanged listings were last imported again
 exhausted={}         # channel number -> native end time when Jellyfin had nothing further
 stopping=threading.Event()
 
@@ -102,6 +105,34 @@ def coverage(root):
     return {major:ends.get(station,0) for major,station in stations.items()}
 
 
+def listed_until(programmes,origin):
+    """End of the provider's unbroken listings, measured like coverage()."""
+    covered=origin
+    for begin,end,_ in sorted(programmes):
+        if begin<=covered:covered=max(covered,end)
+    return covered
+
+
+def unchanged(number,programmes,ends,now):
+    """True when the native guide already holds exactly these listings.
+
+    Every visible channel used to be imported again each cycle. That took
+    longer than the cycle and kept one processor core busy for good.
+    """
+    known=imported_rows.get(number)
+    if known is None or any(line not in known for _,_,line in programmes):return False
+    if ends.get(number,0)>=listed_until(programmes,int(now)-int(now)%1800):return True
+    if now-repaired.get(number,0)<REPAIR_AGE:return True
+    repaired[number]=now
+    return False
+
+
+def remember(records,now):
+    for number,programmes in records.items():
+        kept={line:end for line,end in imported_rows.get(number,{}).items() if end>now-7200}
+        kept.update((line,end) for _,end,line in programmes);imported_rows[number]=kept
+
+
 def refresh_jellyfin_guide(source):
     """Jellyfin refreshes its guide once a day and free XMLTV sources only
     reach a day or so ahead, so listings run out before the next refresh.
@@ -115,6 +146,15 @@ def refresh_jellyfin_guide(source):
                 source.client.post('ScheduledTasks/Running/'+task['Id'])
                 print('OPENTE3_JELLYFIN_GUIDE_REFRESH_REQUESTED',flush=True)
     except Exception as error:
+        # The viewer's account may not start server tasks. This machine's own
+        # channel service has a helper that may, without reloading anything.
+        local=dict(getattr(source,'sources',())).get('jellyfin.local')
+        if local is not None and local.client is source.client:
+            try:
+                from local_channels import refresh_guide
+                if refresh_guide().get('requested'):print('OPENTE3_LOCAL_GUIDE_REFRESH_REQUESTED',flush=True)
+                return
+            except Exception as helper:error=helper
         print('OPENTE3_JELLYFIN_GUIDE_REFRESH_UNAVAILABLE '+type(error).__name__,flush=True)
 
 
@@ -164,11 +204,18 @@ def cycle(source,data,execute,prepare,allocate_numbers):
     gaps=sum(entry['number'][1]==0 and ends.get(entry['number'][0],0)<time.time()+LOOKAHEAD for entry in entries)
     if gaps*4>len(entries):refresh_jellyfin_guide(source)
     script=data/'jellyfin/native-epg-refresh.tcl'
-    for at in range(0,len(pending),BATCH):
+    changed=[];now=time.time()
+    for at in range(0,len(pending),60):
         if stopping.is_set():raise SessionChanged()
-        report=prepare(Frozen(),script,hours=HOURS,channel_numbers=pending[at:at+BATCH])
+        changed+=prepare(Frozen(),script,hours=HOURS,channel_numbers=pending[at:at+60],
+                         skip=lambda number,programmes:unchanged(number,programmes,ends,now))['numbers']
+    order={number:at for at,number in enumerate(pending)};changed.sort(key=order.get)
+    for at in range(0,len(changed),BATCH):
+        if stopping.is_set():raise SessionChanged()
+        report=prepare(Frozen(),script,hours=HOURS,channel_numbers=changed[at:at+BATCH])
         if not report['channels']:continue  # no Jellyfin listings for these
         if not run_batch(execute,script):continue
+        remember(report.get('records',{}),time.time())
         stations+=report['channels'];imported+=report['programmes']
         stopping.wait(PAUSE)
     # Then extend toward two weeks, one 8-hour window at a time, as far as
@@ -191,6 +238,7 @@ def cycle(source,data,execute,prepare,allocate_numbers):
             if number not in found:exhausted[number]=(end,now)
         if not report['channels']:continue
         if not run_batch(execute,script):continue
+        remember(report.get('records',{}),time.time())
         stations+=report['channels'];imported+=report['programmes'];tried+=batch
         stopping.wait(PAUSE)
     if tried:

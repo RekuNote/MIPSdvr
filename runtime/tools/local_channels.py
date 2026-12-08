@@ -34,6 +34,7 @@ def status():
 
 def request_install():return _request('install')
 def refresh():return _request('refresh')
+def refresh_guide():return _request('refresh_guide')
 def list_streams():return _request('list_streams')
 def save_stream(name,url,identifier=None,kind='auto',channel_id=''):
     return _request('save_stream',name=name,url=url,identifier=identifier,kind=kind,channel_id=channel_id)

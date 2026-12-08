@@ -32,7 +32,7 @@ static int gold_hidden;
 static void *saved_signals[128];
 static void *root_creator,*root_ids;
 static int saved_ids[64],saved_count;
-static char gold_label[192];
+static char gold_label[192],room_label[128];
 static time_t gold_query_retry;
 static void *central_task,*central_global;
 static void *update_modal,*update_plane;
@@ -103,13 +103,16 @@ static int show_update_modal(void)
         finish_update_confirmation(0);
     }
     if(!opente3_control_request("/control/usb-update/prepare"))return 0;
-    char title[200],body[1200];FILE *file=fopen("/etc/opentivo-system-info/update-confirmation.tsv","r");
+    char title[200],body[1200],confirm[40],cancel[40];FILE *file=fopen("/etc/opentivo-system-info/update-confirmation.tsv","r");
     if(!file)return 0;
     int ok=fgets(update_nonce,sizeof update_nonce,file)!=NULL;
     // A full 32-character nonce leaves its newline for the next read.
     if(ok && strlen(update_nonce)==32 && fgetc(file)=='\n' &&
        fgets(title,sizeof title,file) && fgets(body,sizeof body,file)){
         title[strcspn(title,"\r\n")]=0;body[strcspn(body,"\r\n")]=0;
+        if(fgets(confirm,sizeof confirm,file) && fgets(cancel,sizeof cancel,file)){
+            confirm[strcspn(confirm,"\r\n")]=0;cancel[strcspn(cancel,"\r\n")]=0;
+        }else{strcpy(confirm,"Install update");strcpy(cancel,"Cancel");}
     }else ok=0;
     fclose(file);if(!ok)return 0;
     modal_buttons=modal_empty=modal_callback=modal_button=modal_model=modal_view=modal_controller=modal_klass=modal_cookie=NULL;
@@ -121,14 +124,14 @@ static int show_update_modal(void)
     void *extra=NULL;
     void(*text)(struct Text *,const char *)=(void *)0x3386e30;
     // Cancel is the first/default choice. No timeout can authorize an update.
-    text(&label,"Cancel");
+    text(&label,cancel);
     ((void(*)(void **,void *,void(*)(void **,void *)))0x33805ac)(&modal_callback,central_view,cancel_update);
     // ButtonData's fourth argument is Dynamic previewData, not a second
     // Null<Bool>. Its constructor copies four bytes into GC-marked field
     // 0x14; the preceding boolean is initialHighlight (Cancel defaults on).
     ((void(*)(void **,void *,void **,void *,void **))0x1d33fcc)(&modal_button,&label,&modal_callback,&yes,&extra);
     ((void(*)(void *,void **))0x6a5138)(modal_buttons,&modal_button);
-    text(&label,"Install update");
+    text(&label,confirm);
     ((void(*)(void **,void *,void(*)(void **,void *)))0x33805ac)(&modal_callback,central_view,confirm_update);
     ((void(*)(void **,void *,void **,void *,void **))0x1d33fcc)(&modal_button,&label,&modal_callback,&no,&extra);
     ((void(*)(void *,void **))0x6a5138)(modal_buttons,&modal_button);
@@ -306,6 +309,17 @@ static int release_id(char *out,size_t capacity,char *version,size_t version_cap
     if(strspn(field,"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-_")!=length)return updating;
     memcpy(version,field,length);version[length]=0;return updating;
 }
+/* Another MIPSdvr asks to browse My Shows: the same native notice and
+ * confirmation as an update, which keeps priority over it. */
+static void room_request(char *out,size_t capacity)
+{
+    char key[80]="",label[sizeof room_label]="";
+    FILE *file=fopen("/etc/opentivo-system-info/room-request.tsv","r");if(!file)return;
+    int ok=fgets(key,sizeof key,file) && fgets(label,sizeof label,file);fclose(file);
+    key[strcspn(key,"\r\n")]=0;label[strcspn(label,"\r\n")]=0;
+    if(!ok || strlen(key)!=64 || !label[0] || capacity<=64)return;
+    memcpy(out,key,65);memcpy(room_label,label,sizeof room_label);
+}
 static void refresh_gold(int updating,const char *release,const char *version)
 {
     gold_hidden=updating || !release[0];
@@ -319,8 +333,10 @@ static void refresh_gold(int updating,const char *release,const char *version)
         // shared decoration. Hide only Gold's original display for this mode;
         // the existing focus guard excludes it without a second layout pass.
         if(gold_display)((int(*)(void *,int))0x32e12b4)(gold_display,!gold_hidden);
-        if(!gold_hidden && version[0]){
-            char label[sizeof gold_label];snprintf(label,sizeof label,"USB Update: OpenTiVo %s",version);
+        if(!gold_hidden && (version[0] || room_label[0])){
+            char label[sizeof gold_label];
+            if(version[0])snprintf(label,sizeof label,"USB Update: OpenTiVo %s",version);
+            else snprintf(label,sizeof label,"%s",room_label);
             if(strcmp(label,gold_label)){
                 ((void(*)(void **,void *))0x2fff670)(&view,button);
                 view=real_object(view);
@@ -443,6 +459,7 @@ static void poll_central(void **out,void *self)
     void *menu=view_menu();
     if(!root_creator && menu)root_creator=((void **)menu)[37];
     char current[96],version[96];int updating=release_id(current,sizeof current,version,sizeof version);
+    room_label[0]=0;if(!updating && !current[0])room_request(current,sizeof current);
     if(update_modal && time(NULL)-update_opened>3 && !visible(modal_view))finish_update_confirmation(0);
     else if(update_modal && (updating || !current[0] || time(NULL)-update_opened>300))close_update_modal(0);
     extern int opentivo_update_discovery_visibility(int);

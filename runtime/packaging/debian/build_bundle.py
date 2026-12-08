@@ -76,7 +76,7 @@ If a package download fails, the installed client retries after connecting.
 On the desktop, open OpenTiVo Connection Settings and sign into Jellyfin.
 The desktop OpenTE3 Settings.ini controls autoboot, fullscreen and audio.
 Enable autoboot then reboot for automatic login and fullscreen OpenTiVo.
-SSH uses your Debian username and password, or the project client key.
+SSH is off until you set ssh = true under [remote] in Settings.ini and restart.
 ''')
     files=[STAGE/name for name in ('application.tar.gz','runtime.ext4.gz','premiere.vhd.gz','data-manifest.json',
         'firmware-manifest.json','install.sh','install-target.sh','install-dependencies.sh','preseed.cfg','boot-menu.cfg','README.txt')]

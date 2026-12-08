@@ -21,6 +21,31 @@ class Rules(unittest.TestCase):
     def test_menu_lists_the_delivered_sound(self):
         original=source('h264','dts','ac3');rows=formats.delivered(original)['MediaStreams']
         self.assertEqual([r['Codec'] for r in rows],['h264','aac','ac3']);self.assertEqual(original['MediaStreams'][1]['Codec'],'dts')
+    def languages(self,*names,**more):
+        item=source('h264',*['ac3']*len(names),**more)
+        for row,name in zip(item['MediaStreams'][1:],names):row['Language'],_,row['Title']=name.partition(' ')
+        return formats.prefer_english(item)
+    def test_english_sound_is_first(self):
+        item=self.languages('cat','ces','eng commentary','eng','fra',DefaultAudioStreamIndex=1)
+        self.assertEqual(item['DefaultAudioStreamIndex'],4);self.assertEqual(formats.audio_mapping(item)[:2],['-map','0:4?'])
+        self.assertEqual([r['Language'] for r in formats.delivered(item)['MediaStreams'] if r['Type']=='Audio'][0],'eng')
+    def test_file_order_is_kept_when_it_is_already_right(self):
+        for names in (('eng','fra'),('jpn',),('','')):self.assertEqual(formats.audio_mapping(self.languages(*names)),['-map','0:a?'])
+        self.assertEqual(formats.audio_mapping(self.languages('fra','jpn',DefaultAudioStreamIndex=2))[:2],['-map','0:2?'])
+    def test_dozens_of_languages_are_not_all_converted(self):
+        item=self.languages(*['cat']+['deu']*20+['eng'],DefaultAudioStreamIndex=1)
+        self.assertEqual(len(formats.chosen_audio(item,16)[0]),6);self.assertEqual(len(formats.chosen_audio(item,2)[0]),2);self.assertEqual(formats.chosen_audio(item,2)[0][0]['Language'],'eng')
+    def test_foreign_subtitles_do_not_start_by_themselves(self):
+        for language,expected in (('ces',-1),('eng',9),(None,9)):
+            item=source('h264','ac3',DefaultSubtitleStreamIndex=9);item['MediaStreams'].append({'Type':'Subtitle','Index':9,'Language':language})
+            self.assertEqual(formats.prefer_english(item)['DefaultSubtitleStreamIndex'],expected)
+    def test_conversion_keeps_the_film_rate(self):
+        def rate(**values):
+            item=source('h264');item['MediaStreams'][0].update(values);return formats.conversion_rate(item)
+        self.assertEqual([rate(RealFrameRate=47.95205),rate(AverageFrameRate=23.976025,RealFrameRate=23.976025),rate(RealFrameRate=25),rate(RealFrameRate=50),rate(RealFrameRate=59.94),rate(),rate(RealFrameRate=90000)],
+            [23.976,23.976,25,25,29.97,30,30])
+    def test_only_a_dvd_is_examined_at_length(self):
+        self.assertEqual(formats.converted_input(source('hevc'))[-1],'1500000');self.assertEqual(formats.converted_input(source('mpeg2video',IsoType='Dvd'))[-1],'30000000')
     def test_where_to_convert(self):
         film=source('hevc');self.assertFalse(formats.server_should_convert(film,16));self.assertTrue(formats.server_should_convert(film,2))
         film['MediaStreams'][0]['VideoRange']='HDR';self.assertTrue(formats.server_should_convert(film,16))

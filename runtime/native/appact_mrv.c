@@ -44,12 +44,23 @@
 #define TRANSFER_THUNK 0x11cd050u
 #define STREAM_ACTION 0x11cc60cu
 #define STREAM_THUNK 0x11cc5ecu
+#define SET_UP_MENU 0x11cdd60u
 
 static int (*original_get_app_active)(int);
 static int (*original_transfer)(void *, void *);
 static int (*original_transfer_thunk)(void *, void *);
 static int (*original_stream)(void *, void *);
 static int (*original_stream_thunk)(void *, void *);
+
+/* The list marks a PC's programs as transfer-only (screen byte 643, not 644).
+ * The companion plays every video it can transfer, so offer both buttons. */
+static int (*original_set_up_menu)(void *, void *);
+static int set_up_menu(void *self, void *component)
+{
+    unsigned char *screen = self;
+    if(screen[643])screen[644] = 1;
+    return original_set_up_menu(self, component);
+}
 
 static int get_app_active(int definition)
 {
@@ -118,6 +129,8 @@ __attribute__((constructor)) static void install_appact_mrv(void)
     original_transfer = (int (*)(void *, void *))TRANSFER_ACTION;
     original_transfer_thunk = (int (*)(void *, void *))TRANSFER_THUNK;
     original_stream = (int (*)(void *, void *))STREAM_ACTION;
+    if((uintptr_t)dlsym(RTLD_DEFAULT, "_ZN25TvNowPlayingRemoteProgram9SetUpMenuEP11SiComponent") == SET_UP_MENU)
+        original_set_up_menu = (int (*)(void *, void *))SET_UP_MENU;
     original_stream_thunk = (int (*)(void *, void *))STREAM_THUNK;
     long size = sysconf(_SC_PAGESIZE);
     uintptr_t first = GOT_START & ~((uintptr_t)size - 1);
@@ -126,6 +139,13 @@ __attribute__((constructor)) static void install_appact_mrv(void)
     for(uintptr_t *slot = (uintptr_t *)GOT_START; slot < (uintptr_t *)(GOT_START + GOT_SIZE); slot++) {
         if(*slot == GET_APP_ACTIVE){*slot = (uintptr_t)get_app_active;slots++;}
         else if(*slot == IS_STREAMING_PERMITTED){*slot = (uintptr_t)is_streaming_permitted;slots++;}
+        else if(original_set_up_menu && *slot == SET_UP_MENU){*slot = (uintptr_t)set_up_menu;slots++;}
+    }
+    /* The screen calls SetUpMenu through its vtable (entry 65 of 99). */
+    uintptr_t *screen = dlsym(RTLD_DEFAULT, "_ZTV25TvNowPlayingRemoteProgram");
+    if(original_set_up_menu && screen && screen[65] == SET_UP_MENU &&
+       !mprotect((void *)((uintptr_t)(screen + 65) & ~((uintptr_t)size - 1)), size, PROT_READ | PROT_WRITE)) {
+        screen[65] = (uintptr_t)set_up_menu;slots++;
     }
     unsigned commands = patch_vtable("_ZTVN25TvNowPlayingRemoteProgram15TransferCommandE", TRANSFER_ACTION, transfer_action,
                                      TRANSFER_THUNK, transfer_thunk)

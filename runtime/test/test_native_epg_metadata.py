@@ -131,6 +131,30 @@ class MovieYears(unittest.TestCase):
         self.assertEqual((row[3],int(row[6]),int(row[8])),('A real title (1)',0,0))
 
 
+class StartupBudget(unittest.TestCase):
+    def script(self,**options):
+        start=datetime.now(timezone.utc).replace(microsecond=0)
+        channels=[{'Id':'%032x'%n,'Name':'Channel %d'%n,'ChannelNumber':str(n)} for n in (1,2,3)]
+        class Source:
+            def channels(self,offset=0,limit=200):return {'Items':channels,'TotalRecordCount':3}
+            def programs(self,ids,begin,end,offset=0,limit=200):
+                rows=[{'Id':'%032x'%(100+int(i,16)),'ChannelId':i,'Name':'Show','StartDate':start.isoformat(),
+                       'EndDate':(start+timedelta(hours=1)).isoformat()} for i in ids]
+                return {'Items':rows,'TotalRecordCount':len(rows)}
+        with tempfile.TemporaryDirectory() as folder:
+            output=Path(folder)/'s.tcl';importer.prepare(Source(),output,**options)
+            return [line for line in output.read_text().splitlines() if 'importStation 0' in line or 'importDeadline [' in line]
+
+    def test_bounded_import_checks_the_deadline_and_starts_with_visible_channels(self):
+        lines=self.script(budget=120,first={3})
+        self.assertEqual(lines[0],'set importDeadline [expr {[clock seconds]+120}]')
+        self.assertTrue(all(line.startswith('if {[clock seconds]<$importDeadline} {importStation ') for line in lines[1:]))
+        self.assertEqual([int(line.split('importStation ')[1].split()[0],16) for line in lines[1:]],[3,1,2])
+
+    def test_background_refresh_is_not_bounded(self):
+        self.assertTrue(all(line.startswith('importStation ') for line in self.script()))
+
+
 class CoverageUpgrade(unittest.TestCase):
     def ends(self,year,local=True):
         origin=1800000000;now=origin+1200;finish=now+86400

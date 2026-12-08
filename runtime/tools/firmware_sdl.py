@@ -7,10 +7,11 @@ import json
 import os
 from pathlib import Path
 import queue
+import subprocess
 import sys
 import threading
 import time
-from firmware_audio import receive
+from firmware_audio import receive,LOW_END
 from tivo_remote import RemoteControl
 from remote_input import RemoteInput
 from video_plane import VideoPlane, composite, transparent_bounds, presentation_rect
@@ -67,6 +68,52 @@ def fit_kiosk_window(sdl, window):
             sdl.SDL_SetWindowPosition(window, bounds.x, bounds.y)
 
 
+def renderer_flags(modules=Path('/sys/module')):
+    """SDL_CreateRenderer flags: accelerated, with vsync where it works.
+
+    On nouveau a vsynced picture reached the screen about 1.4 seconds after
+    it was presented, so every menu press looked that late.
+    """
+    return 2 if sys.platform == 'linux' and (modules/'nouveau').is_dir() else 6
+
+
+SERVER_BUFFER_MS=140
+
+
+def play_separately(stop, report, tcp_port=None, mute_media=None):
+    """Run audio_player.py, pass on media muting, and restart it if it ends."""
+    # SDL alone keeps about one 43 ms period at the audio server, so a single
+    # late refill was an audible gap. It would also swallow SIGTERM.
+    environment=dict(os.environ,PULSE_LATENCY_MSEC=str(SERVER_BUFFER_MS),SDL_NO_SIGNAL_HANDLERS='1')
+    while not stop.is_set():
+        player=subprocess.Popen([sys.executable,'-u',str(Path(__file__).with_name('audio_player.py')),'--tcp-port',str(tcp_port)],stdin=subprocess.PIPE,text=True,env=environment)
+        report('Firmware audio plays in its own process');muted=None
+        try:
+            while player.poll() is None and not stop.wait(.1):
+                now=bool(mute_media and mute_media())
+                if now!=muted:player.stdin.write('1\n' if now else '0\n');player.stdin.flush();muted=now
+        except OSError:pass
+        try:player.stdin.close();player.wait(2)
+        except (OSError,subprocess.TimeoutExpired):player.kill()
+        stop.wait(1)
+
+
+class Settle:
+    """Repaint a few times after the last change.
+
+    Some graphics drivers (nouveau on a Mac mini) show a buffer only once
+    another has been presented after it. With no video playing, a still menu
+    then stayed one or more pictures behind the firmware indefinitely.
+    """
+    DELAYS=(.1,.3)  # longer than one picture, so playing video is drawn once
+    def __init__(self):self.due=[]
+    def changed(self,now):self.due=[now+delay for delay in self.DELAYS]
+    def repaint(self,now):
+        if not self.due or now<self.due[0]:return False
+        self.due=[at for at in self.due if at>now]
+        return True
+
+
 class Viewer:
     def __init__(self, start, stop, fps=140, audio=True,video=True,audio_tcp_port=None,fullscreen=False,kiosk=False,boot_image=None):
         self.start_runtime, self.stop_runtime = start, stop
@@ -82,6 +129,7 @@ class Viewer:
         self.closed = threading.Event()
         self.images = queue.Queue(maxsize=1)
         self.videos=queue.Queue(maxsize=1)
+        self.wake=threading.Event()  # a new UI or video frame is queued
         self.messages = queue.SimpleQueue()
         self.keys = RemoteInput()
         self.session = None
@@ -107,6 +155,7 @@ class Viewer:
                         try:self.videos.get_nowait()
                         except queue.Empty:pass
                         self.videos.put_nowait(frame)
+                    self.wake.set()
                 else:self.closed.wait(.005)
         finally:plane.close()
 
@@ -162,6 +211,7 @@ class Viewer:
                                 pass
                         self.images.put_nowait((frame, direct.completed_frames,
                                                 (getattr(direct,'width',1280), getattr(direct,'height',720))))
+                        self.wake.set()
                 except (OSError, ValueError, ConnectionError, TimeoutError):
                     if direct:
                         direct.close()
@@ -291,7 +341,8 @@ class Viewer:
                 window = sdl.SDL_CreateWindow(b'OpenTiVo - Original TiVo UI', 0x2fff0000, 0x2fff0000, 1280, 720, 0x2020 | (0x1001 if self.fullscreen else 0))
             sdl.SDL_ShowCursor(0 if self.fullscreen else 1)
             print('Fullscreen pointer hidden' if self.fullscreen else 'Windowed pointer visible',flush=True)
-            renderer = sdl.SDL_CreateRenderer(window, -1, 6) if window else None
+            vsync = renderer_flags()
+            renderer = sdl.SDL_CreateRenderer(window, -1, vsync) if window else None
             if not renderer:
                 raise OSError(sdl.SDL_GetError().decode())
             if sys.platform=='linux' and not self.kiosk:
@@ -303,7 +354,7 @@ class Viewer:
             sdl.SDL_GetRendererInfo(renderer,ctypes.byref(info))
             if not sdl.SDL_GetCurrentDisplayMode(0,mode):
                 refresh = ctypes.c_int.from_buffer(mode,12).value
-                print(f'Presentation: {info.name.decode()}, vsync, display {refresh} Hz, capture limit {self.fps} Hz',flush=True)
+                print(f'Presentation: {info.name.decode()}, {"vsync" if vsync & 4 else "immediate"}, display {refresh} Hz, capture limit {self.fps} Hz',flush=True)
             sdl.SDL_RenderSetLogicalSize(renderer, 1280, 720)
             # Native big-endian ARGB bytes have BGRA packed-word order on x86.
             texture = sdl.SDL_CreateTexture(renderer, 0x16862004, 1, 1280, 720)
@@ -332,7 +383,7 @@ class Viewer:
             threading.Thread(target=self.dispatch, daemon=True).start()
             if self.video_enabled:threading.Thread(target=self.produce_linux_video,daemon=True).start()
             if self.audio:
-                threading.Thread(target=receive, args=(self.closed, self.messages.put),kwargs={
+                threading.Thread(target=play_separately if LOW_END else receive, args=(self.closed, self.messages.put),kwargs={
                     'tcp_port':self.audio_tcp_port,'mute_media':lambda:bool(self.youtube and self.youtube.active)},daemon=True).start()
             else:self.messages.put('Audio muted for decoder testing')
             from first_run_input import Input as SetupInput
@@ -363,6 +414,7 @@ class Viewer:
             complete = None
             latest_pixels = None
             repeat_at = 0
+            settle = Settle()
             release_file=Path('/etc/opentivo/version.json')
             try:loaded_release=release_file.read_bytes()
             except OSError:loaded_release=None
@@ -492,7 +544,11 @@ class Viewer:
                 try:
                     (raw, pitch), complete, size = self.images.get_nowait()
                 except queue.Empty:
-                    self.closed.wait(.001)
+                    # New frames wake this loop at once. Otherwise look for input
+                    # 125 times a second; polling every millisecond used a third
+                    # of a slow processor while nothing changed.
+                    if not redraw:
+                        self.wake.wait(.008);self.wake.clear()
                 else:
                     latest_pixels = (raw, pitch)
                     latest_size = size
@@ -516,6 +572,8 @@ class Viewer:
                         if sharp_api:sdl.SDL_SetTextureScaleMode(status_texture,1)
                         sdl.SDL_UpdateTexture(status_texture,None,ctypes.c_char_p(central_status.pixels),1280*4)
                     redraw=True
+                if redraw:settle.changed(time.monotonic())
+                elif settle.repaint(time.monotonic()):redraw=True
                 if redraw:
                     if sharp_api:sdl.SDL_SetRenderDrawColor(renderer,0,0,0,255)
                     sdl.SDL_RenderClear(renderer)

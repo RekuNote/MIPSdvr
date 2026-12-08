@@ -152,6 +152,14 @@ class CompletedDrawIntegration(unittest.TestCase):
         self.assertIsNone(server.frame(.6))
         server.send(2);self.assertEqual(server.frame(),(pixels(HD),1280*4))
 
+    def test_missed_draw_does_not_reread_a_long_boot_log(self):
+        server=self.presenter();server.role(42)
+        self.assertEqual(server.send(1,valid=False),(0x4f544552,1))
+        # Same length, no roles: a second full read could not find owner 42.
+        server.log.write_text(' '*server.log.stat().st_size)
+        self.assertEqual(server.send(2),(0x4f54414b,2))
+        self.assertEqual(server.frame(),(pixels(HD),1280*4))
+
     def test_valid_sd_boot_can_transition_to_original_hd_and_then_black(self):
         server=self.presenter();server.role(42,silicon=True)
         server.send(1,SD,boundary=1,mode=2);self.assertEqual(server.frame(),(pixels(SD),720*4))

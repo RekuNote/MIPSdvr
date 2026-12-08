@@ -2,7 +2,11 @@
 import csv,difflib,io,os,re,shutil,subprocess,statistics,time
 from PIL import Image,ImageChops,ImageFilter,ImageOps
 
-VERSION='text43-v3'
+# Reading the lettering in every picture takes seconds each on two cores and
+# slows the menus, so those machines use the middle 4:3 part instead. The
+# separate version keeps each method's cached thumbnails apart.
+LOW_END=(os.cpu_count() or 1)<=2
+VERSION='middle43-v1' if LOW_END else 'text43-v3'
 
 def text_boxes(image,title=None,*,focus_title=False):
     """OCR coordinates in source pixels; no images leave this computer."""
@@ -134,6 +138,8 @@ def _crop_4x3(data,title=None,*,focus_title=False):
     quality=(False,-1.0,0.0)
     if image.width*3==image.height*4 and not focus_title:
         result=image.resize((480,360),Image.Resampling.LANCZOS)
+    elif LOW_END:
+        result=ImageOps.fit(image,(480,360),method=Image.Resampling.BILINEAR)
     else:
         boxes=text_boxes(image,title,focus_title=True) if focus_title else text_boxes(image,title)
         title_boxes=boxes

@@ -38,7 +38,7 @@ if Path(sys.argv[0]).name=='pactl' and args==['subscribe']:
 with (root/'state.lock').open('a') as lock:
  fcntl.flock(lock,fcntl.LOCK_EX);state=load();changed=False
  if Path(sys.argv[0]).name=='xrandr':
-  if args==['--prop']:
+  if args in (['--prop'],['--current','--prop']):
    print('HDMI-fixture connected' if state['connected'] else 'HDMI-fixture disconnected')
    print(' audio: '+('on' if state['audio_on'] else 'auto'));print('  supported: auto, on, off')
   elif args==['--output','HDMI-fixture','--set','audio','on']:

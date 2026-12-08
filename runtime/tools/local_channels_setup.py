@@ -4,6 +4,7 @@ Packages come through Debian's signed extrepo chain. The private engine binds
 only loopback and has its own account/data, separate from any existing server.
 The native UI only receives public progress plus its own editable source URLs.
 """
+import calendar
 import configparser
 from contextlib import closing
 import copy
@@ -199,6 +200,29 @@ class Manager:
             if not self.values.get('installed'):raise LocalChannelsError('Install Local Channels support first.')
             self.changed.set();self._publish('queued',True,'Refreshing Local Channels.',85)
             return self.status()
+
+    GUIDE_AGE,GUIDE_RETRY=6*3600,1800
+
+    def refresh_guide(self):
+        """Fetch newer listings only. Unlike refresh(), TiVo is not restarted."""
+        with self.lock:
+            if not self.values.get('installed'):raise LocalChannelsError('Install Local Channels support first.')
+            now=time.monotonic();last=getattr(self,'guide_asked',None)
+            if self.changed.is_set() or last is not None and now-last<self.GUIDE_RETRY:return dict(requested=False)
+            self.guide_asked=now
+        threading.Thread(target=self._start_guide,name='Local guide refresh',daemon=True).start()
+        return dict(requested=True)
+
+    def _start_guide(self):
+        try:
+            api=self.api_factory(read_json(self.root/'credentials.json',{})['admin_token'])
+            task=next(row for row in api.call('ScheduledTasks') if row.get('Key')=='RefreshGuide')
+            ended=str((task.get('LastExecutionResult') or {}).get('EndTimeUtc') or '1970-01-01T00:00:00')[:19]
+            age=time.time()-calendar.timegm(time.strptime(ended,'%Y-%m-%dT%H:%M:%S'))
+            if task.get('State')=='Idle' and age>self.GUIDE_AGE:
+                api.call('ScheduledTasks/Running/'+task['Id'],'POST');print('OPENTIVO_LOCAL_GUIDE_REFRESH started=1',flush=True)
+            else:print(f'OPENTIVO_LOCAL_GUIDE_REFRESH started=0 state={task.get("State")} age_hours={age/3600:.1f}',flush=True)
+        except Exception as error:print('OPENTIVO_LOCAL_GUIDE_REFRESH_FAILED '+type(error).__name__,flush=True)
 
     def _update_active(self):
         return read_json(Path('/run/opentivo-update/state.json'),{}).get('phase') in (
@@ -531,6 +555,7 @@ class Manager:
         if action=='status':return self.status()
         if action=='install':return self.request_install()
         if action=='refresh':return self.refresh()
+        if action=='refresh_guide':return self.refresh_guide()
         if action in ('list_streams','list_epg'):return self.list('streams' if action=='list_streams' else 'epg')
         if action in ('remove_stream','remove_epg'):return self.remove('streams' if action=='remove_stream' else 'epg',request.get('identifier'))
         if action in ('save_stream','save_epg'):

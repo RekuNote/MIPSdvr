@@ -112,7 +112,7 @@ class RegionalSubtitles(unittest.TestCase):
         tracks = self.tracks({'Codec': 'subrip', 'IsTextSubtitleStream': True})
         options = tracks.video_options(12345)
         self.assertEqual(options[0], '-vf')
-        self.assertTrue(options[1].startswith('setpts=PTS+12.345/TB,subtitles=filename='))
+        self.assertTrue(options[1].startswith("scale=w='min(1280,iw)':h=-2,setpts=PTS+12.345/TB,subtitles=filename="))
         self.assertIn(':force_style=', options[1])
         self.assertTrue(options[1].endswith(',setpts=PTS-12.345/TB'))
         self.assertEqual(tracks.choice, (True, 3))
@@ -128,7 +128,7 @@ class RegionalSubtitles(unittest.TestCase):
         self.country.write_text('United States')
         tracks = self.tracks({'Codec': 'subrip'})
         graph = tracks.video_options(2500)[1]
-        self.assertEqual(graph, f'setpts=PTS+2.500/TB,subtitles=filename={self.ass},setpts=PTS-2.500/TB')
+        self.assertEqual(graph, f"scale=w='min(1280,iw)':h=-2,setpts=PTS+2.500/TB,subtitles=filename={self.ass},setpts=PTS-2.500/TB")
 
     def test_authored_ass_filter_is_unchanged(self):
         tracks = self.tracks({'Codec': 'ass'})
@@ -138,7 +138,7 @@ class RegionalSubtitles(unittest.TestCase):
         tracks = self.tracks({'Codec': 'hdmv_pgs_subtitle', 'IsTextSubtitleStream': False})
         tracks.subtitle_path = lambda index: (None, tracks.subtitles[0])
         self.assertEqual(tracks.video_options(0)[:4], [
-            '-filter_complex', '[0:v:0][0:3]overlay=eof_action=pass[v]', '-map', '[v]'])
+            '-filter_complex', "[0:v:0][0:3]overlay=eof_action=pass,scale=w='min(1280,iw)':h=-2[v]", '-map', '[v]'])
 
     def test_external_bitmap_keeps_server_overlay(self):
         tracks = self.tracks({'Codec': 'hdmv_pgs_subtitle', 'IsTextSubtitleStream': False, 'IsExternal': True})

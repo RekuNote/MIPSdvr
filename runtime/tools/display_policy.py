@@ -3,6 +3,7 @@ import argparse
 import ctypes
 import ctypes.util
 from functools import lru_cache
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -106,8 +107,26 @@ def mirror_command(displays, uhd=False):
     return command if changed else None
 
 
-def query():
-    result = subprocess.run(['xrandr', '--query'], check=True, capture_output=True, text=True, timeout=5)
+def connectors(root=Path('/sys/class/drm')):
+    """What the kernel already knows is plugged in, without asking a display."""
+    result = []
+    for folder in sorted(root.glob('card*-*')):
+        try:
+            result.append((folder.name, (folder / 'status').read_text().strip(),
+                           hashlib.sha256((folder / 'edid').read_bytes()).hexdigest()))
+        except OSError:
+            continue
+    return result
+
+
+def query(probe=True):
+    """Probing reads every display's EDID and stops all drawing for about 70 ms.
+
+    Doing that every two seconds made films hitch. Probe after a connection
+    change only; otherwise ask X for the configuration it already has.
+    """
+    command = ['xrandr', '--query'] if probe else ['xrandr', '--current', '--query']
+    result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
     return outputs(result.stdout)
 
 
@@ -141,7 +160,7 @@ def hdmi_audio_commands(text):
 def enable_hdmi_audio():
     """Repair auto/EDID audio-link selection without toggling a working link."""
     try:
-        result=subprocess.run(['xrandr','--prop'],check=True,capture_output=True,text=True,timeout=5)
+        result=subprocess.run(['xrandr','--current','--prop'],check=True,capture_output=True,text=True,timeout=5)
         for command in hdmi_audio_commands(result.stdout):
             subprocess.run(command,check=True,capture_output=True,timeout=5)
     except (OSError,ValueError,subprocess.SubprocessError):
@@ -187,10 +206,14 @@ def watch():
             return
         inhibitor = None
         previous = None
+        plugged = None
         try:
             while True:
                 try:
-                    displays = query()
+                    now = connectors()
+                    # Without kernel connector information, keep probing.
+                    displays = query(probe=not now or now != plugged)
+                    plugged = now
                     try:
                         from uhd import enabled
                         uhd = enabled()

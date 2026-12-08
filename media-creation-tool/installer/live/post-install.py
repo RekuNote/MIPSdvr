@@ -60,6 +60,6 @@ rules=Path('/etc/polkit-1/rules.d');rules.mkdir(parents=True,exist_ok=True)
     }
 });
 ''')
-subprocess.run(['systemctl','enable','opente3-recording.service','opente3-settings.path','ssh.service','opentivo-network-watchdog.service'],check=True)
+subprocess.run(['systemctl','enable','opente3-recording.service','opente3-settings.path','opentivo-network-watchdog.service'],check=True)
 subprocess.run(['/usr/bin/python3','/opt/opente3/project/tools/debian_boot_config.py'],check=True)
 subprocess.run(['/usr/bin/python3','/var/cache/opente3-installer/black-boot.py'],check=True)

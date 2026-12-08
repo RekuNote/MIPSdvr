@@ -61,6 +61,9 @@ def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=No
     images=(collection or {}).get('image')
     if images:row['image']=images
     if not series:
+        # MdoUtil.isMovie looks only for this attribute; without it the info
+        # pane has no type for the row and stays empty.
+        row['attribute']=['movie']
         if record.get('contentId'):row['contentId']=record['contentId']
         if collection:row.update(levelOfDetail='medium',collectionForCollectionId=collection)
         return row

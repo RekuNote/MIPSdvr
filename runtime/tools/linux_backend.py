@@ -16,7 +16,16 @@ RESTARTABLE=('guide','media','decoder','audio','mind','system-info','tuner-feede
 # channel plus at most this many new ones; native_epg_refresher imports the
 # rest (channels without listings are always due) once the UI is running.
 STARTUP_NEW_CHANNELS=60
+# The menus wait for this import. A slow machine needed 15 minutes for 279
+# known channels, so stop here too and leave the rest to the refresher.
+STARTUP_EPG_SECONDS=120
 FRESH_OVERLAY_BYTES=256<<20   # a new TiVo database: every station is new
+
+
+def background(child):
+    """Let live TV and the menus run before channel checks and guide imports."""
+    try:os.setpriority(os.PRIO_PROCESS,child.pid,10)
+    except (AttributeError,OSError):pass
 
 
 def startup_epg_channels(entries,existing,fresh_database=False):
@@ -29,6 +38,15 @@ def startup_epg_channels(entries,existing,fresh_database=False):
             new+=1
         numbers.append(entry['number'][0])
     return numbers
+
+
+def visible_channels(data):
+    """Channels the viewer has not hidden; they get their listings first."""
+    try:
+        from live_selection import snapshot
+        channels,hidden,_=snapshot(data)
+        return {major for major,minor,_ in channels if (major,minor) not in hidden}
+    except Exception:return set()  # ordering only; never block startup
 
 
 class Backend:
@@ -45,6 +63,7 @@ class Backend:
         command=[sys.executable,str(ROOT/'tools'/script),*arguments] if name in ('tuner-feeder','dvr-lineup','guide-policy') else user_command(sys.executable,ROOT/'tools'/script,*arguments)
         child=subprocess.Popen(command,
             stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        if name=='dvr-lineup':background(child)
         self.children.append((child,log));self.graceful_waits[child]=graceful_timeout;self.specs[name]=(script,arguments,child);time.sleep(.15)
         if child.poll() is not None:raise RuntimeError('Host '+name+' failed; see its private process log')
         if name=='mind':self.ensure_supervisor()
@@ -152,7 +171,8 @@ class Backend:
             from prepare_native_epg import prepare as prepare_epg
             overlay=self.data/'storage/premiere-overlay.sqlite3'
             fresh=not overlay.is_file() or overlay.stat().st_size<FRESH_OVERLAY_BYTES
-            report=prepare_epg(source,epg,hours=6,channel_numbers=startup_epg_channels(entries,existing,fresh))
+            report=prepare_epg(source,epg,hours=6,channel_numbers=startup_epg_channels(entries,existing,fresh),
+                budget=STARTUP_EPG_SECONDS,first=visible_channels(self.data))
             if report['channels']:
                 print('Prepared native guide metadata:',report['channels'],
                       'channels,',report['programmes'],'programmes',flush=True)
@@ -175,17 +195,24 @@ class Backend:
         health_log=(self.data/'channel-health-process.log').open('wb')
         health=subprocess.Popen([sys.executable,str(ROOT/'tools/linux_channel_health.py')],
             stdout=health_log,stderr=subprocess.STDOUT,start_new_session=True)
+        background(health)
         self.children.append((health,health_log))
         # The startup import covers 3 hours; keep the original mini guide,
         # banner and Guide programme pane supplied for as long as it runs.
         epg_log=(self.data/'epg-refresh-process.log').open('wb')
         refresher=subprocess.Popen([sys.executable,str(ROOT/'tools/native_epg_refresher.py')],
             stdout=epg_log,stderr=subprocess.STDOUT,start_new_session=True)
+        background(refresher)
         self.children.append((refresher,epg_log))
         self.graceful_waits[refresher]=125
         # Native tuner DVR (experimental): stream feeder for the recording inputs.
         if (self.data/'native-tuners').is_file():
             self.start('tuner-feeder','tuner_feeder.py')
+        from foreground_priority import low_end
+        if low_end():
+            priority_log=(self.data/'foreground-priority.log').open('wb')
+            self.children.append((subprocess.Popen([sys.executable,str(ROOT/'tools/foreground_priority.py')],
+                stdout=priority_log,stderr=subprocess.STDOUT,start_new_session=True),priority_log))
         # TiVo standby suspends Linux; waking Linux wakes the TiVo.
         power_log=(self.data/'standby-power-process.log').open('wb')
         power=subprocess.Popen([sys.executable,str(ROOT/'tools/standby_power.py')],

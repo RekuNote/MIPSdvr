@@ -11,6 +11,9 @@ from jellyfin_libraries import Libraries
 from jellyfin_native_lists import NativeLists
 
 
+# Starting the firmware's Tcl shell takes about four seconds on a slow machine.
+REENTRY_SECONDS=20
+
 def current_top(data):
     try:
         session=json.loads((Path(data)/'viewer-session.json').read_text())['session_id']
@@ -47,7 +50,7 @@ class ServerMenu(NativeLists):
             lease=view['session_id'] if view.get('running') else None
         except (OSError,ValueError,KeyError):lease=None
         self.pending_reentry=True;self.reentry+=1;revision=self.reentry
-        self.reentry_deadline=time.monotonic()+8
+        self.reentry_deadline=time.monotonic()+REENTRY_SECONDS
         def current_top():
             view=json.loads((self.data/'viewer-session.json').read_text())
             if not lease or not view.get('running') or view.get('session_id')!=lease:return None
@@ -60,7 +63,7 @@ class ServerMenu(NativeLists):
         try:baseline=current_top()
         except (OSError,ValueError,KeyError):baseline=None
         def navigate():
-            deadline=time.monotonic()+8
+            deadline=time.monotonic()+REENTRY_SECONDS
             while time.monotonic()<deadline and self.pending_reentry and revision==self.reentry:
                 try:
                     top=current_top()

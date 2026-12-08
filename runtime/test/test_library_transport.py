@@ -79,7 +79,7 @@ class PlanTests(unittest.TestCase):
 
 
 class ConstructorTests(unittest.TestCase):
-    def construct(self,row,*,start=0,choice=(False,-1),local=None):
+    def construct(self,row,*,start=0,choice=(False,-1),local=None,**options):
         commands=[];track_sources=[];requests=[]
         class Client:
             url='https://us.invalid/base';authorization='private-fixture-header';user_id='fixture-user'
@@ -112,7 +112,7 @@ class ConstructorTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules,modules));stack.enter_context(patch.object(media.subprocess,'Popen',Process))
             stack.enter_context(patch.object(media.threading,'Thread',Thread))
-            stream=media.LibraryStream(Client(),IDENTITY,'owned-ffmpeg-fixture',start_ms=start)
+            stream=media.LibraryStream(Client(),IDENTITY,'owned-ffmpeg-fixture',start_ms=start,**options)
             stream.close()
         return commands[0],track_sources,requests
 
@@ -120,13 +120,20 @@ class ConstructorTests(unittest.TestCase):
         command,tracks,_=self.construct(source(VideoType='VideoFile',IsoType=None),start=2500)
         query=parse_qs(urlsplit(command[command.index('-i')+1]).query)
         self.assertEqual(query['static'],['true']);self.assertEqual(command[command.index('-ss')+1],'2.500')
-        self.assertIn('0:a?',command);self.assertEqual(len([r for r in tracks[0]['MediaStreams'] if r['Type']=='Audio']),2)
+        self.assertEqual([command[k+1] for k,w in enumerate(command) if w=='-map'],['0:v:0?','0:2?','0:1?'])  # English first, all kept
+        self.assertEqual(len([r for r in tracks[0]['MediaStreams'] if r['Type']=='Audio']),2)
 
     def test_actual_constructor_existing_external_bitmap_server_overlay_route_is_preserved(self):
         command,_,_=self.construct(source(VideoType='VideoFile',IsoType=None,ExternalSubtitleFixture=True),start=2500,choice=(True,6))
         query=parse_qs(urlsplit(command[command.index('-i')+1]).query)
         self.assertEqual(query['static'],['false']);self.assertEqual(query['allowVideoStreamCopy'],['false'])
         self.assertNotIn('-ss',command)
+
+    def test_track_change_asks_the_server_nothing_again(self):
+        row=source(VideoType='VideoFile',IsoType=None,Size=40_000_000_000,RunTimeTicks=60_000_000_000)
+        with patch.object(media,'too_fast_for_link',side_effect=AssertionError('No second speed test')):
+            command,_,requests=self.construct(row,start=2500,like=([copy.deepcopy(row)],False))
+        self.assertEqual(requests,[]);self.assertEqual(parse_qs(urlsplit(command[command.index('-i')+1]).query)['static'],['true'])
 
     def test_unsupported_downloaded_dvd_is_rejected_without_raw_demux_fallback(self):
         with self.assertRaisesRegex(OSError,'disc_kind_unsupported'):

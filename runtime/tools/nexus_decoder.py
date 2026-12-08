@@ -344,6 +344,8 @@ class Pump:
         # PCM is still emitted only by the actual decoded-sample path.
         if self.plane.owner is self:self.plane.audio_pts=pts45k*2
     def pace(self,seconds,*,audio=False,generation=None):
+        from slow_video import reserve
+        held=reserve(getattr(self,'live_identity',None),self.speed,getattr(self,'trick_mode',0))
         with self.condition:
             while True:
                 if generation is not None and not self.video_presenter.valid(generation):return False
@@ -368,7 +370,7 @@ class Pump:
                     due=time.monotonic() if self.origin_wall is None else self.origin_wall+self.frame_interval*repeat
                     self.origin_wall=due;self.origin_pts=seconds
                 else:
-                    if self.origin_pts is None:self.origin_pts=seconds;self.origin_wall=time.monotonic()
+                    if self.origin_pts is None:self.origin_pts=seconds;self.origin_wall=time.monotonic()+held
                     due=self.origin_wall+(seconds-self.origin_pts)/self.speed
                     now=time.monotonic()
                     if now-due>.25 or due-now>2:
@@ -379,7 +381,7 @@ class Pump:
                             self.metrics['audio_max_lateness_ms']=max(self.metrics.get('audio_max_lateness_ms',0),(now-due)*1000)
                             self.metrics['audio_max_ahead_ms']=max(self.metrics.get('audio_max_ahead_ms',0),(due-now)*1000)
                             return False
-                        self.origin_pts=seconds;self.origin_wall=now;due=now
+                        self.origin_pts=seconds;self.origin_wall=due=now+held
                         self.metrics['clock_resyncs']=self.metrics.get('clock_resyncs',0)+1
                 while due>time.monotonic() and not self.stopped:
                     if generation is not None and not self.video_presenter.valid(generation):return False
@@ -438,13 +440,14 @@ class Pump:
             mode=str(self.trick_mode);counts[mode]=counts.get(mode,0)+1
         return True
     def audio_output(self):
+        from slow_video import audio_lead
         while not self.stopped:
             try:stamp,samples,pid=self.audio_queue.get(timeout=.1)
             except queue.Empty:continue
             if pid!=self.audio_pid or self.trick_mode:continue
             try:
                 if stamp is not None and self.audio_discard_before is not None and stamp<self.audio_discard_before:continue
-                if stamp is not None and not self.pace(stamp,audio=True):
+                if stamp is not None and not self.pace(stamp-audio_lead(self.speed,self.trick_mode),audio=True):
                     self.metrics['audio_clock_drop_samples']=self.metrics.get('audio_clock_drop_samples',0)+len(samples)//4
                     continue
             except EOFError:return
@@ -462,6 +465,7 @@ class Pump:
             if stamp is not None:self.plane.audio_pts=int(stamp*90000)
             self.metrics['audio_output_samples']=self.metrics.get('audio_output_samples',0)+len(samples)//4
     def decode(self):
+        from slow_video import half_rate
         self.metrics['phase']='opening'
         try:
             if NATIVE_DVR and self.video_codec==5:
@@ -521,6 +525,7 @@ class Pump:
                             self.metrics['video_frame_time']=frame.time
                             fps=self.picture_cadence(frame.time,fps,cadence)
                             if not self.video_enabled:continue
+                            if half_rate(self.trick_mode,getattr(self,'frame_interval',0),self.metrics['video_frames']):continue
                             if not self.video_presenter.valid(generation):continue
                             # A shared output's idle classic decoder can be
                             # configured while IP media is feeding another
