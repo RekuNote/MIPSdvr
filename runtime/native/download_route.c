@@ -93,6 +93,40 @@ static int version_label(void *offer,char *out,size_t capacity)
     for(int i=9;i<label.length;i++)if((unsigned char)label.data[i]<32 || (unsigned char)label.data[i]>126)return 0;
     memcpy(out,label.data+9,label.length-9);out[label.length-9]=0;return 1;
 }
+/* A title's "Watch now" list (VodOfferMenuDelegate) prints only the provider
+ * name, so every copy on one server was the same row. The row is narrow: show
+ * the label through its file size, then the server when Python added one. */
+static int row_label(const char *full,char *out,size_t capacity)
+{
+    size_t used=0;int sized=0;
+    while(*full){
+        const char *end=strstr(full," / ");
+        size_t length=end?(size_t)(end-full):strlen(full);
+        if(sized && strncmp(full,"on ",3))break;
+        if(used+length+2>capacity)return 0;
+        if(used)out[used++]=' ';
+        memcpy(out+used,full,length);used+=length;
+        if(sized)break;
+        sized=length>2 && full[length-1]=='B' && (full[length-2]==' ' || (length>3 && full[length-3]==' '));
+        if(!end)break;
+        full=end+3;
+    }
+    out[used]=0;return used>0;
+}
+typedef void *(*OfferNameFn)(struct Text *,void *,void **);
+static OfferNameFn original_offer_name,original_vod_name;
+static void *name_offer(OfferNameFn original,struct Text *out,void *delegate,void **offer)
+{
+    char full[160],label[160];
+    void *result=original(out,delegate,offer);
+    if(offer && *offer && version_label(*offer,full,sizeof full) && row_label(full,label,sizeof label))
+        ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(out,label);
+    return result;
+}
+static void *offer_name(struct Text *out,void *delegate,void **offer)
+{return name_offer(original_offer_name,out,delegate,offer);}
+static void *vod_name(struct Text *out,void *delegate,void **offer)
+{return name_offer(original_vod_name,out,delegate,offer);}
 static int array_length(void *array)
 {int count;memcpy(&count,(char *)array+sizeof(void *),sizeof count);return count;}
 static void array_get(void **out,void *array,int at)
@@ -305,6 +339,14 @@ __attribute__((constructor)) static void install_local_download_route(void)
         *(uintptr_t *)(0x4a527b0+284)=(uintptr_t)add_watch_now_and_download;
         download_menu=1;
     }
-    fprintf(stderr,"OPENTE3_LOCAL_DOWNLOAD installed=1 quick_menu=1 version_rows=1 download_menu=%d\n",download_menu);
+    int named_rows=0;
+    /* VodOfferMenuDelegate: getVodNameForOffer, getPartnerDisplayNameForOffer. */
+    if(*(uintptr_t *)0x4a42004==0x2fcfbe4 && *(uintptr_t *)0x4a42008==0x2fcecb8 &&
+       !mprotect((void *)(0x4a42004&~(page-1)),page,PROT_READ|PROT_WRITE)){
+        original_vod_name=(OfferNameFn)0x2fcfbe4;original_offer_name=(OfferNameFn)0x2fcecb8;
+        *(uintptr_t *)0x4a42004=(uintptr_t)vod_name;*(uintptr_t *)0x4a42008=(uintptr_t)offer_name;
+        named_rows=1;
+    }
+    fprintf(stderr,"OPENTE3_LOCAL_DOWNLOAD installed=1 quick_menu=1 version_rows=1 download_menu=%d named_rows=%d\n",download_menu,named_rows);
 }
 #endif

@@ -165,8 +165,9 @@ class ConstructorTests(unittest.TestCase):
             def poll(self):return self.code
             def kill(self):events.append('ffmpeg-kill');self.code=-9
             def wait(self,**kwargs):self.code=0 if self.code is None else self.code;return self.code
-        modules={'jellyfin_downloads':SimpleNamespace(Downloads=Downloads),'jellyfin_tracks':SimpleNamespace(Tracks=Tracks),
-            'bluray_stream':SimpleNamespace(BluRayInput=Reader),'media_process':SimpleNamespace(owned_command=lambda argv:argv)}
+        modules={'read_ahead':SimpleNamespace(ReadAhead=None,BufferedFile=lambda url,*_:SimpleNamespace(address=url,close=lambda:None)),
+            'jellyfin_downloads':SimpleNamespace(Downloads=Downloads),'jellyfin_tracks':SimpleNamespace(Tracks=Tracks),
+            'bluray_stream':SimpleNamespace(BluRayInput=Reader,BluRayError=type('BluRayError',(OSError,),{})),'media_process':SimpleNamespace(owned_command=lambda argv:argv)}
         with ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules,modules))
             stack.enter_context(patch.object(media.subprocess,'Popen',Process))
@@ -241,7 +242,7 @@ class ConstructorTests(unittest.TestCase):
         command,kwargs=result.commands[0]
         self.assertFalse(result.readers);self.assertIn('static=true',command[command.index('-i')+1])
         self.assertIn('0:a?',command);self.assertEqual(command[command.index('-ss')+1],'2.500')
-        self.assertIn('-headers',command);self.assertEqual(kwargs['stdin'],media.subprocess.DEVNULL)
+        self.assertNotIn('-headers',command);self.assertEqual(kwargs['stdin'],media.subprocess.DEVNULL)
         self.assertNotIn('-probesize',command);self.assertNotIn('-analyzeduration',command)
         result.stream.close()
 

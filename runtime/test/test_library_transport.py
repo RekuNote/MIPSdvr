@@ -105,7 +105,9 @@ class ConstructorTests(unittest.TestCase):
             def __init__(self,command,**kwargs):commands.append(command);self.stdout=io.BytesIO();self.stderr=io.BytesIO()
             def poll(self):return 0
             def wait(self,**kwargs):return 0
-        modules={'jellyfin_downloads':SimpleNamespace(Downloads=Downloads),'jellyfin_tracks':SimpleNamespace(Tracks=Tracks),
+        # The buffer passes this exact upstream address on (test_buffered_film.py).
+        modules={'read_ahead':SimpleNamespace(ReadAhead=None,BufferedFile=lambda url,*_:SimpleNamespace(address=url,close=lambda:None)),
+                 'jellyfin_downloads':SimpleNamespace(Downloads=Downloads),'jellyfin_tracks':SimpleNamespace(Tracks=Tracks),
                  'media_process':SimpleNamespace(owned_command=lambda command:command)}
         with ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules,modules));stack.enter_context(patch.object(media.subprocess,'Popen',Process))

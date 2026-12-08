@@ -87,7 +87,7 @@ class HttpTests(unittest.TestCase):
   try:
    self.assertEqual(ranges.blocks(0,1),bytes(2048));time.sleep(.02);self.assertEqual(sum(len(c.requests) for c in calls),1)
    ranges.streaming();self.assertEqual(ranges.blocks(0,1),bytes(2048));time.sleep(.03)
-   requests=[row for conn in calls for row in conn.requests];self.assertEqual(len(requests),3);self.assertEqual(requests[-1][2]['Range'],f'bytes={module.STREAM_CHUNK}-{2*module.STREAM_CHUNK-1}')
+   requests=[row for conn in calls for row in conn.requests];self.assertEqual(len(requests),3);requests.sort(key=lambda row:int(row[2]['Range'][6:].split('-')[0]));self.assertEqual(requests[-1][2]['Range'],f'bytes={module.STREAM_CHUNK}-{2*module.STREAM_CHUNK-1}')
    self.assertLessEqual(len(ranges.workers),2);self.assertLessEqual(len(ranges.entries)*module.STREAM_CHUNK,16*1024*1024)
   finally:ranges.close()
  def test_cancel_unblocks_waiter_and_closes_owned_sockets(self):

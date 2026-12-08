@@ -4,6 +4,7 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request,urlopen
+from app_identity import user_agent
 
 DATA=Path('/var/lib/opente3')
 
@@ -345,6 +346,7 @@ class Media:
         art_id=uuid.UUID(art_id).hex
         for image in ('Primary','Thumb','Backdrop'):
             request=Request(client.url+'/Items/'+art_id+'/Images/'+image+'?'+urlencode({'maxWidth':640,'quality':90}))
+            request.add_header('User-Agent',user_agent())
             request.add_unredirected_header('Authorization',client.authorization)
             try:
                 with urlopen(request,timeout=6) as response:
@@ -368,9 +370,11 @@ class Media:
                 except (OSError,ValueError):pass
                 owner=source.client_for(verified['Id'])
                 request=Request(owner.url+'/Items/'+uuid.UUID(verified['Id']).hex+'/Images/Primary?'+urlencode({'maxWidth':960,'quality':90}))
+                request.add_header('User-Agent',user_agent())
                 request.add_unredirected_header('Authorization',owner.authorization);candidates.append(request)
             if item.get('ChannelId'):
                 request=Request(client.url+'/Items/'+uuid.UUID(item['ChannelId']).hex+'/Images/Primary?'+urlencode({'maxWidth':640,'quality':90}))
+                request.add_header('User-Agent',user_agent())
                 request.add_unredirected_header('Authorization',client.authorization);candidates.append(request)
             for request in candidates:
                 try:
@@ -419,6 +423,7 @@ class Media:
         policy=client.get('Users/'+client.user_id).get('Policy',{})
         if policy.get('IsDisabled') or policy.get('EnableContentDownloading') is False:raise PermissionError('Transfers are disabled for this account')
         request=Request(client.url+'/Videos/'+uuid.UUID(item['Id']).hex+'/stream?static=true')
+        request.add_header('User-Agent',user_agent())
         request.add_unredirected_header('Authorization',client.authorization)
         response=urlopen(request,timeout=20)
         return response,int(response.headers.get('Content-Length') or 0),response.headers.get_content_type()

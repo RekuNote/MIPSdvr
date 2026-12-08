@@ -49,6 +49,14 @@ class Jellyfin:
     def get(self, path, *, _timeout=None, **params):
         return self._json_request(path, 'GET', None, params, timeout=_timeout or 15)
 
+    def steady_get(self, path, **params):
+        """GET for something the viewer is waiting on: one slow reply from a
+        distant server is asked again instead of failing the whole action."""
+        try:return self.get(path, _timeout=6, **params)
+        except ValueError as error:
+            if ' HTTP 4' in str(error):raise
+            return self.get(path, **params)
+
     def post(self, path, payload=None, **params):
         return self._json_request(path, 'POST', payload, params)
 

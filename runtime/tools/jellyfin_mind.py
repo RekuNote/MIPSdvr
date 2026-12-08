@@ -12,6 +12,7 @@ import zlib
 import importlib
 import jellyfin_catalog
 import jellyfin_ondemand
+import jellyfin_versions
 import jellyfin_source
 import jellyfin_titles
 import native_recording_metadata
@@ -42,6 +43,7 @@ importlib.reload(native_recording_metadata)
 importlib.reload(native_genres)
 importlib.reload(native_download_inventory)
 importlib.reload(recording_channels)
+importlib.reload(jellyfin_versions)
 # Provider revision: include local library playback offer entitlements.
 # The live bridge reloads this provider without interrupting the firmware's
 # authenticated socket. Reload its catalog contract at the same boundary.

@@ -224,7 +224,7 @@ class LibraryConstructor(unittest.TestCase):
             def kill(self):self.code=-9
             def wait(self,**kwargs):self.code=0;return 0
         modules={'jellyfin_downloads':SimpleNamespace(Downloads=Downloads),'jellyfin_tracks':SimpleNamespace(Tracks=Tracks),
-            'bluray_stream':SimpleNamespace(BluRayInput=Reader),'media_process':SimpleNamespace(owned_command=lambda argv:argv)}
+            'bluray_stream':SimpleNamespace(BluRayInput=Reader,BluRayError=type('BluRayError',(OSError,),{})),'media_process':SimpleNamespace(owned_command=lambda argv:argv)}
         with ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules,modules));stack.enter_context(patch.object(m.subprocess,'Popen',Process));stack.enter_context(patch.object(m.threading,'Thread',Thread))
             try:stream=m.LibraryStream(client,IDENTITY,'synthetic-ffmpeg',start_ms=1200)

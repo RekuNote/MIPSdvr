@@ -7,6 +7,7 @@ No public HTTP endpoint, full-image download, disk cache or native-state write.
 import collections,hashlib,http.client,json,os,queue,re,select,socket,struct,subprocess,threading,time
 from pathlib import Path
 from urllib.parse import urlencode,urlsplit
+from app_identity import user_agent
 
 INDEX_CHUNK=64*1024
 STREAM_CHUNK=2*1024*1024
@@ -87,7 +88,7 @@ class _Ranges:
         size=source.get('Size')
         if type(size)is not int or size<=0 or size%2048 or size>2147483647*2048:_fail('disc_size_invalid')
         self.parsed=parsed;self.path=parsed.path.rstrip('/')+'/Videos/'+identity+'/stream?'+urlencode({'static':'true','mediaSourceId':source['Id']})
-        self.authorization=str(client.authorization);self.size=size;self.key=_source_key(client,identity,source);self.clock=clock
+        self.authorization=str(client.authorization);self.agent=user_agent();self.size=size;self.key=_source_key(client,identity,source);self.clock=clock
         self.started=clock();self.phase='index';self.closed=threading.Event();self.lock=threading.RLock();self.entries=collections.OrderedDict();self.pending_index=collections.OrderedDict()
         self.jobs=queue.PriorityQueue(maxsize=4);self.sequence=0;self.connections=set();self.responses=set();self.etag=_index_validator(self.key);self.index_gets=0;self.index_bytes=0;self.index_cache_hit=False
         self.factory=connection_factory;self.workers=[]
@@ -112,7 +113,7 @@ class _Ranges:
         deadline=self.clock()+timeout;connection.timeout=timeout
         if connection.sock:connection.sock.settimeout(timeout)
         end=min(self.size,entry.base+entry.size)-1;length=end-entry.base+1
-        headers={'Authorization':self.authorization,'Range':f'bytes={entry.base}-{end}','Accept-Encoding':'identity'}
+        headers={'Authorization':self.authorization,'User-Agent':self.agent,'Range':f'bytes={entry.base}-{end}','Accept-Encoding':'identity'}
         with self.lock:
             if self.etag and not self.etag.startswith('W/'):headers['If-Range']=self.etag
         self._check();connection.request('GET',self.path,headers=headers)

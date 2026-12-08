@@ -3,6 +3,7 @@ import hashlib,json,os,threading
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request,urlopen
+from app_identity import user_agent
 from setup_linux_translation import data_root
 
 _lock=threading.RLock()
@@ -156,7 +157,7 @@ class Tracks:
                 return target,stream
             media=quote(str(self.media_source['Id']),safe='')
             request=Request(f'{self.client.url}/Videos/{self.identity}/{media}/Subtitles/{index}/Stream.ass',
-                            headers={'Authorization':self.client.authorization})
+                            headers={'Authorization':self.client.authorization,'User-Agent':user_agent()})
             with urlopen(request,timeout=15) as response:data=response.read(10*1024*1024+1)
             if len(data)>10*1024*1024:raise ValueError('Subtitle exceeds limit')
             if b'[Script Info]' not in data:raise ValueError('Jellyfin returned no ASS subtitles')

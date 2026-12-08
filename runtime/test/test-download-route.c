@@ -107,6 +107,8 @@ static void stock_watch_now(void *out,void *self,void **data)
     }
     (void)out;
 }
+static void *provider_name(struct Text *out,void *self,void **offer)
+{(void)self;(void)offer;out->length=8;out->data="Provider";return out;}
 static void *test_address(uintptr_t address)
 {
     switch(address){
@@ -220,6 +222,20 @@ int main(void)
     watch_rows[1]=versions[0];menu_count=parents=0;
     add_watch_now_and_download(&unused,delegate,&data);assert(menu_count==3 && parents==0);
     for(int i=0;i<allocation_count;i++)free(allocations[i]);
-    puts("PASS: 37 production download dispatch, ownership, version identity and label cases");
+    static const char *const names[][2]={
+      {"1h 42m / Blu-ray / 40.5 GB / 1080p / DTS 8 ch","1h 42m Blu-ray 40.5 GB"},
+      {"24m / TS / 3.5 GB / on Server (UK) / 1080p","24m TS 3.5 GB on Server (UK)"},
+      {"Directors Cut / 1h 30m / MKV / 700.0 MB","Directors Cut 1h 30m MKV 700.0 MB"},
+      {"TS / 12 B / MP3","TS 12 B"},{"MKV","MKV"}};
+    char text[160];
+    for(size_t i=0;i<sizeof names/sizeof *names;i++)assert(row_label(names[i][0],text,sizeof text) && !strcmp(text,names[i][1]));
+    assert(!row_label(names[0][0],text,12) && !row_label("",text,sizeof text));
+    original_offer_name=original_vod_name=provider_name;
+    struct Text name={0};void *offer=(void *)versions[0];
+    assert(offer_name(&name,delegate,&offer)==&name && !strcmp(name.data,"1080p TS 3.5 GB"));
+    assert(vod_name(&name,delegate,&offer)==&name && !strcmp(name.data,"1080p TS 3.5 GB"));
+    offer=(void *)foreign[0];assert(offer_name(&name,delegate,&offer)==&name && !strcmp(name.data,"Provider"));
+    offer=NULL;assert(offer_name(&name,delegate,&offer)==&name && !strcmp(name.data,"Provider"));
+    puts("PASS: 48 production download dispatch, ownership, version identity and label cases");
     return 0;
 }

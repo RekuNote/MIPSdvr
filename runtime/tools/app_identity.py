@@ -36,3 +36,8 @@ def authorization(token=None,identity=None):
             ('DeviceId',identity or device_id()),('Version',current)]
     if token:values.append(('Token',token))
     return 'MediaBrowser '+', '.join(key+'="'+quote(str(value),safe="~()*!'")+'"' for key,value in values)
+
+
+def user_agent():
+    """Sent with every server request: some servers refuse an unnamed app."""
+    return 'MIPSdvr/'+version()

@@ -15,6 +15,7 @@ from art_crop import crop_4x3,ranked_browse_crop,VERSION
 from urllib.error import HTTPError
 from urllib.parse import urljoin,urlsplit
 from urllib.request import Request, urlopen,build_opener,HTTPRedirectHandler
+from app_identity import user_agent
 
 
 def _public_logo_url(base,value):
@@ -269,6 +270,7 @@ class Artwork:
             content_type = 'audio/mpeg'
         client = self.client_for(key)
         request = Request(f'{client.url}/{path}')
+        request.add_header('User-Agent',user_agent())
         request.add_unredirected_header('Authorization', client.authorization)
         try:
             with urlopen(request, timeout=30) as response:
@@ -493,6 +495,7 @@ class Artwork:
           client = self.client_for(identity)
           request = Request(f'{client.url}/Items/{identity}/Images/Primary?'
                           'maxWidth=960&maxHeight=720&format=Jpg&quality=90')
+          request.add_header('User-Agent',user_agent())
           request.add_unredirected_header('Authorization', client.authorization)
         try:
             with urlopen(request, timeout=10) as response:

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import queue
 import sqlite3
 import threading
 import time
@@ -717,13 +718,21 @@ class MultiSource:
             if known:
                 self.owner[key]=source
                 return source
-        for _, source in self.sources:
-            try:
-                source.client.get(f'Users/{source.client.user_id}/Items/{key}')
-            except (OSError, ValueError):
-                continue
-            self.owner[key] = source
-            return source
+        # Ask every server at once. One at a time, a stalled server cost 15
+        # seconds and its film was then requested from the wrong server.
+        replies=queue.SimpleQueue()
+        def ask(source):
+            client=source.client
+            try:getattr(client,'steady_get',client.get)(f'Users/{client.user_id}/Items/{key}')
+            except Exception:source=None
+            replies.put(source)
+        for _,source in self.sources:
+            threading.Thread(target=ask,args=(source,),name='Find item owner',daemon=True).start()
+        for _ in self.sources:
+            source=replies.get()
+            if source is not None:
+                self.owner[key]=source
+                return source
         return self.sources[0][1]
 
     def client_for(self, item_id):

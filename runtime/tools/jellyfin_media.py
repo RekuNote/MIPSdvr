@@ -4,6 +4,7 @@ The host owns Jellyfin credentials and live-stream lifetime. The guest receives
 only an inventory-checked channel UUID and a local URL. This supplies compressed
 media; decoding, video planes and the original player are separate components.
 """
+import concurrent.futures
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
@@ -13,6 +14,7 @@ import threading
 import select
 import time
 from urllib.parse import urlsplit, urlencode
+from app_identity import user_agent
 import uuid
 import json,os,sys
 import sqlite3
@@ -451,6 +453,81 @@ _disc_fallbacks={}
 
 
 SLOW_SERVER_VIDEO_BITRATE=4_000_000
+# A busy server can need over 15 seconds to start converting a disc image.
+TRANSCODE_OPEN_SECONDS=45
+LINK_PROBE_BYTES,LINK_PROBE_SECONDS,LINK_RATE_TTL=6<<20,4,600
+_link_rates={}
+
+
+# (server, item) -> expiry, after a server accepted a conversion but sent nothing.
+_conversion_failures={}
+
+
+# (server, item) -> expiry, after the original file would not open directly.
+_direct_failures={}
+
+
+def try_another_way(stream):
+    """Remember how a film failed to open; True when the other way can help."""
+    key=getattr(stream,'conversion',None)
+    if key:
+        _conversion_failures[key]=time.monotonic()+600
+        return not stream.converting_disc and key not in _direct_failures
+    key=getattr(stream,'direct',None)
+    if not key or key in _conversion_failures:return False
+    _direct_failures[key]=time.monotonic()+600
+    return True
+
+
+def source_bitrate(source):
+    ticks,size=int(source.get('RunTimeTicks') or 0),int(source.get('Size') or 0)
+    return int(size*8/(ticks/1e7)) if ticks and size else int(source.get('Bitrate') or 0)
+
+
+def link_rate(client,identity,source,needed=0):
+    """Bits per second this server really delivers for this file, or None.
+
+    Only an actual slow read counts: a refusal or other error returns None and
+    leaves the normal playback path to report it.
+    """
+    from urllib.request import Request,urlopen
+    key=client.url,identity
+    # Another film's result settles this one only when it isn't close.
+    for place,decisive in ((key,lambda rate:True),(client.url,lambda rate:not needed*.6<rate<needed*2)):
+        known=_link_rates.get(place)
+        if known and known[0]>time.monotonic() and decisive(known[1]):return known[1]
+    start=int(source.get('Size') or 0)//2;query=urlencode({'static':'true','mediaSourceId':source['Id']})
+    request=Request(f'{client.url}/Videos/{identity}/stream?{query}',
+        headers={'Authorization':client.authorization,'User-Agent':user_agent(),'Range':f'bytes={start}-{start+LINK_PROBE_BYTES-1}'})
+    count=0;first=None;last=None
+    try:
+        with urlopen(request,timeout=LINK_PROBE_SECONDS+2) as response:
+            if response.status!=206:return None
+            while count<LINK_PROBE_BYTES:
+                data=response.read1(65536)
+                if not data:break
+                last=time.monotonic()
+                if first is None:first=last;continue
+                count+=len(data)
+                elapsed=last-first
+                if elapsed>LINK_PROBE_SECONDS or elapsed>1.5 and count*8/elapsed<needed*.5:break
+    except TimeoutError:pass
+    except OSError as error:
+        if not isinstance(getattr(error,'reason',None),TimeoutError):return None
+    rate=int(count*8/max(last-first,.001)) if count else 0
+    _link_rates[key]=_link_rates[client.url]=(time.monotonic()+LINK_RATE_TTL,rate)
+    return rate
+
+
+def too_fast_for_link(client,identity,source):
+    """True when the original file needs more than its server can send."""
+    needed=source_bitrate(source)
+    if needed<=1.5*SLOW_SERVER_VIDEO_BITRATE or source.get('SupportsTranscoding') is False:return False
+    if not int(source.get('Size') or 0) or not str(client.url).startswith(('http://','https://')):return False
+    rate=link_rate(client,identity,source,needed)
+    if rate is None or rate>=1.3*needed:return False
+    print(f'OPENTE3_MEDIA_SLOW_LINK needed_mbit={needed/1e6:.1f} link_mbit={rate/1e6:.1f} using=server_transcode',flush=True)
+    return True
 
 
 def plain_sibling(client,identity,expected=0):
@@ -504,11 +581,12 @@ class LibraryStream(LiveStream):
                 client=SimpleNamespace(url='opentivo-local://download',authorization='',user_id='local')
                 self.client=client
             else:
-                info=client.get(f'Items/{identity}/PlaybackInfo',userId=client.user_id)
+                info=getattr(client,'steady_get',client.get)(f'Items/{identity}/PlaybackInfo',userId=client.user_id)
                 sources=info.get('MediaSources') or []
             if not sources:raise MediaError('No library media source')
             from library_transport import disc_image,disc_tracks
-            disc=disc_image(sources[0])
+            import playable_formats
+            disc=disc_image(sources[0]);self.converting_disc=bool(disc)
             remembered=None if local else _disc_fallbacks.get((client.url,identity))
             slow_transcode=False
             if disc and remembered and remembered[0]>time.monotonic():
@@ -517,6 +595,12 @@ class LibraryStream(LiveStream):
                 if remembered[1]=='transcode':slow_transcode=True
                 else:identity,sources=remembered[1]
                 disc=None
+            elif not local and not getattr(client,'pc_library',False) and (
+                    disc or _conversion_failures.get((client.url,identity),0)<time.monotonic()) and (
+                    _direct_failures.get((client.url,identity),0)>time.monotonic() or
+                    playable_formats.server_should_convert(sources[0]) or disc and playable_formats.needs_video(sources[0]) or
+                    str(sources[0].get('IsoType') or '').lower()=='dvd' or too_fast_for_link(client,identity,sources[0])):
+                self.converting_disc=bool(disc);slow_transcode=True;disc=None
             track_source=sources[0]
             if disc:
                 # Validate the selected playlist before publishing native menu
@@ -546,8 +630,8 @@ class LibraryStream(LiveStream):
                     else:slow_transcode=True
                     track_source=sources[0]
             from jellyfin_tracks import Tracks
-            self.tracks=Tracks(client,identity,disc_tracks(track_source) if disc else track_source,native_controls=native_controls)
-            self.duration_ms=int(sources[0].get('RunTimeTicks') or 0)//10_000
+            self.tracks=Tracks(client,identity,disc_tracks(track_source) if disc or slow_transcode else playable_formats.delivered(track_source),native_controls=native_controls)
+            self.duration_ms=playable_formats.dvd_duration_ms(sources[0])
             query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
             path=str(local) if local else f'{client.url}/Videos/{identity}/stream?{query}'
             server_overlay=self.tracks.server_overlay()
@@ -565,8 +649,12 @@ class LibraryStream(LiveStream):
                     'audioBitRate':192_000,'maxAudioChannels':2,
                     # Jellyfin doubled a 23.976p disc to 47.95 fps, which the
                     # player could not keep up with; keep the film rate.
-                    'maxFramerate':30})
-                path=f'{client.url}/Videos/{identity}/stream.ts?{query}'
+                    'maxFramerate':30,**self.converted_tracks(sources[0])})
+                self.opening_timeout=TRANSCODE_OPEN_SECONDS
+                from read_ahead import ReadAhead
+                self.disc_reader=ReadAhead(f'{client.url}/Videos/{identity}/stream.ts?{query}',client.authorization,TRANSCODE_OPEN_SECONDS,user_agent())
+                self.conversion=(client.url,identity)
+                self.disc_reader.open();path='pipe:0'
             elif server_overlay:
                 query=urlencode({'static':'false','mediaSourceId':sources[0]['Id'],
                     'videoCodec':'h264','audioCodec':'aac','subtitleMethod':'Encode',
@@ -588,19 +676,35 @@ class LibraryStream(LiveStream):
                     mapped=video_options.index('-map')
                     video_mapping=video_options[mapped:mapped+2]
                     video_options=video_options[:mapped]+video_options[mapped+2:]
+            elif slow_transcode and self.server_subtitle:video_mapping,video_options=['-map','0:v:0?'],['-c:v','copy']
             elif getattr(client,'pc_library',False) and not self.tracks.choice[0]:
                 video_options=['-c:v','libx264','-preset','veryfast','-crf','20','-pix_fmt','yuv420p','-threads','2']
-            else:video_options=self.tracks.video_options(start_ms)
+            else:
+                try:video_options=self.tracks.video_options(start_ms)
+                except (OSError,ValueError) as error:
+                    # A missing subtitle file must not stop the film.
+                    print('OPENTE3_MEDIA_SUBTITLES_SKIPPED '+type(error).__name__,flush=True)
+                    video_options=['-c:v','copy']
+                if video_options==['-c:v','copy'] and not server_transport and playable_formats.needs_video(sources[0]):
+                    video_options=playable_formats.local_video_options()
+            if not (local or server_transport or getattr(client,'pc_library',False)):
+                from read_ahead import BufferedFile
+                self.file_buffer=BufferedFile(path,client.authorization,user_agent());path=self.file_buffer.address
+                if sources[0].get('SupportsTranscoding') is not False:self.direct=(client.url,identity)
+                self.opening_timeout=35
             from media_process import owned_command
             self.process=subprocess.Popen(owned_command([ffmpeg,'-hide_banner','-loglevel','error','-nostdin',
-                *([] if local or disc else ['-rw_timeout','15000000','-headers','Authorization: '+client.authorization+'\r\n']),
-                '-re',*(seek[0] if seek else []),*(disc_input_options() if disc else []),'-i',path,*video_mapping,
+                *(['-rw_timeout','35000000'] if getattr(self,'file_buffer',None) else [] if local or disc or slow_transcode else ['-rw_timeout','15000000','-headers','Authorization: '+client.authorization+'\r\n']),
+                # AVI files can leave out the times that a transport stream needs.
+                *(['-fflags','+genpts'] if not server_transport and str(sources[0].get('Container') or '').lower()=='avi' else []),
+                '-re',*(seek[0] if seek else []),*(disc_input_options() if disc else ['-f','mpegts','-probesize','33554432','-analyzeduration','30000000'] if slow_transcode else []),'-i',path,*video_mapping,
                 *(disc_mapping.audio_mapping() if disc else ['-map','0:a?']),*video_options,
-                '-c:a','aac' if disc or getattr(client,'pc_library',False) else 'copy',
+                *(['-c:a','aac'] if disc or getattr(client,'pc_library',False) else
+                  ['-c:a','copy'] if server_transport else playable_formats.audio_options(sources[0])),
                 *(['-b:a','192k','-ac','2'] if disc else []),
                 *(seek[1] if seek else []),
                 '-mpegts_flags','+resend_headers+initial_discontinuity','-f','mpegts','pipe:1',
-                '-progress','pipe:2','-stats_period','1']),stdin=self.disc_reader.stdout if disc else subprocess.DEVNULL,
+                '-progress','pipe:2','-stats_period','1']),stdin=self.disc_reader.stdout if self.disc_reader else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             if self.disc_reader:self.disc_reader.release_stdout()
@@ -609,11 +713,20 @@ class LibraryStream(LiveStream):
         except Exception:
             self.close();raise
 
+    def converted_tracks(self,source):
+        """Ask for the audio the menu shows and any picture subtitles drawn in."""
+        from library_transport import audio_stream
+        query={};audio=audio_stream(source);subtitle=self.tracks.selected_stream()
+        if audio is not None and type(audio.get('Index')) is int:query['audioStreamIndex']=audio['Index']
+        self.server_subtitle=bool(subtitle and not self.tracks.text_stream(subtitle))
+        if self.server_subtitle:query.update(subtitleMethod='Encode',subtitleStreamIndex=int(subtitle['Index']))
+        return query
+
     def _kill(self):
         try:super()._kill()
         finally:
-            reader=getattr(self,'disc_reader',None)
-            if reader:reader.close()
+            for reader in (getattr(self,'disc_reader',None),getattr(self,'file_buffer',None)):
+                if reader:reader.close()
 
     def read(self):
         result=super().read()
@@ -729,11 +842,15 @@ class MediaGateway:
         from jellyfin_downloads import Downloads
         if Downloads().file(identity):return True
         client=self.library_client(identity)
-        policy=client.get('Users/'+client.user_id).get('Policy',{})
+        get=getattr(client,'steady_get',client.get)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            account=pool.submit(get,'Users/'+client.user_id)
+            wanted=pool.submit(get,f'Users/{client.user_id}/Items/{identity}')
+        policy=account.result().get('Policy',{})
         if policy.get('IsDisabled') or not policy.get('EnableMediaPlayback',True):return False
         # Resolve through the selected user's authenticated item endpoint,
         # including when metadata is configured to use local-db mode.
-        item=client.get(f'Users/{client.user_id}/Items/{identity}')
+        item=wanted.result()
         return item.get('Type') in ('Movie','Episode','Video','Recording') and uuid.UUID(item['Id']).hex==identity
 
     def library_client(self,identity):
@@ -832,7 +949,7 @@ class MediaGateway:
                     self.send_error(404)
                     return
                 try:
-                    kind,identity=match.groups()
+                    kind,identity=match.groups();arrived=time.monotonic()
                     allowed = gateway.permitted(identity) if kind=='live' else gateway.permitted_library(identity)
                 except Exception as error:
                     print(f'OPENTE3_MEDIA_INVENTORY_ERROR {type(error).__name__}', flush=True)
@@ -905,8 +1022,10 @@ class MediaGateway:
                                 break
                             except Exception as error:
                                 warnings=dict(getattr(stream,'warning_counts',{}))
-                                print(f'OPENTE3_MEDIA_OPEN_RETRY attempt={opening_attempt+1} error={type(error).__name__} warnings={json.dumps(warnings)}',flush=True)
+                                print(f'OPENTE3_MEDIA_OPEN_RETRY attempt={opening_attempt+1} error={type(error).__name__}{getattr(error,"code","")} warnings={json.dumps(warnings)}',flush=True)
+                                failed=stream
                                 if stream:stream.close();stream=None
+                                if kind=='vod' and not opening_attempt and not sent and try_another_way(failed):continue
                                 if kind!='live' or opening_attempt==5 or not gateway.permitted(identity):raise
                                 if isinstance(error,HiddenChannel) or opening_attempt%2:
                                     if not isinstance(error,HiddenChannel):
@@ -934,7 +1053,7 @@ class MediaGateway:
                             self.send_header('Connection', 'close')
                             self.end_headers()
                             sent = True
-                            print('OPENTE3_MEDIA_'+kind.upper()+'_OPENED first_bytes_seconds='+format(time.monotonic()-started,'.3f')+
+                            print('OPENTE3_MEDIA_'+kind.upper()+'_OPENED first_bytes_seconds='+format(time.monotonic()-started,'.3f')+f' checks_seconds={started-arrived:.1f}'+
                                   (f' start_ms={first_byte//VOD_BYTES_PER_MS} range={int(range_requested)}' if kind=='vod' else ''), flush=True)
                         if kind=='live':
                             from live_health import mark

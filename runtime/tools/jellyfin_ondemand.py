@@ -156,7 +156,21 @@ class OnDemand:
 
     def title_variants(self,number):
         self.ensure_item(number)
-        return [self.remember(item) for item in self.titles.resolve(self.items[number])]
+        from jellyfin_versions import best_first
+        variants=self.titles.resolve(self.items[number])
+        if self.items[number].get('Type')=='Movie':variants=best_first(variants)
+        return [self.remember(item) for item in variants]
+
+    def name_servers(self,offers,numbers):
+        """Add the server to each version's label when a list mixes servers.
+
+        The HD menus take a provider's name from their own start-up inventory,
+        so download_route.c prints the offer's version label in these rows.
+        """
+        from jellyfin_versions import version_info
+        if len({offer['partnerId'] for offer in offers})<2:return offers
+        return [{**offer,**version_info(self.items[number],offer['partnerInfo']['displayName'])}
+                for offer,number in zip(offers,numbers)]
 
     def offer_groups(self,numbers):
         groups={}
@@ -1101,6 +1115,8 @@ class OnDemand:
                     offers=[self.download_offer(n) for n in playable]
                 else:
                     offers=[self.offer(n) for n in playable]
+                    if field in ('contentId','collectionId') and all(self.items[n].get('Type')=='Movie' for n in playable):
+                        offers=self.name_servers(offers,playable)
                     if field in ('contentId','collectionId') and hasattr(self.source,'client'):
                         offers.extend(self.download_offer(n) for n in playable)
                 offers=[offer for offer in offers if not wanted or offer['partnerId'] in wanted]

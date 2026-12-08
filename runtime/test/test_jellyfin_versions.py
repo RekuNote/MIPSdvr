@@ -17,13 +17,13 @@ class VersionTests(unittest.TestCase):
         item=self.item(Container='ts',Size=3541782528,MediaStreams=[
             {'Type':'Video','Height':1080,'Width':1920,'IsInterlaced':False},
             {'Type':'Audio','Codec':'dts','Channels':2}])
-        self.assertEqual(version_info(item),{'subtitle':'Version: 1080p / TS / 3.5 GB / DTS 2 ch','hdtv':True})
+        self.assertEqual(version_info(item),{'subtitle':'Version: TS / 3.5 GB / 1080p / DTS 2 ch','hdtv':True})
 
     def test_disc_does_not_pretend_to_be_transport_file(self):
         item=self.item(Container='ts',VideoType='Iso',IsoType='BluRay',Size=40495218688,
             MediaStreams=[{'Type':'Video','Height':1080,'DisplayTitle':'1080p H264 SDR'},
                           {'Type':'Audio','Codec':'dts','Channels':8}])
-        self.assertEqual(version_info(item)['subtitle'],'Version: 1080p / Blu-ray ISO / 40.5 GB / DTS 8 ch')
+        self.assertEqual(version_info(item)['subtitle'],'Version: Blu-ray / 40.5 GB / 1080p / DTS 8 ch')
 
     def test_unknown_resolution_remains_unknown(self):
         label=version_info(self.item(Name='1080p English',Container='m2ts',Size=3541782528))
@@ -31,9 +31,9 @@ class VersionTests(unittest.TestCase):
 
     def test_runtime_distinguishes_disc_extras_from_full_film_without_guessing(self):
         self.assertEqual(version_info(self.item(Container='ts',RunTimeTicks=14484469890))['subtitle'],
-                         'Version: TS / 24 min')
+                         'Version: 24m / TS')
         self.assertEqual(version_info(self.item(Container='mkv',RunTimeTicks=61200000000))['subtitle'],
-                         'Version: MKV / 102 min')
+                         'Version: 1h 42m / MKV')
 
     def test_interlaced_and_sd(self):
         self.assertEqual(version_info(self.item(MediaStreams=[{'Type':'Video','Height':480,'IsInterlaced':True}])),

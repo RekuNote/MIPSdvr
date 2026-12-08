@@ -222,11 +222,16 @@ async def run(args):
                         if args.reload_provider and direction == 'request':
                             current_stamp = Path(provider_module.__file__).stat().st_mtime_ns
                             if current_stamp != provider_stamp:
-                                provider_module = importlib.reload(provider_module)
-                                adapter = provider_module.JellyfinMind(args.jellyfin_mode)
-                                adapter.native_reader=native_reader
                                 provider_stamp = current_stamp
-                                print('OPENTE3_JELLYFIN_PROVIDER_RELOADED', flush=True)
+                                try:
+                                    provider_module = importlib.reload(provider_module)
+                                    replacement = provider_module.JellyfinMind(args.jellyfin_mode)
+                                    replacement.native_reader=native_reader;adapter = replacement
+                                    print('OPENTE3_JELLYFIN_PROVIDER_RELOADED', flush=True)
+                                except Exception as exc:
+                                    # Keep serving with the working provider: an
+                                    # error here closes the HD menus.
+                                    print(f'OPENTE3_JELLYFIN_PROVIDER_RELOAD_FAILED {type(exc).__name__}', flush=True)
                         if direction == 'request' and adapter.handles(headers.get('RequestType'), frame['_body']):
                             if headers.get('Type') == 'cancel':
                                 update = updates.pop(headers.get('RpcId'), None)
@@ -243,7 +248,8 @@ async def run(args):
                                         and (native_refresh or headers.get('ResponseCount') == 'multiple')):
                                     request = {**request, '_opentivoArtworkUpdates': True}
                                 body = await asyncio.to_thread(adapter.reply, request, headers.get('BodyId', 'tsn:*UNSET*'))
-                            except (OSError, ValueError, KeyError, TypeError,IndexError) as exc:
+                            except Exception as exc:
+                                # Any escape here closes the HD menus' connection, and they exit.
                                 print(f'OPENTE3_JELLYFIN_QUERY_ERROR {type(exc).__name__}', flush=True)
                                 body = {'type': 'error', 'code': 'operationFailed', 'text': 'Jellyfin library request failed'}
                             bodies = body if isinstance(body, list) else [body]

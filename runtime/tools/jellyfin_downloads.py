@@ -9,6 +9,7 @@ import shutil
 import threading
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from app_identity import version  # some servers refuse an unnamed app
 import uuid
 
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='On Demand download')
@@ -188,6 +189,7 @@ class Downloads:
             offset = partial.stat().st_size if partial.exists() else 0
             request = Request(client.url+'/Items/'+row['source_id']+'/Download')
             request.add_unredirected_header('Authorization',client.authorization)
+            request.add_header('User-Agent','MIPSdvr/'+version())
             if offset:
                 request.add_header('Range',f'bytes={offset}-')
                 if row.get('etag'):request.add_header('If-Range',row['etag'])
@@ -250,6 +252,7 @@ class Downloads:
                 path=f'/Videos/{row["source_id"]}/{media["Id"]}/Subtitles/{int(stream["Index"])}/Stream.ass'
                 request=Request(client.url+path)
                 request.add_unredirected_header('Authorization',client.authorization)
+                request.add_header('User-Agent','MIPSdvr/'+version())
                 with urlopen(request,timeout=20) as response:data=response.read(16*1024*1024+1)
                 if len(data)>16*1024*1024:continue
                 target=directory/f'{row["id"]}.{int(stream["Index"])}.ass'
