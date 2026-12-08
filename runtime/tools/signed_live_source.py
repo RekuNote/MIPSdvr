@@ -14,7 +14,8 @@ import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 _LOCK = threading.Lock()
 _CACHE = {}
@@ -76,13 +77,37 @@ def expires(path):
         return None
 
 
+def link_id(path):
+    """Channel of a stable short link that redirects to a freshly signed URL."""
+    value = urlsplit(path)
+    if value.scheme != 'https' or not value.hostname or value.username or value.password or value.query:
+        return None
+    match = re.fullmatch(r'/plu-([0-9a-f]{24})\.m3u8', value.path)
+    return match.group(1) if match else None
+
+
+class _Stay(HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def follow_link(path, timeout):
+    """Read one redirect without opening it. The caller checks channel and expiry."""
+    try:
+        with build_opener(_Stay).open(Request(path, headers={'User-Agent': 'Mozilla/5.0'}), timeout=timeout):
+            return None
+    except HTTPError as reply:
+        with reply:
+            return reply.headers.get('Location') if reply.code in (301, 302, 303, 307, 308) else None
+
+
 def _feed_urls(body):
     result = {}
     for line in body.decode('utf-8-sig').splitlines():
         line = line.strip()
         if not line or line.startswith('#'):
             continue
-        identity = channel_id(line)
+        identity = channel_id(line) or link_id(line)
         if identity:
             if identity in result and result[identity] != line:
                 # An ambiguous mapping cannot safely identify a rendition.
@@ -140,6 +165,11 @@ def refresh_source(path, server, *, data=None):
                 candidate = cached[1].get(identity)
             finally:
                 _LOCK.release()
+            if candidate and link_id(candidate):
+                remaining = deadline - time.monotonic()
+                candidate = follow_link(candidate, remaining) if remaining > 0 else None
+                if not candidate or channel_id(candidate) != identity:
+                    continue
             candidate_expiry = expires(candidate) if candidate else None
             if candidate_expiry is not None and candidate_expiry > time.time() + 120:
                 print('OPENTE3_SIGNED_SOURCE_REFRESH matched=1', flush=True)

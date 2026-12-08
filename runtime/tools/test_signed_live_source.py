@@ -42,6 +42,19 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual((result, requests), (fresh, 1))
         self.assertEqual(subject.channel_id(old), subject.channel_id(result))
 
+    def test_short_link_supplies_the_same_channel(self):
+        old = stream()
+        link = 'https://links.example/plu-0123456789abcdef01234567.m3u8'
+        fresh = stream(expiry=int(time.time()) + 3600)
+        with patch.object(subject, 'follow_link', return_value=fresh) as follow:
+            self.assertEqual(self.resolve(old, '#EXTM3U\n' + link + '\n'), (fresh, 1))
+        self.assertEqual(follow.call_args.args[0], link)
+        for wrong in (None, stream('fedcba9876543210fedcba98', expiry=int(time.time()) + 3600),
+                      stream(expiry=int(time.time()) + 3600, host='attacker.example'), stream()):
+            subject._CACHE.clear()
+            with patch.object(subject, 'follow_link', return_value=wrong):
+                self.assertEqual(self.resolve(old, link)[0], old)
+
     def test_unconfigured_server_does_not_fetch(self):
         old = stream()
         self.assertEqual(self.resolve(old, '', server='https://unrelated.example'), (old, 0))
