@@ -82,11 +82,9 @@ Build 53 fixes new installations staying on **Almost there**: the original setup
 
 Build 54 puts **Download** under **Get this show**, directly below **Watch now**, and names each download option by its version (for example "Download 1080p / TS / 3.5 GB"). It also lets On Demand series such as **Adventure Time** get a working OnePass, keeps channel logos when a logo download fails, hides channels with dead streams sooner, and fixes a restart loop that could follow a firmware reboot.
 
-Build 54 also starts the installer on computers with 4 GB of memory by running it from the USB drive, shows progress while it prepares, and adds a boot entry for computers whose screen stays black. New installations include a faster driver for many Broadcom Wi-Fi adapters and keep the clock correct. Build 54 also removes an SSH key that earlier releases added to every installation; update existing systems to remove it.
+Build 54 also starts the installer on computers with 4 GB of memory by running it from the USB drive, shows progress while it prepares, and adds a boot entry for computers whose screen stays black. New installations include a faster driver for many Broadcom Wi-Fi adapters and keep the clock correct.
 
 Build 55 adds multi-room viewing between MIPSdvr boxes, plays more film formats and DVD images, continues a film by itself after its server breaks off, and fixes rewind, fast-forward and the closed captions button in films. It also runs much better on older two-core computers.
-
-New installations start with SSH off. To use it, set `ssh = true` under `[remote]` in `~/.config/opente3/settings.ini` and restart. Existing systems keep their setting.
 
 ### USB partition mode
 
