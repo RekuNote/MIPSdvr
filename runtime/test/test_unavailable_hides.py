@@ -38,12 +38,104 @@ class UnavailableNumbersTest(unittest.TestCase):
         self.write(health=[IDS[0]], empty=[IDS[1]])
         self.assertEqual(unavailable_numbers(self.data), {101, 102})
 
-    def test_jellyfin_outage_never_hides_every_channel(self):
-        # Jellyfin stopped: every channel unlisted -> the TiVo showed "No TV Channels (W15)".
+    def test_every_explicitly_unavailable_channel_is_hidden(self):
         self.write(empty=IDS)
-        self.assertEqual(unavailable_numbers(self.data), set())
+        self.assertEqual(unavailable_numbers(self.data), {101,102,103})
         self.write(health=IDS[:2], empty=IDS[2:])
-        self.assertEqual(unavailable_numbers(self.data), set())
+        self.assertEqual(unavailable_numbers(self.data), {101,102,103})
+
+    def test_unknown_or_expired_guide_data_is_not_an_unavailable_channel_claim(self):
+        self.assertEqual(unavailable_numbers(self.data),set())
+        self.write()
+        (self.data/'live-guide-empty.json').write_text(json.dumps({'checked_at':time.time()-7*3600,'identities':IDS}))
+        self.assertEqual(unavailable_numbers(self.data),set())
+
+    def test_manual_show_latch_requires_both_fresh_stream_and_guide_recovery(self):
+        self.write()
+        (self.data/'live-channel-health.json').write_text(json.dumps({
+            IDS[0]:{'available':True,'checked_at':time.time()},
+            IDS[1]:{'available':False,'checked_at':time.time()},
+            IDS[2]:{'available':True,'checked_at':time.time()-3600}}))
+        (self.data/'live-guide-empty.json').write_text(json.dumps({'checked_at':time.time(),'scope':'current',
+            'identities':[IDS[0]],'listed_identities':[IDS[1],IDS[2]]}))
+        self.assertEqual(hides.confirmed_available_numbers(self.data),set())
+        (self.data/'live-guide-empty.json').write_text(json.dumps({'checked_at':time.time(),'scope':'current',
+            'identities':[],'listed_identities':IDS}))
+        self.assertEqual(hides.confirmed_available_numbers(self.data),{101})
+
+
+class PrebootAvailabilityOwnershipTest(UnavailableNumbersTest):
+    def setUp(self):
+        super().setUp()
+        self.database=self.data/'linuxfs/runtime/db/UclDb.sqlite';self.database.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(self.database)) as db,db:
+            db.executescript('CREATE TABLE UclChannel(channelId INTEGER,majorNumber INTEGER,minorNumber INTEGER);'
+                'CREATE TABLE UclChannelBodyAnnex(channelId INTEGER,bodyId INTEGER,channelBitValue INTEGER,channelBitMask INTEGER);')
+            db.executemany('INSERT INTO UclChannel VALUES(?,?,0)',[(n,n) for n in (101,102,103)])
+            db.execute('INSERT INTO UclChannelBodyAnnex VALUES(103,0,0,2)')  # Viewer-owned hide.
+        self.policy=patch.object(hides,'enabled',return_value=True);self.policy.start();self.addCleanup(self.policy.stop)
+    def received(self,channel,receive=None):
+        with closing(sqlite3.connect(self.database)) as db,db:
+            if receive is not None:
+                db.execute('UPDATE UclChannelBodyAnnex SET channelBitValue=? WHERE channelId=?',(2 if receive else 0,channel))
+            row=db.execute('SELECT channelBitValue,channelBitMask FROM UclChannelBodyAnnex WHERE channelId=?',(channel,)).fetchone()
+            return not row or not row[1]&2 or bool(row[0]&2)
+    def test_orphan_firmware_channel_is_hidden_then_restored_when_mapped(self):
+        self.write()
+        with closing(sqlite3.connect(self.database)) as db,db:
+            db.execute('INSERT INTO UclChannel VALUES(104,104,0)')
+        self.assertEqual(unavailable_numbers(self.data),{104})
+        hides.apply(self.data);self.assertFalse(self.received(104))
+        self.assertIn(104,hides.state_ids(self.data,hides.STATE))
+        with (self.data/'jellyfin/jellyfin-channel-map.tsv').open('a') as out:
+            out.write('104 0 '+'d'*32+'\n')
+        hides.apply(self.data);self.assertTrue(self.received(104));self.assertFalse(self.received(103))
+    def test_missing_or_empty_mapping_does_not_hide_the_saved_lineup(self):
+        self.write()
+        (self.data/'jellyfin/jellyfin-channel-map.tsv').write_text('')
+        self.assertEqual(unavailable_numbers(self.data),set())
+    def test_base_hidden_alias_is_not_claimed_or_sent_to_native_policy(self):
+        self.write(empty=[IDS[0]])
+        with closing(sqlite3.connect(self.database)) as db,db:
+            db.execute('ALTER TABLE UclChannel ADD COLUMN channelBits INTEGER DEFAULT 2')
+            db.execute('UPDATE UclChannel SET channelBits=0 WHERE channelId=101')
+        plan,ours,_=hides.live_plan(self.data,True)
+        self.assertEqual(plan,[]);self.assertEqual(ours,set())
+        with closing(sqlite3.connect(self.database)) as db,db:
+            db.execute('INSERT INTO UclChannelBodyAnnex VALUES(101,0,2,2)')
+        plan,_,_=hides.live_plan(self.data,True)
+        self.assertEqual(plan,[(101,101,0,False)])
+        (self.data/'jellyfin/jellyfin-channel-map.tsv').unlink()
+        self.assertEqual(unavailable_numbers(self.data),set())
+    def test_stream_or_epg_failure_hides_and_recovery_restores_only_owned_channels(self):
+        self.write(health=[IDS[0]],empty=[IDS[1]])
+        hides.apply(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),{101,102})
+        self.assertTrue(all(not self.received(n) for n in (101,102,103)))
+        self.write()
+        hides.apply(self.data)
+        self.assertTrue(self.received(101));self.assertTrue(self.received(102));self.assertFalse(self.received(103))
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),set())
+    def test_enabled_policy_rehides_unavailable_manual_show_and_preserves_manual_hides(self):
+        self.write(health=[IDS[0]])
+        hides.apply(self.data);self.received(101,True);hides.apply(self.data)
+        self.assertFalse(self.received(101))
+        self.assertNotIn(101,hides.state_ids(self.data,hides.OVERRIDES))
+        self.assertIn(101,hides.state_ids(self.data,hides.STATE))
+        # A latch saved by an older build cannot bypass the enabled policy.
+        self.received(101,True)
+        hides.write_ids(self.data,hides.OVERRIDES,{101})
+        self.write(empty=[IDS[0]])
+        (self.data/'live-channel-health.json').write_text(json.dumps({IDS[0]:{'available':True,'checked_at':time.time()}}))
+        hides.apply(self.data)
+        self.assertFalse(self.received(101));self.assertNotIn(101,hides.state_ids(self.data,hides.OVERRIDES))
+        self.write()
+        (self.data/'live-channel-health.json').write_text(json.dumps({IDS[0]:{'available':True,'checked_at':time.time()}}))
+        hides.apply(self.data)
+        self.assertTrue(self.received(101))
+        self.assertNotIn(101,hides.state_ids(self.data,hides.OVERRIDES))
+        self.write(health=[IDS[0]]);hides.apply(self.data)
+        self.assertFalse(self.received(101));self.assertFalse(self.received(103))
 
 
 class LiveBatchOwnershipTest(unittest.TestCase):
@@ -91,8 +183,8 @@ class LiveBatchOwnershipTest(unittest.TestCase):
             if row:db.execute('UPDATE UclChannelBodyAnnex SET channelBitValue=?,channelBitMask=? WHERE channelId=?',(value,mask,channel))
             else:db.execute('INSERT INTO UclChannelBodyAnnex VALUES(?,0,?,?)',(channel,value,mask))
 
-    def execute(self,path,timeout,session_id):
-        self.assertEqual(timeout,45);self.assertEqual(session_id,self.session)
+    def execute(self,path,timeout,session_id,fast_path):
+        self.assertEqual(timeout,45);self.assertEqual(session_id,self.session);self.assertIs(fast_path,False)
         text=path.read_text();self.calls.append(text)
         operations=[tuple(map(int,row)) for row in re.findall(
             r'receive_owned (\d+) (\d+) ([01]).*HIDE_FAIL (\d+)',text)]
@@ -189,15 +281,15 @@ class LiveBatchOwnershipTest(unittest.TestCase):
         self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001,1002})
         self.assertFalse(self.received(1480));self.assertFalse((self.data/hides.PENDING).exists())
 
-    def test_manual_show_override_wins_when_old_ack_is_replayed(self):
+    def test_old_ack_does_not_exempt_manual_show_from_enabled_policy(self):
         self.small();self.timeout_after=1
         with patch.object(hides,'batch_running',return_value=True):
             with self.assertRaises(RuntimeError):hides.apply_live(self.data)
         self.finish_pending();self.set_received(1001,True)
         hides.write_ids(self.data,hides.OVERRIDES,{1001})
         hides.apply_live(self.data)
-        self.assertEqual(hides.state_ids(self.data,hides.STATE),{1002})
-        self.assertTrue(self.received(1001));self.assertEqual(len(self.calls),1)
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001,1002})
+        self.assertFalse(self.received(1001));self.assertEqual(len(self.calls),2)
 
     def test_failed_ownership_write_after_native_success_recovers_from_saved_journal(self):
         self.small();original=hides.write_ids;fail=[True]

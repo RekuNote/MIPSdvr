@@ -11,12 +11,30 @@ class CurrentRefresh(unittest.TestCase):
         entries=[{'number':(529,0)},{'number':(569,0)},{'number':(571,0)}]
         far=1000+epg.HORIZON
         self.assertEqual(epg.current_refresh_numbers(entries,{529:far,569:far,571:far},{529,571},1000),[529,571])
-    def test_visible_current_repair_precedes_missing_hidden_channels(self):
+    def test_missing_native_rows_precede_covered_visible_refresh(self):
         entries=[{'number':(1,0)},{'number':(529,0)},{'number':(571,0)}]
-        self.assertEqual(epg.current_refresh_numbers(entries,{529:9999999},{529},1000),[529,1,571])
+        self.assertEqual(epg.current_refresh_numbers(entries,{529:9999999},{529},1000),[1,571,529])
     def test_unknown_selection_retains_coverage_repairs_and_ignores_subchannels(self):
         entries=[{'number':(1,0)},{'number':(2,0)},{'number':(3,1)}]
         self.assertEqual(epg.current_refresh_numbers(entries,{2:9999999},set(),1000),[1])
+
+    def test_new_unset_stations_precede_old_visible_low_numbers(self):
+        old=list(range(1,14));new=list(range(1100,1118))
+        entries=[{'id':str(n),'number':(n,0)} for n in old+new]
+        before=json.loads(json.dumps(entries))
+        ends={n:1000+epg.HORIZON for n in old};ends.update({n:0 for n in new[:9]})
+        self.assertEqual(epg.current_refresh_numbers(entries,ends,set(old),1000),new+old)
+        self.assertEqual(json.loads(json.dumps(entries)),before)
+
+    def test_zero_then_expired_coverage_precedes_covered_visible_and_keeps_selection(self):
+        entries=[{'number':(n,0)} for n in (1,2,3,4,5,6,7)]+[{'number':(8,1)}]
+        now=1000;far=now+epg.HORIZON
+        ends={1:far,2:0,3:now,4:now-1,5:now+60,6:far,7:0}
+        result=epg.current_refresh_numbers(entries,ends,{1,3,5,7,8,9999},now)
+        self.assertEqual(result,[7,2,3,4,1,5])
+        # Priority changes no membership: visible or due primary channels
+        # remain pending; hidden covered, absent identities/subchannels do not.
+        self.assertEqual(set(result),{n for n in range(1,8) if n in {1,3,5,7} or ends[n]<now+epg.LOOKAHEAD})
 
 
 class StartupWait(unittest.TestCase):

@@ -20,7 +20,7 @@ from jellyfin_catalog import Jellyfin, load_local_config
 
 
 FIELDS = 'Overview,DateCreated,ChildCount,RecursiveItemCount,UserData,ProviderIds,Genres'
-LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount,PlayAccess'
+LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount,PlayAccess,Path'
 TYPES = {
     'Movie': 'MediaBrowser.Controller.Entities.Movies.Movie',
     'Series': 'MediaBrowser.Controller.Entities.TV.Series',
@@ -140,21 +140,28 @@ class ApiSource:
         from jellyfin_libraries import relevant
         rows=self.selected_libraries()
         if rows is None:raise ValueError('Library list is loading')
-        values={};total=0;wanted=offset+limit
+        values={};total=0;wanted=offset+limit;pending=False
         for library in relevant(rows,kinds or ('Movie','Series')):
-            gathered=[];position=0
-            while position<wanted:
-                size=min(200,wanted-position)
-                page=(self.search_page(text,position,size,_timeout=_timeout,_library_id=library['Id'])
-                      if operation=='search' else self.library_page(position,size,kinds=kinds,
-                          _timeout=_timeout,_library_id=library['Id']))
-                chunk=page.get('Items') or [];gathered.extend(chunk);position+=len(chunk)
-                count=int(page.get('TotalRecordCount') or 0)
-                if not chunk or position>=count:break
+            gathered=[];position=0;count=0
+            try:
+                while position<wanted:
+                    size=min(200,wanted-position)
+                    page=(self.search_page(text,position,size,_timeout=_timeout,_library_id=library['Id'])
+                          if operation=='search' else self.library_page(position,size,kinds=kinds,
+                              _timeout=_timeout,_library_id=library['Id']))
+                    chunk=page.get('Items') or [];gathered.extend(chunk);position+=len(chunk)
+                    count=int(page.get('TotalRecordCount') or 0)
+                    pending|=bool(page.get('Pending'))
+                    if not chunk or position>=count:break
+            except (OSError,ValueError):
+                # One unavailable library must not hide later selected ones.
+                # Keep this prefix provisional so its missing rows get retried.
+                pending=True
             total+=count
             values.update((i['Id'],i) for i in gathered)
         values=sorted(values.values(),key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
-        return dict(Items=values[offset:offset+limit],TotalRecordCount=total,StartIndex=offset)
+        return dict(Items=values[offset:offset+limit],TotalRecordCount=max(total,len(values)+(1 if pending else 0)),
+                    StartIndex=offset,Pending=pending)
 
     def client_for(self, item_id):
         """The client that serves this item (MultiSource: its own server)."""
@@ -337,7 +344,7 @@ class ApiSource:
             return self._scoped_page('search',offset,limit,text=text,_timeout=_timeout or 120)
         params = dict(userId=self.client.user_id, recursive='true', searchTerm=text,
                       includeItemTypes='Movie,Series', startIndex=offset, limit=limit,
-                      fields=LIBRARY_FIELDS, enableUserData='false', sortBy='SortName',
+                      fields=LIBRARY_FIELDS, enableUserData='true', sortBy='SortName',
                       sortOrder='Ascending', enableTotalRecordCount='true')
         excluded = self.dvr_identities(_timeout=_timeout) if _timeout else self.dvr_identities()
         if excluded:
@@ -345,7 +352,9 @@ class ApiSource:
         if _library_id:params['parentId']=uuid.UUID(_library_id).hex
         page=self.client.get('Items', **params, **({'_timeout':_timeout} if _timeout else {}))
         self.remember_page(page,offset,library_id=_library_id)
-        return dict(page,Items=[i for i in page.get('Items') or [] if identified(i)])
+        # Search follows the authenticated library, including playable titles
+        # without provider IDs. Filtering after paging also corrupts offsets.
+        return page
 
     def channels(self, offset=0, limit=100):
         try:
@@ -477,7 +486,8 @@ def extra_servers():
     result=[]
     for server in servers:
         if server['section']=='jellyfin':continue
-        source=ApiSource(Jellyfin(server['url'],server['token'],server['user_id']))
+        source=ApiSource(Jellyfin(server['url'],server['token'],server['user_id'],
+                         **({'server_type':server['type']} if server.get('type') in ('emby','plex') else {})))
         source.provider_section,source.provider_name=server['section'],server['name']
         source.enable_library_cache()
         result.append((server['section'],source))
@@ -603,7 +613,7 @@ class MultiSource:
             sources=[pair for pair in self.sources if pair[1] is owner]
 
         def gather(source,seed,state):
-            rows=list(seed);total=None;began=time.monotonic()
+            rows=list(seed);total=None;partial=False;began=time.monotonic()
             # This longer deadline is used only by background catalog workers;
             # native replies still use the shared short catalog_budget above.
             timeout=15 if series_id else getattr(source,'catalog_request_timeout',None)
@@ -615,6 +625,7 @@ class MultiSource:
                       source.library_page(len(rows),size,**library,**network))
                 chunk=page.get('Items') or []
                 total=int(page.get('TotalRecordCount') or 0)
+                partial=bool(page.get('Pending'))
                 if series_id and not chunk and total==0 and state['rows']:
                     known=getattr(source,'episode_count',lambda _:None)(series_id)
                     if known!=0:raise ValueError('Episode refresh did not confirm the known list')
@@ -622,14 +633,14 @@ class MultiSource:
                 # Publish each fetched prefix, even if later pages are slow.
                 # A failure on page two must not discard page one's titles.
                 with self._catalog_lock:
-                    state['rows']=list(rows);state['total']=total
-                    state['updated']=time.monotonic();state['retry']=0
+                    state['rows']=list(rows);state['total']=total;state['pending']=partial
+                    state['updated']=time.monotonic();state['retry']=time.monotonic()+3 if partial else 0
                 if not seed and len(rows)==len(chunk):
                     print('OPENTE3_CATALOG_PAGE',getattr(source,'provider_section','provider'),
                           operation,'rows='+str(len(rows)),'total='+str(total),
                           'seconds='+str(round(time.monotonic()-began,3)),flush=True)
-                if not chunk or len(rows)>=total:break
-            return rows,total
+                if partial or not chunk or len(rows)>=total:break
+            return rows,total,partial
 
         with self._catalog_lock:
             if operation=='search':
@@ -642,20 +653,23 @@ class MultiSource:
                 key=(section,query)
                 state=self._catalog_queries.get(key)
                 if state is None:
-                    state=dict(rows=[],total=None,future=None,updated=0,retry=0)
+                    state=dict(rows=[],total=None,future=None,updated=0,retry=0,pending=False)
                     self._catalog_queries[key]=state
                 future=state['future']
                 if future is not None and future.done():
                     try:
-                        state['rows'],state['total']=future.result()
-                        state['updated']=now;state['retry']=0
+                        state['rows'],state['total'],state['pending']=future.result()
+                        state['updated']=now;state['retry']=now+3 if state['pending'] else 0
                     except (OSError,ValueError,concurrent.futures.CancelledError):state['retry']=now+3
                     state['future']=None
                 fresh=now-state['updated']<300
-                complete=state['total'] is not None and len(state['rows'])>=state['total']
+                partial=state.get('pending',False)
+                complete=not partial and state['total'] is not None and len(state['rows'])>=state['total']
                 if state['future'] is None and now>=state['retry'] and (
-                        not fresh or not complete and len(state['rows'])<wanted):
-                    seed=state['rows'] if fresh else []
+                        not fresh or partial or not complete and len(state['rows'])<wanted):
+                    # A recovered library can insert rows before the old
+                    # prefix. Its merged offset must restart at zero.
+                    seed=state['rows'] if fresh and not partial else []
                     state['future']=self._catalog_pools[section].submit(gather,source,seed,state)
                     started.append(state['future'])
                 states.append((section,source,state))
@@ -676,11 +690,12 @@ class MultiSource:
                 future=state['future']
                 if future is not None and future.done():
                     try:
-                        state['rows'],state['total']=future.result()
-                        state['updated']=time.monotonic();state['retry']=0
+                        state['rows'],state['total'],state['pending']=future.result()
+                        state['updated']=time.monotonic()
+                        state['retry']=time.monotonic()+3 if state['pending'] else 0
                     except (OSError,ValueError,concurrent.futures.CancelledError):state['retry']=time.monotonic()+3
                     state['future']=None
-                incomplete=(state['total'] is None or state['future'] is not None or state['retry']>0
+                incomplete=(state.get('pending',False) or state['total'] is None or state['future'] is not None or state['retry']>0
                             or len(state['rows'])<min(wanted,state['total']))
                 pending|=incomplete
                 values.extend(self._mark(section,source,[dict(i) for i in state['rows']]))
@@ -1076,7 +1091,8 @@ def configured_source(mode=None):
             address=server['url']
             if (server['section']==preferred and os.environ.get('OPENTE3_JELLYFIN_TOKEN')==server['token']):
                 address=os.environ.get('OPENTE3_JELLYFIN_URL') or address
-            source=ApiSource(Jellyfin(address,server['token'],server['user_id']))
+            source=ApiSource(Jellyfin(address,server['token'],server['user_id'],
+                             **({'server_type':server['type']} if server.get('type') in ('emby','plex') else {})))
             source.provider_section,source.provider_name=server['section'],server['name']
             source.enable_library_cache();sources.append((server['section'],source))
         if len(sources)>1:

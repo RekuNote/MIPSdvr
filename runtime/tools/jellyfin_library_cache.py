@@ -28,9 +28,8 @@ def legacy_account_key(client):
 def account_key(client):
     # A client-version or DVR-name change does not change this account.
     # Include its credential identity without storing the credential itself.
-    authorization=str(client.authorization)
-    token=re.search(r'(?:^|,)\s*Token\s*=\s*"([^\"]+)"',authorization,re.I)
-    parts=(client.url.rstrip('/'),client.user_id,token.group(1) if token else authorization)
+    from media_server_http import credential_identity
+    parts=(client.url.rstrip('/'),client.user_id,credential_identity(client))
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
@@ -398,9 +397,9 @@ class LibraryCache:
             args+=ids
         if series_id:
             where += ' AND parent=?'; args.append(series_id)
-        else:
-            # On Demand shows only titles Jellyfin's metadata providers
-            # identified (at least one provider id); see jellyfin_source.identified.
+        elif text is None:
+            # Browse requires provider metadata. An explicit title search must
+            # still find ordinary selected-library items that lack those IDs.
             where += (" AND EXISTS (SELECT 1 FROM json_each(body,'$.ProviderIds') "
                       "WHERE trim(CAST(value AS TEXT))<>'')")
         if text:

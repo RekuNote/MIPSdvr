@@ -20,6 +20,7 @@ namespace MIPSdvr.Desktop;
 
 public partial class MainWindow : Window
 {
+ readonly TorrentsPage torrentsPage;
  public ObservableCollection<Device> Devices{get;}=[];public ObservableCollection<MediaItem> VisibleItems{get;}=[];
  readonly SettingsStore settings=new();readonly bool preview;readonly SemaphoreSlim remoteGate=new(1);
  readonly CancellationTokenSource lifetime=new();CancellationTokenSource? load,discovery,operation,artLoad;
@@ -27,13 +28,13 @@ public partial class MainWindow : Window
  [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int length);
  public MainWindow(bool preview=false)
  {
-  InitializeComponent();this.preview=preview;DataContext=this;
+  InitializeComponent();this.preview=preview;DataContext=this;torrentsPage=new(Status);TorrentsPanel.Child=torrentsPage;
   Width=Math.Min(1240,SystemParameters.WorkArea.Width*.96);Height=Math.Min(830,SystemParameters.WorkArea.Height*.96);
   if(preview)Title="OpenTiVo Desktop — Preview";
   SourceInitialized+=(_,_)=>{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,sizeof(int));};
   SetIcons();InitializeDiscordSharing();
   DownloadFolderText.Text=settings.Downloads;guideStart=DateTimeOffset.Now.AddMinutes(-DateTimeOffset.Now.Minute%30).AddSeconds(-DateTimeOffset.Now.Second);
-  BuildRemote();PreviewKeyDown+=RemoteKey;Closed+=(_,_)=>{CloseRemoteDisplay();lifetime.Cancel();load?.Cancel();discovery?.Cancel();operation?.Cancel();artLoad?.Cancel();pcLibraryManager?.CancelMetadata(false);pcMediaServer?.Dispose();pcLibraryManager?.Dispose();};Loaded+=async(_,_)=>{if(preview)LoadPreview();else{await EnsurePcLibraries();await Discover();}};SetView("Now");
+  BuildRemote();PreviewKeyDown+=RemoteKey;Closed+=(_,_)=>{CloseRemoteDisplay();torrentsPage.Dispose();lifetime.Cancel();load?.Cancel();discovery?.Cancel();operation?.Cancel();artLoad?.Cancel();pcLibraryManager?.CancelMetadata(false);pcMediaServer?.Dispose();pcLibraryManager?.Dispose();};Loaded+=async(_,_)=>{if(preview)LoadPreview();else{await EnsurePcLibraries();await Discover();}};SetView("Now");
  }
  void TitleDrag(object sender,MouseButtonEventArgs e){if(e.ChangedButton!=MouseButton.Left)return;if(e.ClickCount==2)WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized;else DragMove();}
  void MinimizeClick(object sender,RoutedEventArgs e)=>WindowState=WindowState.Minimized;
@@ -59,7 +60,7 @@ public partial class MainWindow : Window
  }
  async void DeviceChanged(object sender,SelectionChangedEventArgs e)
  {
-  CloseRemoteDisplay();int epoch=++deviceEpoch;load?.Cancel();generation++;artLoad?.Cancel();device=DevicePicker.SelectedItem as Device;nowPlaying=null;FollowNowPlaying();var target=device;selected=null;items=[];guideChannels=[];parentSeries=null;catalogPath="";VisibleItems.Clear();UpdateDeviceLabels();UpdateHero();
+  CloseRemoteDisplay();torrentsPage.Deactivate();int epoch=++deviceEpoch;load?.Cancel();generation++;artLoad?.Cancel();device=DevicePicker.SelectedItem as Device;nowPlaying=null;FollowNowPlaying();var target=device;selected=null;items=[];guideChannels=[];parentSeries=null;catalogPath="";VisibleItems.Clear();UpdateDeviceLabels();UpdateHero();
   if(target!=null&&!target.IsNative&&!preview)
   {
    try{using var api=new DeviceApi(target);var info=await api.Get("v1/info",lifetime.Token);if(epoch!=deviceEpoch)return;target.Update(new(){Name=J.S(info,"name"),Id=target.Id,Address=target.Address,Port=target.Port,Version=J.S(info,"version"),Capabilities=J.Items(info,"capabilities").Select(x=>x.ToString()).ToArray()});UpdateDeviceLabels();}catch(Exception error){if(epoch==deviceEpoch)Status(Friendly(error));}
@@ -77,13 +78,14 @@ public partial class MainWindow : Window
  async void NavigateClick(object sender,RoutedEventArgs e){var tag=(sender as FrameworkElement)?.Tag?.ToString();if(tag!=null){if(tag=="Catalog"){catalogPath="";parentSeries=null;}if(tag=="Now")ShowNowPlayingPreview();SetView(tag);await Reload();}}
  void SetView(string name)
  {
+  if(name!="Torrents")torrentsPage.Deactivate();TorrentsPanel.Visibility=name=="Torrents"?Visibility.Visible:Visibility.Collapsed;
   load?.Cancel();detailsLoad?.Cancel();variantsLoad?.Cancel();if(name!="Details"){variantGroup="";variantDevice=null;}if(name!="Details"){actionItem=null;actionDevice=null;}generation++;if(name!=view&&name!="Details"&&view!="Details"){selected=null;if(name is "Now" or "Catalog"){items=[];VisibleItems.Clear();}}view=name;foreach(var child in new FrameworkElement[]{ListPanel,GuidePanel,AppsPanel,MessagesPanel,ManagePanel,MusicPanel,RemotePanel,DetailsPanel,EmptyPanel})child.Visibility=Visibility.Collapsed;
   Hero.Visibility=name is "Now" or "Catalog" or "Guide"?Visibility.Visible:Visibility.Collapsed;TopTabs.Visibility=name=="Remote"?Visibility.Collapsed:Visibility.Visible;
   ListPanel.Visibility=name is "Now" or "Catalog"?Visibility.Visible:Visibility.Collapsed;GuidePanel.Visibility=name=="Guide"?Visibility.Visible:Visibility.Collapsed;AppsPanel.Visibility=name=="Apps"?Visibility.Visible:Visibility.Collapsed;ManagePanel.Visibility=name=="Manage"?Visibility.Visible:Visibility.Collapsed;MessagesPanel.Visibility=name=="Messages"?Visibility.Visible:Visibility.Collapsed;MusicPanel.Visibility=name=="Music"?Visibility.Visible:Visibility.Collapsed;RemotePanel.Visibility=name=="Remote"?Visibility.Visible:Visibility.Collapsed;
   WatchButton.Visibility=name is "Guide" or "Now" or "Catalog"?Visibility.Visible:Visibility.Collapsed;TransferButton.Visibility=name is "Now" or "Catalog"?Visibility.Visible:Visibility.Collapsed;SearchBox.IsEnabled=name is "Now" or "Catalog";SearchBox.ToolTip=name=="Catalog"?"Search movies and shows (Enter)":"Filter this list (Enter)";
   WatchButton.Background=(Brush)FindResource("Primary");WatchButton.BorderBrush=new SolidColorBrush(Color.FromRgb(53,190,255));if(name=="Guide"){PlayButton.ClearValue(Button.BackgroundProperty);PlayButton.ClearValue(Button.BorderBrushProperty);}else{PlayButton.Background=(Brush)FindResource("Primary");PlayButton.BorderBrush=new SolidColorBrush(Color.FromRgb(53,190,255));}
   DetailsPanel.Visibility=name=="Details"?Visibility.Visible:Visibility.Collapsed;Hero.Height=name=="Guide"?206:242;HeroDescription.MaxHeight=name=="Guide"?43:78;HeroDescription.Margin=new(0,name=="Guide"?8:15,0,0);CatalogMovies.Visibility=CatalogSeries.Visibility=name=="Catalog"?Visibility.Visible:Visibility.Collapsed;
-  foreach(var b in new[]{NavNow,NavGuide,NavMusic,NavMessages,NavRemote,TabShows,TabWatch,TabApps,TabManage}){bool active=b.Tag?.ToString()==(name=="Details"?detailsOrigin:name);b.Background=active?(Brush)FindResource("Primary"):b.Style==FindResource("Nav")?Brushes.Transparent:new SolidColorBrush(Color.FromRgb(24,44,67));if(active)b.BorderBrush=new SolidColorBrush(Color.FromRgb(58,189,255));}
+  foreach(var b in new[]{NavNow,NavGuide,NavMusic,NavMessages,NavTorrents,NavRemote,TabShows,TabWatch,TabApps,TabManage}){bool active=b.Tag?.ToString()==(name=="Details"?detailsOrigin:name);b.Background=active?(Brush)FindResource("Primary"):b.Style==FindResource("Nav")?Brushes.Transparent:new SolidColorBrush(Color.FromRgb(24,44,67));if(active)b.BorderBrush=new SolidColorBrush(Color.FromRgb(58,189,255));}
   if(name=="Remote")Status("Remote Control · keyboard shortcuts are active in this view.");FollowNowPlaying();UpdateHero();
  }
  async void RefreshClick(object sender,RoutedEventArgs e)=>await Reload();
@@ -91,6 +93,7 @@ public partial class MainWindow : Window
  void Filter(){var previous=selected?.Id;VisibleItems.Clear();var query=SearchBox.Text.Trim();foreach(var item in items.Where(i=>view=="Catalog"&&catalogPath.Length==0||query.Length==0||(i.Title+" "+i.Episode).Contains(query,StringComparison.CurrentCultureIgnoreCase)))VisibleItems.Add(item);if(operation==null)FooterText.Text=$"{VisibleItems.Count}"+(totalItems>items.Count?$" of {totalItems}":"")+$" {(view=="Catalog"?"titles":"recordings")}";var keep=VisibleItems.FirstOrDefault(i=>i.Id==previous);if(VisibleItems.Count>0&&(keep!=null||view!="Now"))RecordingsGrid.SelectedItem=keep??VisibleItems[0];else{RecordingsGrid.SelectedItem=null;selected=null;UpdateHero();}}
  async Task Reload()
  {
+  if(view=="Torrents"){await torrentsPage.Activate(device,preview);return;}
   if(!IsInitialized)return;if(preview){RenderPreview();return;}
   load?.Cancel();load=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);load.CancelAfter(TimeSpan.FromMinutes(3));int mine=++generation;var token=load.Token;
   UpdateDeviceLabels();if(view is "Manage" or "Remote" or "Details")return;
@@ -202,7 +205,7 @@ public partial class MainWindow : Window
  void DetailsClick(object sender,RoutedEventArgs e){if(selected==null||view is not("Now" or "Catalog" or "Guide"))return;detailsOrigin=view;detailsListItemId=selected.Id;SetView("Details");}
  async void DetailsBackClick(object sender,RoutedEventArgs e){var previous=selected;SetView(detailsOrigin);await Reload();if(previous!=null){if(detailsOrigin is "Now" or "Catalog"){var match=VisibleItems.FirstOrDefault(i=>i.Id==detailsListItemId)??VisibleItems.FirstOrDefault(i=>i.Id==previous.Id)??VisibleItems.FirstOrDefault(i=>i.Title==previous.Title&&i.Type==previous.Type);if(match!=null)RecordingsGrid.SelectedItem=match;}else{selected=previous;UpdateHero();}}}
  void UpdateDetails(){DetailsTitle.Text=selected?.Title??"Programme details";DetailsEpisode.Text=selected?.SeasonEpisode??"";DetailsDescription.Text=selected?.Description is{Length:>0}?selected.Description:"No description has been supplied by this DVR.";DetailsFacts.Text=(selected?.RecordedAt!=null?selected.DateText+"\n\n":"")+(selected?.DetailText??"")+(selected?.SizeBytes>0?"\n\nFile size: "+selected.SizeText:"");DetailsArt.Source=HeroArt.Source;DetailsPlay.IsEnabled=selected?.StreamUrl is{Length:>0}&&!preview;DetailsTransfer.IsEnabled=selected?.DownloadUrl is{Length:>0}&&!preview&&operation==null;DetailsWatch.Visibility=selected?.ChannelNumber is{Length:>0}?Visibility.Visible:Visibility.Collapsed;DetailsWatch.IsEnabled=!preview;DetailsEpisodes.Visibility=selected?.ChildrenUrl is{Length:>0}?Visibility.Visible:Visibility.Collapsed;DetailsAvailability.Text=selected?.ChildrenUrl is{Length:>0}?"Browse available episodes from this series.":preview?"Preview data. Connect a DVR to stream or transfer programmes.":selected?.StreamUrl is{Length:>0}?"Available to stream from "+device?.DisplayName:selected?.DownloadUrl is{Length:>0}?"Available for transfer from "+device?.DisplayName:"This item does not currently have a playable file on the selected DVR.";ScheduleDeviceActions();ScheduleProviderVariants();}
- void SetIcons(){foreach(var (button,icon,label) in new[]{(NavNow,"monitor","Now Playing"),(NavGuide,"calendar","TV Guide"),(NavMusic,"music","PC Media Library"),(NavMessages,"messages","Settings & Messages"),(NavRemote,"remote","Remote Control"),(TabShows,"monitor","My Shows"),(TabWatch,"star","What to Watch Now"),(TabApps,"apps","Apps"),(TabManage,"settings","Manage"),(PlayButton,"play","Stream on this PC"),(TransferButton,"download","Transfer to this PC"),(DetailsButton,"info","Details"),(WatchButton,"tv","Play on TiVo"),(DetailsBackButton,"arrow-left","Back"),(DetailsPlay,"play","Stream on this PC"),(DetailsTransfer,"download","Transfer to this PC"),(DetailsWatch,"tv","Play on TiVo"),(DetailsDownload,"download","Download to TiVo"),(DetailsWatchlist,"star","Add to Watchlist"),(DetailsWishlist,"search","Create WishList Search"),(DetailsEpisodes,"apps","View episodes"),(SeriesBackButton,"arrow-left","Back to series"),(GuidePrevDay,"arrow-left","Day"),(GuideNextDay,"arrow-right","Day"),(GuideEarlier,"rewind",""),(GuideLater,"forward","")})button.Content=IconLabel(icon,label);}
+ void SetIcons(){foreach(var (button,icon,label) in new[]{(NavNow,"monitor","Now Playing"),(NavGuide,"calendar","TV Guide"),(NavMusic,"music","PC Media Library"),(NavMessages,"messages","Settings & Messages"),(NavTorrents,"download","Torrents"),(NavRemote,"remote","Remote Control"),(TabShows,"monitor","My Shows"),(TabWatch,"star","What to Watch Now"),(TabApps,"apps","Apps"),(TabManage,"settings","Manage"),(PlayButton,"play","Stream on this PC"),(TransferButton,"download","Transfer to this PC"),(DetailsButton,"info","Details"),(WatchButton,"tv","Play on TiVo"),(DetailsBackButton,"arrow-left","Back"),(DetailsPlay,"play","Stream on this PC"),(DetailsTransfer,"download","Transfer to this PC"),(DetailsWatch,"tv","Play on TiVo"),(DetailsDownload,"download","Download to TiVo"),(DetailsWatchlist,"star","Add to Watchlist"),(DetailsWishlist,"search","Create WishList Search"),(DetailsEpisodes,"apps","View episodes"),(SeriesBackButton,"arrow-left","Back to series"),(GuidePrevDay,"arrow-left","Day"),(GuideNextDay,"arrow-right","Day"),(GuideEarlier,"rewind",""),(GuideLater,"forward","")})button.Content=IconLabel(icon,label);}
  static StackPanel IconLabel(string icon,string label){var panel=new StackPanel{Orientation=Orientation.Horizontal};panel.Children.Add(new SvgIcon{Icon=icon,Width=17,Height=17,Margin=new(0,0,label.Length>0?9:0,0),VerticalAlignment=VerticalAlignment.Center});if(label.Length>0)panel.Children.Add(new TextBlock{Text=label,VerticalAlignment=VerticalAlignment.Center});return panel;}
  async void PlayClick(object sender,RoutedEventArgs e){if(selected?.StreamUrl is not{Length:>0}||device==null||preview){Status("Select a playable programme first.");return;}try{var player=await PlayerWindow.Create(device,selected,lifetime.Token);player.Owner=this;player.Show();}catch(Exception error){Error(error);}}
  async void WatchClick(object sender,RoutedEventArgs e)
@@ -279,6 +282,7 @@ public partial class MainWindow : Window
   else if(view=="Messages"){MessagesRows.Children.Clear();MessagesRows.Children.Add(Card("Preview mode","This is sample data for reviewing the app layout. No device has been paired and no network operation is performed.",""));}
   else if(view=="Apps"){AppsRows.Children.Clear();AppsRows.Children.Add(Card("YouTube","Supported apps from your connected DVR appear here.","Preview"));}
   else if(view=="Music")EnsurePcLibraryPreview();
+  else if(view=="Torrents")torrentsPage.Activate(device,true).GetAwaiter().GetResult();
   if(view is "Now" or "Catalog")UpdateListActions();UpdateDeviceLabels();Status("Preview mode · example data, no device commands");
  }
 }

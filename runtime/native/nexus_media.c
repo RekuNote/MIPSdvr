@@ -948,7 +948,11 @@ int NEXUS_Playpump_SetSettings(uintptr_t handle, const void *settings)
 void NEXUS_Playpump_Stop(uintptr_t handle)
 {
     struct Playpump *pump=get_playpump(handle);
-    if(pump){playpump_cancel_ready(pump);decoder_send(pump,9,NULL,0,0);}
+    if(pump){
+        /* Clears running under the callback mutex before resetting the host. */
+        playpump_cancel_ready(pump);
+        decoder_send(pump,9,NULL,0,0);
+    }
 }
 
 void NEXUS_Playpump_Close(uintptr_t handle)

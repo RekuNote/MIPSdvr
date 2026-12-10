@@ -43,6 +43,7 @@ EVENTS = {
     'uhd': 'TvSettings:OpenTE3Uhd',
     'local':'TvSettings:OpenTE3LocalChannels',
     'desktop_pair':'TvSettings:OpenTE3DesktopPairing',
+    'torrents':'TvSettings:OpenTE3Torrents',
 }
 ADD_SERVER_READY = True
 MAX_REMOVE = 4   # Leave one native menu slot for naming providers.
@@ -129,7 +130,7 @@ def _server_name(section):
 
 
 def items():
-    from debian_config import read_settings, live_tv_source_choices
+    from debian_config import read_settings, live_tv_source_choices,other_servers_enabled
     config = read_settings()
     hide = config.getboolean('channels', 'hide_unavailable', fallback=False)
     servers = live_tv_source_choices(config)
@@ -141,12 +142,13 @@ def items():
     # normal (HD) session: the first-run restart route landed in the HD UI,
     # where the SD entry screen is not reachable (2026-11-27).
     if ADD_SERVER_READY:
-        result.append((EVENTS['manage'],'Manage Jellyfin Servers'))
+        result.append((EVENTS['manage'],'Manage Media Servers' if other_servers_enabled(config) else 'Manage Jellyfin Servers'))
     from local_channels import status as local_status
     try:local_installed=bool(local_status().get('installed'))
     except (OSError,ValueError,RuntimeError):local_installed=False
     result.append((EVENTS['local'],'Local Channels' if local_installed else 'Install support for Local Channels'))
     result.append((EVENTS['desktop_pair'],'Connect OpenTiVo Desktop'))
+    result.append((EVENTS['torrents'],'Torrents'))
     if len(servers) > 1:
         result.append((EVENTS['livetv'], 'Live TV From: ' + live))
     result.append((EVENTS['refresh'], 'Restart & Refresh Channels'))

@@ -107,7 +107,7 @@ class ServerMenu(NativeLists):
 
     def libraries(self,section):
         server=self.server(section)
-        return Libraries(Jellyfin(server['url'],server['token'],server['user_id']),section)
+        return Libraries(Jellyfin(server['url'],server['token'],server['user_id'],server_type=server.get('type','jellyfin')),section)
 
     def write(self,title,rows):
         self.preview_heading(False)
@@ -130,19 +130,58 @@ class ServerMenu(NativeLists):
         from opente3_menu import EVENTS
         from settings_autoboot import write_in_place
         import opente3_menu
-        _,servers=self.settings();start=page*5
-        rows=[('- "'+s['name']+'"',lambda section=s['section']:self.provider(section)) for s in servers[start:start+5]]
+        from debian_config import other_servers_enabled
+        config,servers=self.settings();experimental=other_servers_enabled(config);start=page*4
+        rows=[('- "'+s['name']+'"',lambda section=s['section']:self.provider(section)) for s in servers[start:start+4]]
         if page:rows.append(('Previous providers',lambda:self.root(page-1)))
-        if len(servers)>start+5:rows.append(('More providers',lambda:self.root(page+1)))
+        if len(servers)>start+4:rows.append(('More providers',lambda:self.root(page+1)))
+        if experimental:rows.append(('Add Media Server',self.provider_picker))
+        rows.append(('Other Media Servers (EXPERIMENTAL): '+('On' if experimental else 'Off'),lambda:self.toggle_other_servers(page)))
         rows.append(('Back to MIPSdvr',self.main))
         self.actions=[action for _,action in rows]
         items=[('TvSettings:OpenTE3Menu'+str(i),label) for i,(label,_) in enumerate(rows)]
-        items[-1:-1]=[(EVENTS['add'],'Add Jellyfin Server'),(EVENTS['names'],'Name Jellyfin Providers')]
+        extra=[] if experimental else [(EVENTS['add'],'Add Jellyfin Server')]
+        extra.append((EVENTS['names'],'Name Media Providers' if experimental else 'Name Jellyfin Providers'))
+        items[-1:-1]=extra
         # Generic action indexes retain their original positions; the two
         # existing setup events keep their keyboard/navigation implementation.
         write_in_place(opente3_menu._session_copy(self.data),
                        opente3_menu.build((self.firmware/opente3_menu.MENU).read_bytes(),items,
-                                          'Manage Jellyfin Servers'))
+                                          'Manage Media Servers' if experimental else 'Manage Jellyfin Servers'))
+
+    def toggle_other_servers(self,page=0):
+        from debian_config import other_servers_enabled,save_settings
+        config,_=self.settings()
+        enabled=not other_servers_enabled(config)
+        if not config.has_section('media'):config.add_section('media')
+        config.set('media','other_servers_experimental','true' if enabled else 'false')
+        save_settings(config);self.root(page)
+        # The original running catalog retains its provider/account objects.
+        # Restart through the existing Settings callback so turning this off
+        # also drops those providers, while retaining their saved settings.
+        self.restart()
+
+    def provider_picker(self):
+        from debian_config import other_servers_enabled
+        config,_=self.settings()
+        if not other_servers_enabled(config):self.root();return
+        self.write('Add Media Server',[(name,lambda kind=kind:self.begin_provider(kind)) for kind,name in
+                   (('jellyfin','Jellyfin'),('emby','Emby'),('plex','Plex'))]+[('Back to Media Servers',self.root)])
+
+    def begin_provider(self,kind):
+        from debian_config import other_servers_enabled
+        config,_=self.settings()
+        if not other_servers_enabled(config) or kind not in ('jellyfin','emby','plex'):self.root();return
+        from jellyfin_media import start_add_server
+        def closed(saved):
+            if _menu is self and self.native_mode=='input':
+                self.native_mode=None
+                if not saved:self.provider_picker()
+        if start_add_server(self.data,self.restart,server_type=kind,arm=True,on_finished=closed):
+            # The already-installed generic Settings action asks /input-arm
+            # and enters the original keyboard before any list re-entry.
+            self.native_mode='input'
+        else:self.write('Unable to Open Sign In',[('Try Again',lambda:self.begin_provider(kind)),('Back',self.provider_picker)])
 
     def main(self):
         self.preview_heading(False)
@@ -151,9 +190,11 @@ class ServerMenu(NativeLists):
 
     def provider(self,section):
         server=self.server(section)
+        from debian_config import other_servers_enabled
+        config,_=self.settings()
         rows=[('Choose Libraries',lambda:self.choose(section)),
               ('Refresh Library List',lambda:self.refresh(section)),
-              ('Back to Jellyfin Servers',self.root)]
+              ('Back to Media Servers' if other_servers_enabled(config) else 'Back to Jellyfin Servers',self.root)]
         if section!='jellyfin':rows.insert(2,('Remove Provider',lambda:self.confirm_remove(section)))
         self.write(server['name'],rows)
 

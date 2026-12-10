@@ -74,6 +74,7 @@ class NativeRecordingMetadata:
         self.broadcast_genres = OrderedDict()
         self.recording_lock = threading.RLock()
         self.native_reader=native_reader;self.catalog_job=None;self.catalog_at=0
+        self.series_names=OrderedDict();self.series_images=OrderedDict()
         # Ready metadata should be available on the first reply after reboot,
         # without racing an asynchronous disk read against the native menu.
         for path in list((self.root/'jellyfin/native-recording-metadata').glob('*.json'))[:512]:
@@ -182,13 +183,75 @@ class NativeRecordingMetadata:
         except OSError:pass
         return result
 
+    def guide_series_title(self,item):
+        """The native collection identifies its guide series, never an episode."""
+        if item.get('collectionType')!='series':return None
+        match=re.fullmatch(r'tivo:cl\.([1-9][0-9]*)',str(item.get('collectionId','')))
+        if not match or int(match[1])>=0x20000000:return None
+        from pathlib import Path
+        import os,sqlite3
+        folder=self.root/'linuxfs/runtime/db';database=folder/'PgDb.sqlite'
+        try:
+            try:database=folder/Path(os.readlink(database)).name
+            except OSError:pass
+            stamp=database.stat().st_mtime_ns;key=(match[1],stamp)
+            with self.recording_lock:
+                if key in self.series_names:return self.series_names[key]
+            connection=sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True,timeout=.1)
+            try:
+                rows=connection.execute('SELECT title FROM series WHERE seriesId=? AND episodic=1 LIMIT 2',(int(match[1]),)).fetchall()
+            finally:connection.close()
+            if len(rows)!=1 or not isinstance(rows[0][0],str) or not rows[0][0].strip():return None
+            title=rows[0][0].strip()
+            with self.recording_lock:
+                self.series_names[key]=title
+                while len(self.series_names)>512:self.series_names.popitem(last=False)
+            return title
+        except (OSError,ValueError,sqlite3.Error):return None
+
+    @staticmethod
+    def usable_images(pictures):
+        result=[]
+        for picture in pictures or []:
+            if not isinstance(picture,dict):continue
+            url=picture.get('imageUrl') or ''
+            if not isinstance(url,str):continue
+            try:parsed=urlsplit(url)
+            except ValueError:continue
+            broken=(parsed.scheme in ('http','https') and (not parsed.hostname or
+                    parsed.hostname=='file' and parsed.path.lstrip('/').startswith('tvbin/haxeapps/tivo_tcdui/images/')))
+            if url and not broken:result.append(picture)
+        return result
+
+    def series_art(self,item):
+        """Share a real cover only within one account and native collection."""
+        if item.get('collectionType')!='series':return item
+        collection=item.get('collectionId','')
+        match=re.fullmatch(r'tivo:cl\.([1-9][0-9]*)',str(collection))
+        if not match or int(match[1])>=0x20000000:return item
+        owner=self.owner(item)
+        if owner is None:return item
+        from jellyfin_library_cache import account_key
+        title=self.guide_series_title(item) or query_title(item.get('collectionTitle') or item.get('title') or '')
+        key=(account_key(owner.client),collection,title_key(title))
+        pictures=self.usable_images(item.get('image'))
+        with self.recording_lock:
+            if pictures:
+                self.series_images[key]=[dict(picture) for picture in pictures]
+                while len(self.series_images)>512:self.series_images.popitem(last=False)
+            else:pictures=self.series_images.get(key)
+        return dict(item,image=[dict(picture) for picture in pictures]) if pictures and not self.usable_images(item.get('image')) else item
+
     def lookup(self, item):
         owner = self.owner(item)
         if owner is None:return None
-        name = query_title(item.get('collectionTitle') or item.get('title') or '')
-        if not name:return None
         kind = 'Movie' if item.get('collectionType') == 'movie' else 'Series'
-        year = item.get('movieYear')
+        name = self.guide_series_title(item) or query_title(item.get('collectionTitle') or item.get('title') or '')
+        if not name:return None
+        # Guide contents carry the episode's production year. Filtering a
+        # Series search by that year rejects the correct series premiere and
+        # creates a separate negative-art cache for individual airings.
+        year = item.get('movieYear') if kind=='Movie' else None
         year = year if type(year) is int and 1000 <= year <= 2999 else None
         from jellyfin_library_cache import account_key
         key = hashlib.sha256(json.dumps((account_key(owner.client),kind,title_key(name),year)).encode()).hexdigest()
@@ -279,7 +342,7 @@ class NativeRecordingMetadata:
     def adapt_item(self, item):
         if not self.native_item(item):return item
         if item.get('type')=='myShowsItem':self.refresh_recordings(item.get('bodyId','tsn:*UNSET*'))
-        item=self.native_base(item)
+        item=self.series_art(self.native_base(item))
         lookup=self.lookup(item)
         if lookup is None:return item
         key,future=lookup
@@ -296,15 +359,7 @@ class NativeRecordingMetadata:
         # The disconnected native catalog constructs an unusable
         # http:////tvbin/.../collection/.../showcaseBanner reference. Its
         # presence must not suppress real provider art on the detail page.
-        def usable(picture):
-            if not isinstance(picture,dict):return False
-            url=picture.get('imageUrl') or ''
-            parsed=urlsplit(url)
-            broken_local=(parsed.scheme in ('http','https') and
-                          (not parsed.hostname or parsed.hostname=='file' and
-                           parsed.path.lstrip('/').startswith('tvbin/haxeapps/tivo_tcdui/images/')))
-            return bool(url) and not broken_local
-        usable_images=[picture for picture in existing if usable(picture)]
+        usable_images=self.usable_images(existing)
         if usable_images!=existing:result['image']=usable_images
         if found and found.get('Overview'):
             if (item.get('type') == 'collection' or item.get('collectionType') == 'movie'
@@ -392,6 +447,7 @@ class NativeRecordingMetadata:
                         pending.write_text(f'{count} {hd}\n'+', '.join(genres)+'\n',encoding='utf-8')
                         pending.chmod(0o600);pending.replace(path)
                     except OSError:pass
+        if found and found.get('ImageUrl'):result=self.series_art(result)
         return result if result != item else item
 
     def adapt(self, response):

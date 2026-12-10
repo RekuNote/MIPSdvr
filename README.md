@@ -1,8 +1,8 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 55**
+**Latest public release: 0.1.5 · Release 56**
 
-Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software and your Jellyfin servers for television, guide data and media.
+Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software, a local channel service or your Jellyfin servers for television, guide data and media.
 
 This is an unofficial fan project, unaffiliated with TiVo. It installs on a compatible PC, not a TiVo box, and does not reactivate an original TiVo or provide a replacement subscription service for one.
 
@@ -20,7 +20,7 @@ Jellyfin supplies the content:
 | Music & Photos | Jellyfin music/photos and enabled PC shares |
 | My Shows → Devices | Recordings on your other MIPSdvr boxes and videos shared by your PCs |
 
-The appliance boots into the original television interface. Jellyfin remains necessary for incoming live streams, recording those streams, new guide data and remote On Demand playback. Completed recordings and downloaded copies are stored locally. Plex support is planned alongside existing Jellyfin support.
+The appliance boots into the original television interface. You can use the built-in Local Channels setup without an existing Jellyfin server; it installs its own local service for your streams and guide sources. External Jellyfin servers supply their configured channels and On Demand libraries. Completed recordings and downloaded copies are stored locally. Optional Plex and Emby adapters are available behind the experimental setting described below.
 
 ## What you need
 
@@ -31,11 +31,11 @@ The appliance boots into the original television interface. Jellyfin remains nec
 | Original image | A supported TiVo Premiere **20.7.4d.RC15 VHD** that you supply. Arbitrary TiVo images are not interchangeable. |
 | Debian installer | **Debian Live 13.8.0 LXDE amd64**. Choose an existing ISO or let the MCT download it. Allow about 4 GB of free space for the download. |
 | Installer USB | At least 8 GB, with enough capacity for the selected ISO and installation files. |
-| Jellyfin | A reachable server and account with access to the libraries and Live TV sources you want to use. Multiple servers are supported. |
+| Content sources | Use Local Channels for your own playlists, streams and guide sources, or connect a reachable Jellyfin server/account. Multiple external servers are supported. |
 | Optional controls | A supported USB IR receiver, a Mac's built-in IR receiver with an Apple Remote, a keyboard, or the paired Desktop remote. |
 | Optional companion | A Windows x64 PC on the same local network. The generated Desktop executable includes its .NET runtime. |
 
-Internet access is needed to download Debian and installation packages. Jellyfin Live TV must already have channels and guide data configured, whether supplied by a tuner or an IPTV playlist and programme guide.
+Internet access is needed to download Debian and installation packages. Local Channels accepts your playlist or stream URLs and EPG sources. If you use an external Jellyfin server for Live TV, configure its channels and guide data there first.
 
 Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Booting the USB installer is a useful first compatibility check.
 
@@ -54,7 +54,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 55 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 56 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -62,7 +62,8 @@ Use MCT build 55 to create installation media. Recreate an older installer USB w
 4. Choose **Create Installer USB**, then boot the appliance PC using the USB drive's UEFI entry.
 5. Follow the installer to connect to the network and install MIPSdvr. A fresh installation uses the selected target disk, so back up its contents first.
 6. Remove the installer USB when prompted and restart. MIPSdvr starts automatically.
-7. Open **Settings**, open the project's settings submenu, then choose **Manage Jellyfin Servers** to configure your server accounts and content sources.
+7. On first boot, choose **Add Jellyfin Now** to connect a server, or **Add Local Channels** to set up the on-device service and enter your playlist/stream and EPG URLs.
+8. Afterwards, use the project's settings submenu to manage Jellyfin servers, Local Channels and optional Torrents services.
 
 The VHD selected at startup is reused throughout the main interface and Desktop generation. You are not asked to choose it again there.
 
@@ -85,6 +86,8 @@ Build 54 puts **Download** under **Get this show**, directly below **Watch now**
 Build 54 also starts the installer on computers with 4 GB of memory by running it from the USB drive, shows progress while it prepares, and adds a boot entry for computers whose screen stays black. New installations include a faster driver for many Broadcom Wi-Fi adapters and keep the clock correct.
 
 Build 55 adds multi-room viewing between MIPSdvr boxes, plays more film formats and DVD images, continues a film by itself after its server breaks off, and fixes rewind, fast-forward and the closed captions button in films. It also runs much better on older two-core computers.
+
+Build 56 adds configurable torrent search and downloads in the original menus and Desktop companion, a first-boot choice between an external Jellyfin server and Local Channels, a limited preview of custom channel numbers, and saved playback positions for supported On Demand and downloaded items. It corrects paused seeking and rewind landing, clears recovered signal warnings, and uses **Series Link+** and **Series Link** wording when the country is set to United Kingdom.
 
 ### USB partition mode
 
@@ -123,6 +126,8 @@ Changing channel starts a new channel buffer. Seeking can briefly expose an inco
 
 Use the original **Channel List** settings to make personal channel selections. **Hide Unavailable Channels** can automatically hide channels with unusable streams or inadequate current listings, including channels showing only **To be announced**. A future programme alone does not make a channel currently available. Manual choices are respected, and automatically hidden channels return only after fresh recovery evidence. An incomplete guide refresh or Jellyfin outage should not cause the whole lineup to be hidden.
 
+**Custom Channel Numbers** is a limited test feature, enabled only on individually validated installations. Fresh installations continue using **Default Channel Numbers**; the custom-number editor appearing in Settings does not mean activation is available. Wider availability is planned. A Virgin Media or other provider's numbering is not supplied as a preset.
+
 ## Native DVR and My Shows
 
 The original TiVo scheduler and recorder manage local DVR recordings. Supported flows include recording a guide item, creating OnePass selections, creating auto-recording WishLists, viewing recordings in My Shows, and playing saved material with pause, rewind and fast-forward.
@@ -159,6 +164,8 @@ On Demand browses the movies and shows available to your configured accounts and
 
 For a series with available episodes, **Get this show → Bookmark in My Shows** appears above **Create a OnePass**. This adds only the series you select; it does not import your whole On Demand catalogue into My Shows.
 
+Series with available episodes also offer **Watch now** directly. Supported films, episodes and finished downloads retain their playback position and offer **Resume playing** or **From beginning** when reopened.
+
 ### Playback, information and tracks
 
 Supported On Demand playback uses the original player and programme banner. **Info** opens programme information during supported playback. Audio and subtitle selections are routed to the active renderer where supported by the source.
@@ -182,6 +189,27 @@ The source must remain available until the download completes. Completed copies 
 There is an experimental Blu-ray ISO path that selects a duration-checked playlist and uses its selected video, audio and PGS tracks. It can read authenticated server byte ranges or a completed local ISO download. DVD sources are unsupported.
 
 Sustained visible film playback, audio, seeking and subtitle changes for disc images have not been demonstrated reliably. Treat this as an experimental path, not a promise of general Blu-ray ISO compatibility.
+
+## Torrents
+
+Enable and configure **Torrents** in Settings, then open it under **Find TV, Movies & Videos**. The optional service uses Jackett, Sonarr, Radarr and Transmission, with a local Jellyfin service for completed media. No torrent indexers are preconfigured; add the sources you want to use. Setup needs internet access and at least 5 GB of free space, with additional space for downloads.
+
+These services install when you enable Torrents on a fresh system. Updates preserve your enabled/disabled preference, indexers, service settings and downloaded media; enabled installations check and repair missing components when the helper starts.
+
+- **Search** finds releases through your configured indexers. Choose a version under **Download**, with size, seeders, leechers and source details available when supplied. Titles and artwork use matched film or series metadata; the original release name remains available in the details.
+- **In progress** lists active and queued downloads, with a maximum of four ongoing downloads. **Finished** lists completed items with their available artwork, description, length and size.
+- Completed playable items offer **Watch now → From Downloads** before remote Jellyfin sources. You can bookmark them in My Shows.
+- On Demand Search includes torrents by default. Change **Include Torrents** in its search options to limit results to your media servers. An available torrent is a download option; it is not presented as an already playable stream.
+
+Results and download speeds depend on the configured indexers and available peers. A metadata match or search result does not guarantee that a release can finish downloading or that every file it contains can play.
+
+## Experimental media servers
+
+**Other Media Servers (EXPERIMENTAL)** is off by default. Find it in the project's Settings submenu under **Manage Jellyfin Servers**. Enabling it changes that menu to **Manage Media Servers** and lets you choose **Jellyfin**, **Emby** or **Plex** when adding a connection. Configured providers keep their own names. Turning the option off hides the additional provider settings and stops using those connections without deleting them.
+
+Emby uses its own server address and user credentials. Plex uses its server address and a masked access token. Both adapters support video-library browsing, search, metadata, artwork and playback through the existing player. Plex also handles supported external text subtitles and permitted downloads; its initial adapter does not include Live TV, server-side transcoding, multipart films or embedded/bitmap subtitles.
+
+These adapters were checked with representative authenticated HTTP fixtures and real FFmpeg media transport. They have not been checked against external Plex or Emby installations, so server-version and permission differences may need further fixes. Jellyfin and Local Channels remain the default paths.
 
 ## Music, photos and PC media
 
@@ -247,12 +275,15 @@ Generate the .exe from the MCT's Desktop companion page, open it on a Windows PC
 | What to Watch Now | Browse available On Demand content, inspect details and select episodes or source versions. |
 | Item actions | Device-advertised Play on TiVo, Stream on this PC, Transfer to this PC, Watchlist, WishList and Download to TiVo actions. Not every device or item offers every action. |
 | TV Guide | Browse channel listings and send a selected channel to the appliance. |
+| Torrents | Search the selected DVR's configured indexers, choose a release by quality, size and peer counts, pause or resume downloads, cancel partial downloads, delete finished titles, and stream downloaded videos on the PC. |
 | PC Media Library | Add, name, scan, enable, disable and remove movie, TV, music and photo folders; share them with the selected DVR. |
 | Remote Control | Use the on-screen remote, keyboard shortcuts and Remote Display. |
 | Settings & Messages / Manage | Read device messages, manage saved devices and pairing, configure Discord activity and send compatible update packages for confirmation on the appliance. |
 | Apps | Launch supported apps such as YouTube on the appliance. |
 
 Play on TiVo may take several seconds and can briefly open My Shows. Desktop live-channel changes use the original number-key tuning path. PC playback depends on the exposed format and installed Windows codecs; some fragmented streams do not support seeking. Native My Shows browsing, streaming and transfer have not all been verified through Desktop, even though native activity reporting has separate device evidence.
+
+Desktop's Torrents page uses the paired DVR's existing service, indexers and storage. It does not configure a separate torrent client on the PC. Finished series let you choose an available downloaded episode; streaming opens a separate player window. Cancelling a download or deleting a finished title asks for confirmation before removing files from the DVR.
 
 For live programmes without their own artwork, Desktop can fall back to a picture from the currently playing channel, its channel logo, or a channel name/number card. Availability and a matching current playback state determine which is usable.
 
@@ -279,7 +310,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 55. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 56. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
@@ -297,6 +328,18 @@ Other open limits include long-running DVR reliability and recording endpoints, 
 
 A configured frame-rate target, decoded-frame count and physical display refresh are different measurements. Playback retains source cadence where possible; 24 fps content is not automatically converted into genuine 30 or 60 fps material.
 
+## Planned features
+
+These are planned work, not features included in this release. There is no fixed delivery date.
+
+- Broader Plex and Emby compatibility beyond the initial experimental video-library adapters.
+- **Native Android TV app support**, including integration for apps such as Netflix, Disney+ and BBC iPlayer, with television remote control and a consistent launch experience. This does not make the retired original TiVo clients operational.
+- Smoother first-speed rewind and faster recovery after seeking.
+- Wider availability of custom channel numbering while preserving channel identity, recording schedules and OnePass matches.
+- More consistent artwork and programme details across Guide exploration, downloads and My Shows, plus clearer availability and bookmark labels.
+- Further torrent settings and download-management polish, whole-show and season downloads, and more consistent native Settings navigation.
+- Further IR receiver compatibility testing, broader hardware and fresh-install validation, and long-running DVR reliability work.
+
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **55**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **56**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.

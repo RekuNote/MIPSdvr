@@ -35,7 +35,7 @@ def environment(allow_offline=False):
     if not servers:
         configured=os.environ.get('OPENTE3_JELLYFIN_URL');token=os.environ.get('OPENTE3_JELLYFIN_TOKEN')
         if not configured or not token:raise ValueError('No Jellyfin connection is configured')
-        servers=[dict(section='jellyfin',url=configured,token=token,user_id=os.environ.get('OPENTE3_JELLYFIN_USER_ID'))]
+        servers=[dict(section='jellyfin',url=configured,token=token,user_id=os.environ.get('OPENTE3_JELLYFIN_USER_ID'),type=os.environ.get('OPENTE3_MEDIA_SERVER_TYPE','jellyfin'))]
     preferred=os.environ.get('OPENTE3_JELLYFIN_PROVIDER_SECTION','jellyfin')
     if settings is not None and preferred not in {server['section'] for server in servers}:
         choice=settings.get('livetv','servers',fallback='all').strip()
@@ -47,16 +47,23 @@ def environment(allow_offline=False):
     for server in servers:
         for address in _addresses(server['url'],server['section']=='jellyfin.local'):
             try:
-                with urlopen(address.rstrip('/')+'/System/Info/Public',timeout=3) as response:json.load(response)
-                client=Jellyfin(address,server['token'],server['user_id'])
+                kind=server.get('type','jellyfin')
+                if kind=='jellyfin':
+                    with urlopen(address.rstrip('/')+'/System/Info/Public',timeout=3) as response:json.load(response)
+                    client=Jellyfin(address,server['token'],server['user_id'])
+                else:
+                    client=Jellyfin(address,server['token'],server['user_id'],server_type=kind)
+                    client.get('System/Info/Public',_timeout=3)
                 policy=client.get('Users/'+client.user_id,_timeout=3).get('Policy',{})
-                if policy.get('IsDisabled') or not policy.get('EnableLiveTvAccess'):
+                permitted=policy.get('EnableLiveTvAccess') if kind=='jellyfin' else policy.get('EnableMediaPlayback',True)
+                if policy.get('IsDisabled') or not permitted:
                     denied=True;continue
             except (OSError,ValueError):continue
             result={key:value for key,value in os.environ.items() if key.startswith('OPENTE3_JELLYFIN_')}
             result.update(OPENTE3_JELLYFIN_URL=address,OPENTE3_JELLYFIN_TOKEN=server['token'],
                           OPENTE3_JELLYFIN_USER_ID=client.user_id,OPENTE3_JELLYFIN_PROVIDER_SECTION=server['section'],
                           OPENTE3_JELLYFIN_MODE='api',OPENTE3_JELLYFIN_STARTUP_OFFLINE='0')
+            if kind!='jellyfin':result['OPENTE3_MEDIA_SERVER_TYPE']=kind
             return result
     if allow_offline:
         # Opening Settings is still possible when every eligible source is

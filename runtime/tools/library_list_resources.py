@@ -53,7 +53,8 @@ def prepare(session, firmware):
     original = (Path(firmware) / RESOURCE).read_bytes()
     build(original)  # Validate before binding; real Wi-Fi starts unchanged.
     copy = Path(session) / SESSION_COPY
-    copy.write_bytes(build(original, HEADER.replace('Title','Options')) if os.environ.get('OPENTIVO_LIVE_INSTALLER')=='1' else original)
+    wizard=os.environ.get('OPENTIVO_LIVE_INSTALLER')=='1' or os.environ.get('OPENTE3_FIRST_RUN_NATIVE')=='1'
+    copy.write_bytes(build(original, HEADER.replace('Title','Options')) if wizard else original)
     copy.chmod(0o644)
     return copy
 

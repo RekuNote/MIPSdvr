@@ -20,6 +20,20 @@ RESERVE=512*1024*1024
 class RollbackIncomplete(RuntimeError):pass
 
 
+def refresh_companions(unit_root=UNIT_ROOT,run=None):
+    """Adopt updated helper code after commit, without enabling their features."""
+    run=run or subprocess.run
+    for name in ('opentivo-desktop.service','opentivo-local-channels-setup.service','opentivo-torrents-setup.service'):
+        if not (Path(unit_root)/name).is_file():continue
+        try:
+            run(['systemctl','enable',name],check=True,timeout=15)
+            run(['systemctl','restart',name],check=True,timeout=30)
+        except (OSError,subprocess.SubprocessError):
+            # The software transaction already committed. An optional helper
+            # failure must neither skip the remaining helpers nor undo it.
+            print('OPENTIVO_COMPANION_START_DEFERRED unit='+name,flush=True)
+
+
 def directory(path,create=False,mode=0o755):
     """Open every directory component without following links, returning an FD."""
     path=Path(path)
@@ -429,13 +443,7 @@ class Installer:
             # The new release has already booted and committed. A deferred
             # helper restart must not claim that the previous release was kept.
             print('OPENTIVO_USB_HELPER_RESTART_DEFERRED',flush=True)
-        for name in ('opentivo-desktop.service','opentivo-local-channels-setup.service'):
-            if not (UNIT_ROOT/name).is_file():continue
-            try:
-                subprocess.run(['systemctl','enable',name],check=True,timeout=15)
-                subprocess.run(['systemctl','restart',name],check=True,timeout=30)
-            except (OSError,subprocess.SubprocessError):
-                print('OPENTIVO_COMPANION_START_DEFERRED unit='+name,flush=True)
+        refresh_companions()
         self.report('complete',100,'OpenTiVo updated')
 
 

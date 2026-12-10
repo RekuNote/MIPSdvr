@@ -74,9 +74,19 @@ static int owned_download(void *offer)
     if(!serialize_offer(&json,offer))return 0;
     json_text(&source,&json,"sourceName");json_text(&transport,&json,"transportType");
     json_text(&id,&json,"offerId");
-    if(!matches(&source,"Download to My Shows") || !matches(&transport,"dod"))return 0;
+    if(!matches(&transport,"dod"))return 0;
     unsigned value;
-    return offer_number(&id,&value) && value>=0x70000000u && value<=0x7fffffffu;
+    if(!offer_number(&id,&value))return 0;
+    return (matches(&source,"Download to My Shows") && value>=0x70000000u && value<=0x7fffffffu) ||
+           (matches(&source,"Download Torrent") && value>=0x60000000u && value<=0x6fffffffu);
+}
+static int torrent_download(void *offer)
+{
+    struct Text source,transport,id,json={0};unsigned number;
+    return serialize_offer(&json,offer) && json_text(&source,&json,"sourceName") &&
+        matches(&source,"Download Torrent") && json_text(&transport,&json,"transportType") &&
+        matches(&transport,"dod") && json_text(&id,&json,"offerId") && offer_number(&id,&number) &&
+        number>=0x60000000u && number<=0x6fffffffu;
 }
 static int version_label(void *offer,char *out,size_t capacity)
 {
@@ -88,6 +98,8 @@ static int version_label(void *offer,char *out,size_t capacity)
     int owned=matches(&transport,"ipVod") && number>=0x20000000u && number<0x40000000u;
     owned|=matches(&source,"Download to My Shows") && matches(&transport,"dod") &&
            number>=0x70000000u && number<=0x7fffffffu;
+    owned|=matches(&source,"Download Torrent") && matches(&transport,"dod") &&
+           number>=0x60000000u && number<=0x6fffffffu;
     if(!owned || !label.data || label.length<=9 || label.length>150 ||
        memcmp(label.data,"Version: ",9) || capacity<=(size_t)label.length-9)return 0;
     for(int i=9;i<label.length;i++)if((unsigned char)label.data[i]<32 || (unsigned char)label.data[i]>126)return 0;
@@ -180,6 +192,156 @@ static void version_rows(void **out,void *controller,void **offers)
     }
     *out=(void *)combined;
 }
+/* The original Get From highlight reads only cached PartnerInfo artwork.
+ * Owned torrent releases carry their own art and swarm details instead. Feed
+ * those into the firmware's existing image component and a stock caption;
+ * retain its Render, image loading, font/theme lookup and list navigation. */
+struct PreviewNullInt {unsigned char empty,pad[3];int value;};
+static void (*original_preview_highlight)(void *,void *,void **);
+static int preview_count_value(const char *value,size_t length)
+{
+    if(length==1 && *value=='?')return 1;
+    if(!length)return 0;
+    for(size_t i=0;i<length;i++)if(value[i]<'0' || value[i]>'9')return 0;
+    return 1;
+}
+static int preview_counts(const struct Text *json,char *out,size_t capacity)
+{
+    static const char key[]="description";
+    int depth=0;
+    for(int i=0;i<json->length;i++){
+        char c=json->data[i];
+        if(c=='{' || c=='['){depth++;continue;}
+        if(c=='}' || c==']'){depth--;continue;}
+        if(c!='"')continue;
+        int start=++i,escaped=0;
+        while(i<json->length && json->data[i]!='"'){
+            if(json->data[i]=='\\'){escaped=1;i++;}i++;
+        }
+        if(depth!=1 || escaped || i-start!=(int)sizeof(key)-1 ||
+           memcmp(json->data+start,key,sizeof(key)-1))continue;
+        int p=i+1;
+        while(p<json->length && strchr(" \r\n\t",json->data[p]))p++;
+        if(p>=json->length || json->data[p++]!=':')return 0;
+        while(p<json->length && strchr(" \r\n\t",json->data[p]))p++;
+        if(p>=json->length || json->data[p++]!='"')return 0;
+        size_t used=0;int lines=0;
+        while(p<json->length && json->data[p]!='"'){
+            c=json->data[p++];
+            if(c=='\\'){
+                if(p>=json->length)return 0;
+                c=json->data[p++];
+                if(c=='n')c='\n';
+                else if(c=='r')continue;
+                else if(c!='\\' && c!='"' && c!='/')return 0;
+            }
+            if(c=='\n' && ++lines==2)break;
+            if(used+1>=capacity || (c!='\n' && ((unsigned char)c<32 || (unsigned char)c>126)))return 0;
+            out[used++]=c;
+        }
+        out[used]=0;
+        if(strncmp(out,"Seeders: ",9))return 0;
+        char *second=strchr(out,'\n');
+        if(!second || strncmp(second+1,"Leechers: ",10))return 0;
+        return preview_count_value(out+9,(size_t)(second-out-9)) &&
+               preview_count_value(second+11,strlen(second+11));
+    }
+    return 0;
+}
+/* Public offer JSON can omit imageUrl after Trio note conversion. The
+ * host publishes the same artwork URL under the already-bound system-info
+ * directory. Only a validated owned numeric offer ID becomes a filename. */
+#ifndef OPENTE3_PREVIEW_DIRECTORY
+#define OPENTE3_PREVIEW_DIRECTORY "/etc/opentivo-system-info/torrent-preview"
+#endif
+static int preview_image_file(char *out,size_t capacity,unsigned number)
+{
+    if(capacity<2 || number<0x60000000u || number>0x6fffffffu)return 0;
+    char path[128];
+    int length=snprintf(path,sizeof path,"%s/%u.tsv",OPENTE3_PREVIEW_DIRECTORY,number);
+    if(length<0 || (size_t)length>=sizeof path)return 0;
+    FILE *file=fopen(path,"r");if(!file)return 0;
+    if(!fgets(out,(int)capacity,file)){fclose(file);return 0;}
+    size_t used=strlen(out);
+    fclose(file);
+    /* The publisher always writes a newline atomically. Require it so a
+     * short read or an oversized line cannot become a truncated URL. */
+    if(!used || out[used-1]!='\n'){out[0]=0;return 0;}
+    out[--used]=0;
+    if(used && out[used-1]=='\r')out[--used]=0;
+    if(used<=7){out[0]=0;return 0;}
+    for(size_t i=0;i<used;i++)if((unsigned char)out[i]<32 || (unsigned char)out[i]>126){out[0]=0;return 0;}
+    return !strncmp(out,"http://",7) || !strncmp(out,"https://",8);
+}
+
+static void *preview_real(void *object)
+{return object?((void *(*)(void *))method(object,16))(object):NULL;}
+static void torrent_preview_highlight(void *out,void *controller,void **offer)
+{
+    original_preview_highlight(out,controller,offer);
+    void *view=NULL,*raw=NULL;
+    ((void (*)(void **,void *))method(controller,436))(&view,controller);
+    if(!view)return;
+    ((void (*)(void **,void *))method(view,652))(&raw,view);
+    void *volatile pane=preview_real(raw);
+    if(!pane || *(void **)pane!=FW_ADDRESS(0x4a28028))return;
+    struct Text json={0},source={0},transport={0},id={0},url={0};unsigned number=0;
+    int owned=offer && *offer && serialize_offer(&json,*offer) &&
+        json_text(&source,&json,"sourceName") && matches(&source,"Download Torrent") &&
+        json_text(&transport,&json,"transportType") && matches(&transport,"dod") &&
+        json_text(&id,&json,"offerId") && offer_number(&id,&number) &&
+        number>=0x60000000u && number<=0x6fffffffu;
+    char details[160]={0};
+    int counts=owned && preview_counts(&json,details,sizeof details);
+    struct Text text={0};
+    ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&text,counts?details:"");
+    void *unused=NULL,*bounds=FW_VALUE(0x4d8bea8);
+    char address[2048]={0};
+    int image_present=owned && json_text(&url,&json,"imageUrl") && url.length>7 && url.length<(int)sizeof address;
+    int image_file=0,image_applied=0;
+    if(image_present){memcpy(address,url.data,(size_t)url.length);address[url.length]=0;}
+    else if(owned){image_file=preview_image_file(address,sizeof address,number);image_present=image_file;}
+    if(image_present && bounds){
+        if(!strncmp(address,"http://",7) || !strncmp(address,"https://",8)){
+            double width,height;memcpy(&width,(char *)bounds+16,8);memcpy(&height,(char *)bounds+8,8);
+            if(width>0 && width<=1000 && height>0 && height<=1000){
+                struct Text name={0};void *volatile image=NULL;
+                struct PreviewNullInt w={0,{0},(int)width},h={0,{0},(int)height};
+                ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&name,address);
+                ((void (*)(void **,struct Text *,void *,void *))FW_ADDRESS(0x327dfcc))((void **)&image,&name,&w,&h);
+                if(image){
+                    ((void (*)(void **,void *,void **))FW_ADDRESS(0x2e4b19c))(&unused,(void *)pane,(void **)&image);
+                    image_applied=1;
+                }
+            }
+        }
+    }
+    void *caption=NULL;memcpy(&caption,(char *)pane+164,sizeof caption);
+    if(!caption && counts && bounds){
+        void *volatile rectangle=NULL;void *none=NULL,*format=FW_VALUE(0x4d75f10);
+        double width,height,x,y;
+        memcpy(&width,(char *)bounds+16,8);memcpy(&height,(char *)bounds+8,8);
+        memcpy(&x,(char *)bounds+24,8);memcpy(&y,(char *)bounds+32,8);
+        if(format && width>0 && width<=1000 && height>0 && height<=1000){
+            ((void (*)(void **,void **,void **,void **,void **))FW_ADDRESS(0x3278ff8))((void **)&rectangle,&none,&none,&none,&none);
+            if(rectangle){
+                y+=height+12; height=80;
+                memcpy((char *)rectangle+8,&height,8);memcpy((char *)rectangle+16,&width,8);
+                memcpy((char *)rectangle+24,&x,8);memcpy((char *)rectangle+32,&y,8);
+                ((void (*)(void **,void *,void **,int,void **,struct Text *,void **))FW_ADDRESS(0x2e4a1bc))(
+                    &unused,(void *)pane,(void **)&rectangle,2,&format,&text,&none);
+                memcpy(&caption,(char *)pane+164,sizeof caption);
+            }
+        }
+    }
+    if(caption){
+        struct Text result={0};
+        ((void (*)(struct Text *,void *,struct Text *))FW_ADDRESS(0x2e45b58))(&result,(void *)pane,&text);
+    }
+    if(owned)fprintf(stderr,"OPENTE3_TORRENT_PREVIEW image_present=%d image_file=%d image_applied=%d counts=%d caption_present=%d\n",
+                     image_present,image_file,image_applied,counts,!!caption);
+}
+
 /* "Get this show" > "Watch now" normally lists our download-to-My-Shows
  * offer groups beside the streaming ones. ProgramMenuDelegate::addWatchNowMenu
  * (tcdui 0x30a41dc, vtable slot 284) adds each group with the original
@@ -191,7 +353,7 @@ struct OfferRow {
     struct Text label;void *callback;void *argument;
     unsigned char first[2],second[2];void *icon;
 };
-struct OfferStash {void *builder;int count;struct OfferRow rows[16];};
+struct OfferStash {void *builder;int count;struct OfferRow rows[64];};
 typedef void (*OfferRowFn)(void *,void *,void **,struct Text *,void **,void **,
                            unsigned char *,unsigned char *,void **);
 static void (*original_add_watch_now)(void *,void *,void **);
@@ -201,10 +363,15 @@ static void stash_offer_row(void *out,void *builder,void **parent,struct Text *l
                             void **argument,unsigned char *first,unsigned char *second,void **icon)
 {
     struct OfferStash *stash=active_stash;
-    if(stash && builder==stash->builder && stash->count<16 && argument && *argument &&
+    if(stash && builder==stash->builder && stash->count<64 && argument && *argument &&
        label && callback && first && second && icon && owned_download(*argument)){
         struct OfferRow *row=&stash->rows[stash->count++];
         row->label=*label;row->callback=*callback;row->argument=*argument;row->icon=*icon;
+        struct Text json={0},source={0};char version[160];
+        if(serialize_offer(&json,*argument) && json_text(&source,&json,"sourceName") &&
+           matches(&source,"Download Torrent") && version_label(*argument,version,sizeof version)){
+            ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&row->label,version);
+        }else{
         /* Under "Download", "Download from <server>" is cut off; keep the server. */
         static const char prefix[]="Download from ";const int skip=(int)sizeof prefix-1;
         if(label->data && label->length>skip && label->length<=160 &&
@@ -215,12 +382,13 @@ static void stash_offer_row(void *out,void *builder,void **parent,struct Text *l
             ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&shorter,server);
             if(shorter.data && shorter.length>0)row->label=shorter;
         }
+        }
         memcpy(row->first,first,2);memcpy(row->second,second,2);
         return;
     }
     original_offer_row(out,builder,parent,label,callback,argument,first,second,icon);
 }
-static void add_watch_now_and_download(void *out,void *delegate,void **data)
+static void add_legacy_watch_now_and_download(void *out,void *delegate,void **data)
 {
     void *builder=NULL;
     if(delegate)((void (*)(void **,void *))method(delegate,156))(&builder,delegate);
@@ -256,6 +424,99 @@ static void add_watch_now_and_download(void *out,void *delegate,void **data)
                  row->first,row->second,&row->icon);
     }
     fprintf(stderr,"OPENTE3_DOWNLOAD_MENU rows=%d\n",stash.count);
+}
+/* ProgramMenuDelegate's quick Watch now popup has a four-row budget. Torrent
+ * releases belong in the original full Get From chooser, reached directly
+ * from a stock Download action. Filter before the stock menu is constructed,
+ * so a torrent-only title never creates an empty Watch now parent. The two
+ * getters are IProgramMenuData's ready-to-watch and full offer arrays; keep
+ * all other providers (including completed Jellyfin downloads) untouched. */
+typedef void (*DataOffersFn)(void **,void *);
+typedef void (*DataActionFn)(void *,void *,void **);
+struct DataOfferFilter {
+    void *data;int torrents;
+    DataOffersFn ready,all;
+};
+static struct DataOfferFilter *volatile active_data_filter;
+static void filtered_data_offers(void **out,void *data,int all)
+{
+    struct DataOfferFilter *filter=active_data_filter;
+    DataOffersFn original=all?filter->all:filter->ready;
+    original(out,data);
+    if(data!=filter->data || !*out)return;
+    int count=array_length(*out);
+    if(count<0 || count>200)return;
+    void *volatile selected=NULL;array_new((void **)&selected);
+    for(int i=0;i<count;i++){
+        void *offer=NULL;array_get(&offer,*out,i);
+        int torrent=offer && torrent_download(offer);
+        if(torrent==filter->torrents)array_push((void *)selected,&offer);
+    }
+    *out=(void *)selected;
+}
+static void filtered_ready_offers(void **out,void *data){filtered_data_offers(out,data,0);}
+static void filtered_all_offers(void **out,void *data){filtered_data_offers(out,data,1);}
+static int filter_data_action(DataActionFn action,void *out,void *delegate,void **data,int torrents)
+{
+    if(!data || !*data || active_data_filter)return 0;
+    void **ready=(void **)((char *)*(void **)*data+164);
+    void **all=(void **)((char *)*(void **)*data+224);
+    uintptr_t page=(uintptr_t)sysconf(_SC_PAGESIZE);
+    if(!page || mprotect((void *)((uintptr_t)ready&~(page-1)),page,PROT_READ|PROT_WRITE) ||
+       mprotect((void *)((uintptr_t)all&~(page-1)),page,PROT_READ|PROT_WRITE))return 0;
+    struct DataOfferFilter filter={*data,torrents,NULL,NULL};
+    memcpy(&filter.ready,ready,sizeof filter.ready);memcpy(&filter.all,all,sizeof filter.all);
+    DataOffersFn ready_hook=filtered_ready_offers,all_hook=filtered_all_offers;
+    active_data_filter=&filter;
+    memcpy(ready,&ready_hook,sizeof ready_hook);memcpy(all,&all_hook,sizeof all_hook);
+    action(out,delegate,data);
+    memcpy(ready,&filter.ready,sizeof filter.ready);memcpy(all,&filter.all,sizeof filter.all);
+    active_data_filter=NULL;
+    return 1;
+}
+static int torrent_offer_count(void **data)
+{
+    void *offers=NULL;if(!data || !*data)return 0;
+    ((DataOffersFn)method(*data,224))(&offers,*data);
+    int count=offers?array_length(offers):0,found=0;
+    if(count<0 || count>200)return 0;
+    for(int i=0;i<count;i++){
+        void *offer=NULL;array_get(&offer,offers,i);
+        if(offer && torrent_download(offer))found++;
+    }
+    return found;
+}
+/* hx::CreateMemberFunction1 creates the firmware-owned GC-traced closure.
+ * Its argument is converted by the same IProgramMenuData cast used by the
+ * original getFrom thunk (0x30a2e1c), then the original getFrom method retains
+ * the native title, task lifecycle, screen, rows, icons and navigation. */
+static void *download_choices_callback(void **out,void *delegate,void **argument)
+{
+    void *volatile data=NULL;void *unused=NULL;
+    ((void (*)(void **,void **))FW_ADDRESS(0x3014ebc))((void **)&data,argument);
+    if(data && torrent_offer_count((void **)&data))
+        filter_data_action((DataActionFn)FW_ADDRESS(0x30a37e8),&unused,delegate,(void **)&data,1);
+    *out=NULL;return out;
+}
+static void add_watch_now_and_download(void *out,void *delegate,void **data)
+{
+    int torrents=torrent_offer_count(data);
+    if(!torrents){add_legacy_watch_now_and_download(out,delegate,data);return;}
+    /* Never fall through to the torrent-bearing Watch now list on a failed
+     * filter. The Download action below can still be offered safely. */
+    filter_data_action(add_legacy_watch_now_and_download,out,delegate,data,0);
+    void *builder=NULL;
+    ((void (*)(void **,void *))method(delegate,156))(&builder,delegate);
+    if(!builder)return;
+    struct Text label={0},help={0};void *volatile callback=NULL,*volatile argument=NULL;
+    void *submenu=NULL,*icon=NULL;unsigned char result[8]={0};
+    ((void (*)(struct Text *,const char *))FW_ADDRESS(0x3386e30))(&label,"Download");
+    ((void (*)(void **,void *,void *))FW_ADDRESS(0x33809b8))(
+        (void **)&callback,delegate,(void *)download_choices_callback);
+    ((void (*)(void **,void **))FW_ADDRESS(0x30a61f8))((void **)&argument,data);
+    ((void (*)(void *,void *,struct Text *,void **,void **,void **,struct Text *,void **))method(builder,152))(
+        result,builder,&label,(void **)&callback,(void **)&argument,&submenu,&help,&icon);
+    fprintf(stderr,"OPENTE3_TORRENT_DOWNLOAD_MENU full_chooser=1 versions=%d\n",torrents);
 }
 static int route_owned(void *out,void *controller,void **offer)
 {
@@ -347,6 +608,15 @@ __attribute__((constructor)) static void install_local_download_route(void)
         *(uintptr_t *)0x4a42004=(uintptr_t)vod_name;*(uintptr_t *)0x4a42008=(uintptr_t)offer_name;
         named_rows=1;
     }
-    fprintf(stderr,"OPENTE3_LOCAL_DOWNLOAD installed=1 quick_menu=1 version_rows=1 download_menu=%d named_rows=%d\n",download_menu,named_rows);
+    int torrent_preview=0;
+    if(*(uintptr_t *)(0x4902460+488)==0x20fe1bc &&
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo4core6locale14ImageAsset_obj5__newE6StringN2hx4NullIiEES7_")==0x327dfcc &&
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN6openfl4geom13Rectangle_obj5__newE7DynamicS2_S2_S2_")==0x3278ff8 &&
+       !mprotect((void *)((0x4902460+488)&~(page-1)),page,PROT_READ|PROT_WRITE)){
+        original_preview_highlight=(void *)0x20fe1bc;
+        *(uintptr_t *)(0x4902460+488)=(uintptr_t)torrent_preview_highlight;
+        torrent_preview=1;
+    }
+    fprintf(stderr,"OPENTE3_LOCAL_DOWNLOAD installed=1 quick_menu=1 version_rows=1 download_menu=%d named_rows=%d torrent_preview=%d\n",download_menu,named_rows,torrent_preview);
 }
 #endif

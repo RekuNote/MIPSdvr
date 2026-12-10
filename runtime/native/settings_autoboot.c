@@ -63,6 +63,9 @@ static const struct { const char *event, *path, *then; } opente3_events[] = {
     {"TvSettingsRemoteAndDevice:Storage", "/control/host/storage", "opente3:reload"},
     {"TvSettingsRemoteAndDevice:Remote", "/control/host/remote", "opente3:reload"},
     {"TvSettings:OpenTE3AudioOutput", "/control/host/audio", "opente3:reload"},
+    {"TvSettings:OpenTE3ChannelNumbers", "/control/host/channel-numbers", "TvSettingsChannelMenu:channels"},
+    {"TvSetupChannelSettings:OpenTE3ChannelNumbers", "/control/host/channel-numbers", "TvSetupChannelSettings:channels"},
+    {"TvSettings:OpenTE3Torrents", "/control/host/torrents", "opente3:reload"},
     {"TvSettings:OpenTE3", "/control/opente3/open", "TvSettings:Recording"},
     {"TvSettings:OpenTE3HideUnavailable", "/control/opente3/hide-unavailable", "global:back"},
     {"TvSettings:OpenTE3Refresh", "/control/opente3/refresh", NULL},
@@ -134,12 +137,19 @@ static int handle_autoboot_item(void *command,void *action)
      * Writing only the status word would skip that parent propagation. */
     consume(action,done?1:2);
     const char *then=opente3_events[match].then;
-    if(done && !strncmp(opente3_events[match].event,"TvSettings:OpenTE3Menu",21) &&
+    if(done && !strcmp(opente3_events[match].path,"/control/host/channel-numbers")) {
+        /* Stay inside the original Channels FSM. Its existing Channel List
+         * transition creates the request redirected by the armed native list
+         * adapter. Back therefore returns naturally to Channels Settings. */
+        int (*library_arm)(void)=(int(*)(void))dlsym(RTLD_DEFAULT,"opentivo_library_list_arm");
+        if(!library_arm || !library_arm())return 1;
+    } else if(done && !strncmp(opente3_events[match].event,"TvSettings:OpenTE3Menu",21) &&
        opente3_control_request("/control/opente3/input-arm")){
         void (*arm)(void)=(void(*)(void))dlsym(RTLD_DEFAULT,"opentivo_first_run_arm");
         if(arm){arm();then="TvSettingsRecordingMenu:recordingQuality";}
     } else if(done && (!strncmp(opente3_events[match].event,"TvSettings:OpenTE3Menu",21) ||
               !strcmp(opente3_events[match].event,"TvSettings:OpenTE3LocalChannels") ||
+              !strcmp(opente3_events[match].event,"TvSettings:OpenTE3Torrents") ||
               !strcmp(opente3_events[match].event,"TvSettings:OpenTE3DesktopPairing"))){
         int (*library_arm)(void)=(int(*)(void))dlsym(RTLD_DEFAULT,"opentivo_library_list_arm");
         if(library_arm && library_arm())then="TvSettingsRecordingMenu:recordingQuality";

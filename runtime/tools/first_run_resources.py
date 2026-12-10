@@ -7,6 +7,9 @@ from settings_autoboot import natural,record,string
 RESOURCE=Path('tvres/cablecardatsc2_TiVo/enUS/atlas_setup/ui/DeviceName/TvSetupEnterName.brf')
 
 def prepare(session,firmware):
+    from debian_config import read_settings,other_servers_enabled
+    try:generic=other_servers_enabled(read_settings())
+    except (OSError,KeyError,ValueError):generic=False
     data=(Path(firmware)/RESOURCE).read_bytes();parsed=parse(data);chunks=[];changes=0
     old='<tvml> Name your ${REFERENCE_TO_TIVO_BOX}. </tvml>'
     for item in parsed['records']:
@@ -24,9 +27,10 @@ def prepare(session,firmware):
         if typ==91 and string(old) in payload:
             base_reader=Reader(payload);base=base_reader.block().data
             if string(old) not in base:raise ValueError('Unrecognized setup text component')
-            base=base.replace(string(old),string('<tvml>Enter Jellyfin details.</tvml>'))
+            prompt='<tvml>Enter setup details.</tvml>' if os.environ.get('OPENTE3_FIRST_RUN_NATIVE')=='1' or generic else '<tvml>Enter Jellyfin details.</tvml>'
+            base=base.replace(string(old),string(prompt))
             if os.environ.get('OPENTIVO_LIVE_INSTALLER')=='1':
-                base=base.replace(string('<tvml>Enter Jellyfin details.</tvml>'),string('<tvml>Enter installation details.</tvml>'))
+                base=base.replace(string(prompt),string('<tvml>Enter installation details.</tvml>'))
             payload=natural(len(base))+base+payload[base_reader.pos:];changes+=1
         for a,b in [('Done entering name','Continue')]:
             needle=string(a)

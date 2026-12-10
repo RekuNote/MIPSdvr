@@ -7,13 +7,14 @@ TOOLS=Path(__file__).resolve().parents[1]/'tools'
 sys.path.insert(0,str(TOOLS))
 from native_download_inventory import NativeDownloads,MAX_PREFIX
 from native_genres import GENRES,owned_category_ids
+from jellyfin_torrents import scoped as torrents_scoped
 
 # Execute these exact production routing methods without importing unrelated
 # artwork/Pillow transports. The inventory itself is the production module.
 tree=ast.parse((TOOLS/'jellyfin_mind.py').read_text())
 klass=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='JellyfinMind')
-klass.body=[n for n in klass.body if isinstance(n,ast.FunctionDef) and n.name in ('native_downloads','handles','reply')]
-namespace={'native_dvr':lambda:True}
+klass.body=[n for n in klass.body if isinstance(n,ast.FunctionDef) and n.name in ('native_downloads','torrents_request','handles','reply')]
+namespace={'native_dvr':lambda:True,'torrents_scoped':torrents_scoped}
 exec(compile(ast.fix_missing_locations(ast.Module(body=[klass],type_ignores=[])),str(TOOLS/'jellyfin_mind.py'),'exec'),namespace)
 
 

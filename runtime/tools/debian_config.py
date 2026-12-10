@@ -32,20 +32,32 @@ def read_settings(path=None):
     return config
 
 
+def other_servers_enabled(config):
+    return config.getboolean('media','other_servers_experimental',fallback=False)
+
+
+def media_server_type(config,section):
+    fallback='emby' if section.startswith('emby.') else 'plex' if section.startswith('plex.') else 'jellyfin'
+    kind=config.get(section,'type',fallback=fallback).strip().lower()
+    return kind if kind in ('jellyfin','emby','plex') else 'jellyfin'
+
+
 def jellyfin_servers(config):
     """Every configured Jellyfin server, primary first.
 
     The primary is [jellyfin] (set in setup); more come from [jellyfin.2],
     [jellyfin.3], ... (Settings > MIPSdvr > Add Jellyfin Server), any number.
     Each: dict(section, url, token, user_id); incomplete sections are skipped."""
-    sections = ['jellyfin'] + sorted((s for s in config.sections() if s.startswith('jellyfin.')),
+    sections = ['jellyfin'] + sorted((s for s in config.sections() if s.startswith(('jellyfin.','emby.','plex.'))),
                                      key=lambda s: int(s.split('.', 1)[1]) if s.split('.', 1)[1].isdigit() else 10**9)
     servers = []
     for section in sections:
+        kind=media_server_type(config,section)
+        if kind!='jellyfin' and not other_servers_enabled(config):continue
         url = config.get(section, 'server', fallback='').strip()
         token = config.get(section, 'access_token', fallback='').strip()
         if url and token:
-            servers.append({'section': section, 'url': url, 'token': token,
+            servers.append({'section': section, 'url': url, 'token': token,'type':kind,
                             'user_id': config.get(section, 'user_id', fallback='').strip() or None,
                             'name': provider_name(config,section),
                             'hidden': config.getboolean(section,'hidden',fallback=False),
@@ -69,7 +81,8 @@ def provider_name(config,section):
     value=' '.join(config.get(section,'provider_name',fallback='').split())[:48]
     if value:return value
     suffix=section.partition('.')[2]
-    return 'Jellyfin'+(' '+suffix if suffix.isdigit() else '')
+    kind=media_server_type(config,section)
+    return {'jellyfin':'Jellyfin','emby':'Emby','plex':'Plex'}[kind]+(' '+suffix if suffix.isdigit() else '')
 
 
 def live_tv_servers(config):
@@ -84,9 +97,21 @@ def live_tv_servers(config):
 
 def connection_environment(config):
     result={}
+    available=jellyfin_servers(config)
+    selected=next((row for row in available if row['section']=='jellyfin'),None)
+    # Device-owned Local Channels is sufficient for a standalone appliance.
+    # Keep its real section/ownership; never duplicate it as a saved primary.
+    if selected is None:
+        selected=next((row for row in available if row['section']=='jellyfin.local' and row['internal_provider']=='local_channels'),None)
+    if selected is None:
+        selected=next((row for row in available if row['section']!='jellyfin.local' and not row['hidden']),None)
+    if selected is None:return result
+    section=selected['section']
     for key,setting in [('URL','server'),('TOKEN','access_token'),('USER_ID','user_id'),('MODE','metadata_mode'),('DB','database')]:
-        value=config.get('jellyfin',setting,fallback='').strip()
+        value=config.get(section,setting,fallback='').strip()
         if value:result['OPENTE3_JELLYFIN_'+key]=value
+    if section!='jellyfin':result['OPENTE3_JELLYFIN_PROVIDER_SECTION']=section
+    if selected['type']!='jellyfin':result['OPENTE3_MEDIA_SERVER_TYPE']=selected['type']
     return result
 
 

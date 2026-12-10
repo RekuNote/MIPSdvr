@@ -68,6 +68,59 @@ static int http(const char *path,const char *body,char *reply,size_t size){
     char *start=strstr(reply,"\r\n\r\n");if(!start || !strstr(reply," 200 "))return 0;
     start+=4;memmove(reply,start,strlen(start)+1);return 1;
 }
+/* Installed first boot shares the existing original list/keyboard routing
+ * hooks with USB setup. Weak definitions let the USB-only combined adapter's
+ * original progress/router implementations take precedence unchanged. The
+ * ordinary user adapter needs no change and no new renderer is introduced. */
+static int wizard_enabled(void){return getenv("OPENTE3_FIRST_RUN_NATIVE") && !getenv("OPENTIVO_LIVE_INSTALLER");}
+static int wizard_pending;
+static time_t wizard_transition_at;
+static char wizard_kind[8];
+static int wizard_screen(char *kind,size_t size){
+    /* http buffers the complete response before stripping its headers. The
+     * controller's ordinary HTTP headers do not fit in the small kind field. */
+    char response[512];
+    if(!wizard_enabled() || !http("/live/screen",NULL,response,sizeof response) ||
+       (strcmp(response,"list") && strcmp(response,"input")) || strlen(response)>=size)return 0;
+    snprintf(kind,size,"%s",response);return 1;
+}
+__attribute__((weak)) int opentivo_live_installer_redirect(void *request){
+    char kind[64];if(!wizard_screen(kind,sizeof kind))return 0;
+    if(!strcmp(kind,"list")){
+        int (*arm)(void)=(int(*)(void))dlsym(RTLD_DEFAULT,"opentivo_library_list_arm");
+        if(!arm || arm()!=2)return 0;
+    }
+    string_set((char*)request+16,"atlas_setup");
+    string_set((char*)request+20,!strcmp(kind,"list")?"TvSetupVisibleWirelessNetworks":"TvSetupEnterName");
+    wizard_pending=0;wizard_kind[0]=0;return 1;
+}
+__attribute__((weak)) int opentivo_live_installer_poll(const char *current){
+    char kind[64];if(!wizard_screen(kind,sizeof kind))return 0;
+    if(!strcmp(kind,current)){
+        char ack[512];wizard_pending=0;wizard_kind[0]=0;http("/entered","",ack,sizeof ack);return 0;
+    }
+    /* The original list's row callback refreshes synchronously after POST.
+     * Defer the first mismatch to its next timer tick so that callback and
+     * the native screen's Enter can return before their document is freed. */
+    if(!wizard_pending || strcmp(wizard_kind,kind)){
+        wizard_pending=1;snprintf(wizard_kind,sizeof wizard_kind,"%s",kind);return 1;
+    }
+    if(wizard_pending==2 && time(NULL)-wizard_transition_at<3)return 1;
+    wizard_pending=2;wizard_transition_at=time(NULL);
+    uint32_t name[2]={0};
+    const char *fsm=!strcmp(kind,"input")?"TvSetupDeviceNameFsm":"TvSetupBeginningScreensFsm";
+    ((void(*)(void*,const char*))sym("_ZN9TmkStringC1EPKc"))(name,fsm);
+    ((void(*)(const void*,void*,void*))sym("_ZN10SiHostUtil15ReplaceFsmStackERK9TmkStringP14TvIdlStructTmkP26TvModelDictionaryIdToModel"))(name,NULL,NULL);
+    ((One)sym("_ZN9TmkStringD1Ev"))(name);
+    ((void(*)(void*,const char*))sym("_ZN9TmkStringC1EPKc"))(name,!strcmp(kind,"input")?"TvSetupDeviceName:start":"global:start");
+    ((void(*)(void*,const void*,unsigned char))sym("_ZN10SiHostUtil16DispatchFsmEventEP7TmkCoreRK9TmkStringb"))(NULL,name,0);
+    ((One)sym("_ZN9TmkStringD1Ev"))(name);return 1;
+}
+__attribute__((weak)) int opentivo_live_installer_command(void *command,const char *event){
+    (void)command;if(!wizard_enabled())return 0;
+    if(event && (!strcmp(event,"global:back") || strstr(event,":Back"))){char ack[512];http("/back","",ack,sizeof ack);}
+    return 1;
+}
 static void changed(void *listener,void *event){
     if(!screen){((void(*)(void*,void*))0x1148b0c)(listener,event);return;}
     uint32_t *doc=*(uint32_t**)((char*)screen+568);if(!doc)return;
@@ -157,7 +210,7 @@ static int enter(void *self){
     ((One)sym("_ZN8TmkTimer5StartEv"))(timer);
     /* The controller can advance while Enter is assembling this document.
      * Populate it now, but replace its FSM only on a later timer callback. */
-    refresh_state(!getenv("OPENTIVO_LIVE_INSTALLER"));
+    refresh_state(!getenv("OPENTIVO_LIVE_INSTALLER") && !wizard_enabled());
     char ack[512];http("/entered","",ack,sizeof ack);
     fprintf(stderr,"OPENTIVO_FIRST_RUN original_sd_screen_entered\n");return result;
 }
@@ -183,7 +236,7 @@ static int action(void *self,void *event){
     /* A live submit can switch from the keyboard to the progress screen.
      * Replacing the FSM here tears down the keyboard while its own action
      * listener is still running. Let the next timer tick do that handoff. */
-    if(!getenv("OPENTIVO_LIVE_INSTALLER"))refresh(NULL,NULL);
+    if(!getenv("OPENTIVO_LIVE_INSTALLER") && !wizard_enabled())refresh(NULL,NULL);
     return 0;
 }
 static int key(void *self,void *event){

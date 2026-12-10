@@ -35,6 +35,40 @@ def prepare_native_live_buffer(session,data):
     else:marker.unlink(missing_ok=True)
     return enabled
 
+
+def channel_number_arguments(session,data,firmware):
+    """Use original Settings pixels and one coherent validated view per run."""
+    arguments=[]
+    try:
+        from channel_number_resources import prepare as prepare_numbers_menu,prepare_setup as prepare_setup_numbers_menu
+        for prepare in (prepare_numbers_menu,prepare_setup_numbers_menu):
+            path,guest=prepare(session,firmware)
+            arguments+=['--ro-bind',str(path),guest]
+    except (OSError,ValueError) as error:
+        print(f'OPENTE3_CHANNEL_NUMBER_MENU_SKIPPED {type(error).__name__}',flush=True)
+    try:
+        from channel_number_menu import read_lineup
+        from channel_number_activation import consume_validation_request,session_configuration
+        entries=read_lineup(data)
+        configuration=consume_validation_request(session,data,entries)
+        if configuration is None:configuration=session_configuration(session,data,entries)
+        for key,value in configuration['environment'].items():arguments+=['--setenv',key,value]
+        for path,guest in configuration['binds']:arguments+=['--ro-bind',str(path),guest]
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        # An invalid one-use intent was consumed already. Never silently
+        # approve it or stage an ordinary Custom table after that failure.
+        print(f'OPENTE3_CHANNEL_NUMBERS_DISABLED {type(error).__name__}',flush=True)
+    return arguments
+
+def find_torrent_arguments(data):
+    import configparser
+    try:
+        from find_torrents import arguments
+        return arguments(data)
+    except (OSError,ValueError,KeyError,TypeError,ImportError,configparser.Error) as error:
+        print(f'OPENTE3_FIND_TORRENTS_DISABLED {type(error).__name__}',flush=True)
+        return []
+
 def build_command(session,tool,trace=False,adapter=False,clock=False,linux_adapter=False,arguments=(),private_dispatch=True,storage=False,script=None,mfs_session=False,graphics=False,splash_session=False,ui_session=False,probe_library=None):
     folder=data_root()/'toolchain'/platform.machine()
     translator=folder/'qemu-mips';sandbox=folder/'bwrap'
@@ -250,6 +284,7 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             print(f'OPENTE3_LIBRARY_LIST_RESOURCE_SKIPPED {type(error).__name__}',flush=True)
         from host_settings_resources import prepare as prepare_host_settings
         for path,guest in prepare_host_settings(session,FIRMWARE):command+=['--ro-bind',str(path),guest]
+        command+=channel_number_arguments(session,data_root(),FIRMWARE)
         # Jellyfin channel logos (tools/channel_logos.py, native/channel_logos.c).
         logos=data_root()/'jellyfin/logos'
         logos.mkdir(parents=True,exist_ok=True)
@@ -302,6 +337,7 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             print(f'OPENTE3_DEVICE_NAME_SKIPPED {type(error).__name__}',flush=True)
         # Classic TiVo Central wording/item set (tools/central_menu_resources.py);
         # session copies are bound over the original locale resource.
+        command+=find_torrent_arguments(data_root())
         try:
             from central_menu_resources import prepare as prepare_central_menu
             for path,guest in prepare_central_menu(session,FIRMWARE):command+=['--ro-bind',str(path),guest]
@@ -312,6 +348,12 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             for path,guest in prepare_browse_resources(session,FIRMWARE):command+=['--ro-bind',str(path),guest]
         except (OSError,ValueError) as error:
             print(f'OPENTE3_BROWSE_LAYOUT_SKIPPED {type(error).__name__}',flush=True)
+        try:
+            from uk_series_resources import prepare as prepare_uk_series
+            overlays=[(command[n+1],command[n+2]) for n in range(len(command)-2) if command[n]=='--ro-bind']
+            for path,guest in prepare_uk_series(session,FIRMWARE,overlays):command+=['--ro-bind',str(path),guest]
+        except (OSError,ValueError) as error:
+            print(f'OPENTE3_UK_SERIES_LABELS_SKIPPED {type(error).__name__}',flush=True)
         for name in ('pod-socket','tvbus-switcher'):
             transport=data_root()/'adapters'/name
             if not transport.is_file():raise ValueError('Build the current Linux session transport adapter: '+name)

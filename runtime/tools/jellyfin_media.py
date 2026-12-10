@@ -59,7 +59,7 @@ _add_server = {}
 _ADD_SERVER_LOCK = threading.Lock()
 
 
-def start_add_server(data, restart_soon,rename_only=False):
+def start_add_server(data, restart_soon,rename_only=False,server_type='jellyfin',arm=False,on_finished=None):
     import threading
     from debian_config import config_path
     from first_run import FirstRun
@@ -68,12 +68,13 @@ def start_add_server(data, restart_soon,rename_only=False):
         if running and not running.done.is_set():
             return True
         try:
-            controller = FirstRun(config_path(), data, add_server=True,rename_only=rename_only)
+            controller = FirstRun(config_path(), data, add_server=True,rename_only=rename_only,server_type=server_type)
             server = controller.serve(navigate=False)
-        except OSError as error:
+        except (OSError,ValueError) as error:
             print(f'OPENTE3_ADD_SERVER_ERROR {type(error).__name__}', flush=True)
             return False
         _add_server['controller'] = controller
+        _add_server['arm_requested']=bool(arm)
 
     def wait():
         # The physical keyboard goes to the controller while it is active, so
@@ -87,10 +88,21 @@ def start_add_server(data, restart_soon,rename_only=False):
         server.shutdown();server.server_close()
         controller.active.unlink(missing_ok=True)
         print(f'OPENTE3_ADD_SERVER saved={int(controller.saved)}', flush=True)
+        if on_finished is not None:
+            try:on_finished(controller.saved)
+            except (OSError,ValueError,RuntimeError):pass
         if controller.saved:
             restart_soon()
     threading.Thread(target=wait, name='Add Jellyfin Server', daemon=True).start()
     return True
+
+
+def input_arm_requested():
+    with _ADD_SERVER_LOCK:
+        controller=_add_server.get('controller')
+        ready=bool(_add_server.get('arm_requested') and controller and not controller.done.is_set() and not controller.entered.is_set())
+        _add_server['arm_requested']=False
+        return ready
 
 
 def opente3_control(path):
@@ -100,6 +112,9 @@ def opente3_control(path):
     from setup_linux_translation import data_root
     data = data_root()
     firmware = data / 'linuxfs/firmware'
+    if path=='/control/opente3/torrents-search-toggle':
+        from torrent_vod import toggle
+        toggle();return True
     if path=='/control/app/youtube/start':
         from youtube_app import request_start
         return request_start(data)
@@ -156,7 +171,7 @@ def opente3_control(path):
         return open_menu(path.rsplit('/',1)[1],data,firmware,restart_soon)
     if path == '/control/opente3/input-arm':
         from settings_entry import arm_requested
-        return arm_requested()
+        return input_arm_requested() or arm_requested()
     if path == '/control/opente3/restore':
         opente3_menu.restore(data, firmware);return True
     if path == '/control/opente3/hide-unavailable':
@@ -341,13 +356,15 @@ class LiveStream:
             # deliver many PCR seconds in one burst and break the firmware's
             # stream clock. Ordinary IP playback is paced by the decoder.
             if realtime:command += ['-re']
+            from live_formats import formats,options
+            media=formats(self.source,path,headers,client,identity,ffmpeg)
             # A live input already has its source clock. The virtual decoder
             # supplies output pacing and bounded TCP backpressure; -re adds
             # a second clock which can stall at live timestamp transitions.
             # Live TV must supply a video track. Optional video mapping lets
             # a transient audio-only HLS rendition fill a Playpump forever
             # without the firmware ever starting its video decoder.
-            command += ['-i', path, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
+            command += ['-i', path, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',*options(media),
                         '-mpegts_flags', '+resend_headers'+('+initial_discontinuity' if timestamp_offset else ''),
                         '-output_ts_offset',str(timestamp_offset),'-f', 'mpegts', 'pipe:1']
             # FFmpeg diagnostics may contain signed source URLs. Never send
@@ -503,7 +520,8 @@ def dvd_source(client,identity,source):
     from urllib.request import Request,urlopen
     key=client.url,source['Id'];known=_dvd_titles.get(key)
     if not known or known[0]<time.monotonic():
-        address=f"{client.url}/Videos/{identity}/stream?"+urlencode({'static':'true','mediaSourceId':source['Id']})
+        from media_server_http import request_url
+        address=request_url(client,f"Videos/{identity}/stream",static='true',mediaSourceId=source['Id'])
         def read(offset,size):
             request=Request(address,headers={'Authorization':client.authorization,'User-Agent':user_agent(),'Range':f'bytes={offset}-{offset+size-1}'})
             with urlopen(request,timeout=20) as response:
@@ -537,7 +555,8 @@ def link_rate(client,identity,source,needed=0):
         known=_link_rates.get(place)
         if known and known[0]>time.monotonic() and decisive(known[1]):return known[1]
     start=int(source.get('Size') or 0)//2;query=urlencode({'static':'true','mediaSourceId':source['Id']})
-    request=Request(f'{client.url}/Videos/{identity}/stream?{query}',
+    from media_server_http import request_url
+    request=Request(request_url(client,f'Videos/{identity}/stream?{query}'),
         headers={'Authorization':client.authorization,'User-Agent':user_agent(),'Range':f'bytes={start}-{start+LINK_PROBE_BYTES-1}'})
     count=0;first=None;last=None
     try:
@@ -743,7 +762,7 @@ class LibraryStream(LiveStream):
                 if remembered[1]=='transcode':slow_transcode=True
                 else:identity,sources=remembered[1]
                 disc=None
-            elif not local and not getattr(client,'pc_library',False) and (
+            elif not local and getattr(client,'supports_transcoding',True) and not getattr(client,'pc_library',False) and (
                     disc or _conversion_failures.get((client.url,identity),0)<time.monotonic()) and (
                     _direct_failures.get((client.url,identity),0)>time.monotonic() or
                     playable_formats.server_should_convert(sources[0]) or disc and playable_formats.needs_video(sources[0]) or
@@ -781,7 +800,8 @@ class LibraryStream(LiveStream):
             self.tracks=Tracks(client,identity,disc_tracks(track_source) if disc or slow_transcode else playable_formats.delivered(track_source),native_controls=native_controls)
             self.duration_ms=playable_formats.dvd_duration_ms(sources[0])
             query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
-            path=str(local) if local else f'{client.url}/Videos/{identity}/stream?{query}'
+            from media_server_http import request_url
+            path=str(local) if local else request_url(client,f'Videos/{identity}/stream?{query}')
             server_overlay=self.tracks.server_overlay()
             server_transport=disc or server_overlay or slow_transcode
             if disc:
@@ -805,10 +825,10 @@ class LibraryStream(LiveStream):
                 elif title:
                     from dvd_image import byte_range
                     query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
-                    self.disc_reader=ReadAhead(f'{client.url}/Videos/{identity}/stream?{query}',client.authorization,TRANSCODE_OPEN_SECONDS,user_agent(),part=byte_range(title,start_ms))
+                    self.disc_reader=ReadAhead(request_url(client,f'Videos/{identity}/stream?{query}'),client.authorization,TRANSCODE_OPEN_SECONDS,user_agent(),part=byte_range(title,start_ms))
                     self.disc_reader.open()
                 else:
-                    self.disc_reader=ReadAhead(f'{client.url}/Videos/{identity}/stream.ts?{query}',client.authorization,TRANSCODE_OPEN_SECONDS,user_agent())
+                    self.disc_reader=ReadAhead(request_url(client,f'Videos/{identity}/stream.ts?{query}'),client.authorization,TRANSCODE_OPEN_SECONDS,user_agent())
                     self.disc_reader.open()
                 self.conversion=(client.url,identity);path='pipe:0'
             elif server_overlay:
@@ -816,7 +836,7 @@ class LibraryStream(LiveStream):
                     'videoCodec':'h264','audioCodec':'aac','subtitleMethod':'Encode',
                     'subtitleStreamIndex':self.tracks.choice[1],'startTimeTicks':start_ms*10_000,
                     'allowVideoStreamCopy':'false','videoBitRate':12_000_000})
-                path=f'{client.url}/Videos/{identity}/stream.ts?{query}'
+                path=request_url(client,f'Videos/{identity}/stream.ts?{query}')
             seek=[]
             if start_ms>0:
                 # Input seek through Jellyfin's static Range transport; keep
@@ -1141,11 +1161,12 @@ class MediaGateway:
                           '/control/opente3/manage-servers','/control/opente3/autoplay-next',
                           '/control/opente3/local-channels','/control/opente3/desktop-pairing',
                           '/control/opente3/input-arm','/control/opente3/check-connection',
+                          '/control/opente3/torrents-search-toggle',
                           *[f'/control/opente3/menu/{n}' for n in range(10)],
                           *[f'/control/opente3/remove-{n}' for n in range(1, 6)],
                           '/control/connection-check','/control/usb-update/prepare','/control/app/youtube/start','/control/app/netflix/start',
                           *['/control/host-scene/'+kind for kind in ('atlas-enter','guide-request','guide-enter','guide-exit')],
-                          *['/control/host/'+kind for kind in ('discovery','lights','storage','remote','audio')])
+                          *['/control/host/'+kind for kind in ('discovery','lights','storage','remote','audio','torrents','channel-numbers')])
                 if self.path not in routes and not re.fullmatch(r'/control/usb-update/(confirm|cancel)/[0-9a-f]{32}',self.path):
                     self.send_error(404);return
                 done = False
@@ -1164,6 +1185,11 @@ class MediaGateway:
                 self.wfile.write(body)
 
             def do_GET(self):
+                if self.path=='/control/opente3/torrents-search-state':
+                    from torrent_vod import preference
+                    body=json.dumps(dict(enabled=preference())).encode()
+                    self.send_response(200);self.send_header('Content-Type','application/json')
+                    self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
                 if self.path in ('/app/youtube/icon-32.png','/app/youtube/icon.png',
                                  '/app/youtube/wordmark-normal-112.png','/app/youtube/wordmark-focused-112.png'):
                     from youtube_package import INSTALL,available
@@ -1267,6 +1293,13 @@ class MediaGateway:
                                 if not first or any(first[index] != 0x47 for index in range(0, min(len(first), 188 * 8), 188)):
                                     raise MediaError('Live source did not deliver MPEG-TS')
                                 if kind=='vod':
+                                    # The accepted account, not the synthetic local
+                                    # decoder client, owns the viewing position. Resolve
+                                    # offline-copy provenance without contacting a server.
+                                    from vod_resume import begin as begin_resume
+                                    resume_client=Downloads(gateway.source).resume_client(identity) if local else client
+                                    begin_resume(data_root(),identity,request_owner,resume_client,
+                                        stream.duration_ms,first_byte//VOD_BYTES_PER_MS)
                                     try:
                                         from vod_autoplay import begin
                                         autoplay_proof=begin(data_root(),identity,request_owner,client,
@@ -1365,8 +1398,10 @@ class MediaGateway:
                             like=getattr(stream,'like',None)
                             if filler:filler.start()
                             stream.close();stream=None;reconnections+=1;ending='eof'
-                            request_owner=uuid.uuid4().hex
-                            mark_kind(data_root(),'vod',identity,request_owner,new_request=True)
+                            # Changing tracks reopens this accepted HTTP
+                            # response, not its native decoder lease. Keep
+                            # its owner so visible resume samples remain
+                            # attached to this exact account/content proof.
                             autoplay_proof=None
                             print('OPENTE3_VOD_TRACK_CHANGED',flush=True)
                             continue

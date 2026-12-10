@@ -169,15 +169,20 @@ def run_batch(execute,script):
 
 
 def current_refresh_numbers(entries,ends,visible,now):
-    """Refresh visible current listings even when their future horizon is full.
+    """Initialize missing native guide data before refreshing covered rows.
 
     Coverage alone cannot detect changed start times/titles in the provider.
     Those start times are the original banner's exact showing lookup keys.
+    But a new/unset station has no usable banner keys at all: zero coverage
+    comes first, then expired/current gaps, then ordinary visible refreshes.
     """
     due=now+LOOKAHEAD
     numbers={entry['number'][0] for entry in entries if entry['number'][1]==0}
     wanted={number for number in numbers if number in visible or ends.get(number,0)<due}
-    return sorted(wanted,key=lambda number:(number not in visible,number))
+    def priority(number):
+        end=ends.get(number,0)
+        return (0 if end==0 else 1 if end<=now else 2,number not in visible,number)
+    return sorted(wanted,key=priority)
 
 
 def cycle(source,data,execute,prepare,allocate_numbers):

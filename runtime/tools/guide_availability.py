@@ -20,7 +20,7 @@ def read(data,now=None):
         if not isinstance(identities,list) or any(not isinstance(i,str) for i in identities):return None
         if current:
             listed=value.get('listed_identities')
-            if not isinstance(listed,list) or not listed or any(not isinstance(i,str) for i in listed):return None
+            if not isinstance(listed,list) or any(not isinstance(i,str) for i in listed):return None
             if set(identities)&set(listed):return None
         return value
     except (OSError,ValueError,TypeError):return None

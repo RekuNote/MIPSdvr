@@ -72,6 +72,8 @@ class PersonalPolicyTests(unittest.TestCase):
             self.assertEqual(int(minor),0)  # Native NULL minor is normalized.
             if int(channel) in self.failed:output.append('HIDE_FAIL '+channel);continue
             self.set_received(int(channel),bool(int(receive)));output.append(f'HIDE_OK {channel} {receive}')
+            mirror=self.data/'linuxfs/sessions/owned-session/run/opente3-channel-visibility'/channel
+            if mirror.exists():mirror.write_text(receive)
         batch=hides.pending_batch(self.data)
         journal=self.data/'linuxfs/sessions'/batch['session']/'run'/batch['journal']
         journal.write_text('\n'.join(output+['HIDE_DONE'])+'\n')
@@ -89,35 +91,37 @@ class PersonalPolicyTests(unittest.TestCase):
         self.assertTrue(self.bits(1001)[0]&2);self.assertTrue(self.bits(1001)[0]&4)
         self.assertEqual(self.bits(1003),(0,6))
 
-    def test_manual_reshow_latches_across_reconciliation_and_preboot_until_recovery(self):
+    def test_enabled_policy_rehides_manual_reshow_and_restores_on_recovery(self):
         hides.apply_live(self.data);self.set_received(1001,True);hides.apply_live(self.data)
-        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
         count=len(self.calls)
         for unused in range(4):hides.apply_live(self.data)
         hides.apply(self.data)
-        self.assertEqual(len(self.calls),count);self.assertTrue(self.bits(1001)[0]&2)
+        self.assertEqual(len(self.calls),count);self.assertFalse(self.bits(1001)[0]&2)
         self.health({IDS[0]:True});hides.apply_live(self.data)
         self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
         self.health({IDS[0]:False});hides.apply_live(self.data)
         self.assertFalse(self.bits(1001)[0]&2)
 
-    def test_expired_empty_metadata_is_not_positive_recovery_for_manual_override(self):
+    def test_unconfirmed_guide_is_not_hidden_but_confirmed_empty_guide_is(self):
         self.health({});self.empty([IDS[0]])
         hides.apply_live(self.data);self.set_received(1001,True);hides.apply_live(self.data)
         self.empty([IDS[0]],checked=0);hides.apply_live(self.data)
-        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
-        self.empty([IDS[0]]);hides.apply_live(self.data);self.assertTrue(self.bits(1001)[0]&2)
-        self.empty([]);hides.apply_live(self.data)
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
+        self.assertTrue(self.bits(1001)[0]&2)
+        self.empty([IDS[0]]);hides.apply_live(self.data);self.assertFalse(self.bits(1001)[0]&2)
+        self.empty([]);self.health({IDS[0]:True});hides.apply_live(self.data)
         self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
 
-    def test_native_reshow_mirror_wins_before_asynchronous_sql_commit(self):
+    def test_native_reshow_mirror_is_rehidden_once_before_asynchronous_sql_commit(self):
         hides.apply_live(self.data)
         (self.data/'viewer-session.json').write_text(json.dumps({'running':True,'session_id':'owned-session'}))
         mirror=self.data/'linuxfs/sessions/owned-session/run/opente3-channel-visibility/1001'
         mirror.parent.mkdir(parents=True);mirror.write_text('1')
         count=len(self.calls);hides.apply_live(self.data)
-        self.assertEqual(len(self.calls),count)
-        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
+        self.assertEqual(len(self.calls),count+1)
+        self.assertEqual(mirror.read_text(),'0')
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
 
     def test_failed_manual_override_state_write_retains_old_ownership_until_retry(self):
         hides.apply_live(self.data);self.set_received(1001,True)
@@ -129,8 +133,9 @@ class PersonalPolicyTests(unittest.TestCase):
             with self.assertRaises(OSError):hides.apply_live(self.data)
         self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001})
         count=len(self.calls);hides.apply_live(self.data);hides.apply_live(self.data)
-        self.assertEqual(len(self.calls),count)
-        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
+        self.assertEqual(len(self.calls),count+1)
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
+        self.assertFalse(self.bits(1001)[0]&2)
 
     def test_preboot_toggle_off_preserves_favourite_override_and_manual_hides(self):
         hides.apply_live(self.data)
@@ -148,10 +153,11 @@ class PersonalPolicyTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):hides.apply_live(self.data)
         self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001})
 
-    def test_all_channel_outage_neither_hides_all_nor_erases_manual_show_latch(self):
+    def test_all_channel_failures_hide_every_eligible_channel_despite_old_show_latch(self):
         hides.write_ids(self.data,hides.OVERRIDES,{1001});self.health(dict.fromkeys(IDS,False))
         hides.apply_live(self.data)
-        self.assertEqual(self.calls,[]);self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
+        self.assertEqual(len(self.calls),1);self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001,1002})
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
         self.assertEqual(self.bits(1003),(0,6))
 
     def test_current_missing_programme_hides_then_recovers_without_changing_manual_hide(self):
@@ -172,21 +178,24 @@ class PersonalPolicyTests(unittest.TestCase):
         self.assertEqual(hides.state_ids(self.data,hides.STATE),set())
         self.assertTrue(self.bits(1001)[0]&2);self.assertEqual(self.bits(1003),(0,6))
 
-    def test_current_manual_show_latch_requires_explicit_positive_programme_recovery(self):
+    def test_current_policy_rehides_manual_show_but_unknown_programme_is_not_failure(self):
         self.health({});self.current([IDS[0]],[IDS[1]])
         hides.apply_live(self.data);self.set_received(1001,True);hides.apply_live(self.data)
         self.current([],[IDS[1]])
         hides.apply_live(self.data)
-        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),{1001})
+        self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
+        self.assertTrue(self.bits(1001)[0]&2)
         self.current([],[IDS[0],IDS[1]])
+        self.health({IDS[0]:True})
         hides.apply_live(self.data)
         self.assertEqual(hides.state_ids(self.data,hides.OVERRIDES),set())
 
-    def test_all_placeholder_current_coverage_is_not_a_reason_to_hide_every_channel(self):
+    def test_complete_all_placeholder_current_coverage_hides_every_eligible_channel(self):
         self.health({});self.current(list(IDS),[])
         hides.apply_live(self.data)
-        self.assertEqual(self.calls,[])
-        self.assertEqual(hides.state_ids(self.data,hides.STATE),set())
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(hides.state_ids(self.data,hides.STATE),{1001,1002})
+        self.assertEqual(self.bits(1003),(0,6))
 
     def test_future_dated_current_evidence_is_not_used_to_hide_channels(self):
         self.health({});self.current([IDS[0]],[IDS[1]],checked=time.time()+120)

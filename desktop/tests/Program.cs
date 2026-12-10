@@ -20,6 +20,7 @@ static class Tests
   if(args.Length==1&&args[0]=="--discord-only"){Console.WriteLine($"{await DiscordPresenceTests.Run()} Discord checks passed using private fake IPC only.");return 0;}
   if(args.Length==1&&args[0]=="--remote-display-only"){Console.WriteLine($"{await RemoteDisplayTests.Run()} Remote Display checks passed without a device.");return 0;}
   if(args.Length==2&&args[0]=="--remote-display-smoke")return await RemoteDisplayTests.Smoke(args[1]);
+  if(args.Length==2&&args[0]=="--torrent-smoke")return await TorrentTests.Smoke(args[1]);
   string temporary=Path.Combine(Path.GetTempPath(),"mipsdvr-desktop-tests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(temporary);
   try
   {
@@ -65,7 +66,7 @@ static class Tests
    await Reject<InvalidDataException>(()=>UpdateExport.Validate(Package(temporary,"bad-hash.zip",badHash:true)),"corrupt update checksum rejected");
    await Reject<InvalidDataException>(()=>UpdateExport.Validate(Package(temporary,"traversal.zip",unsafePath:true)),"unsafe update paths rejected without extracting");
    await Reject<InvalidDataException>(()=>Task.Run(()=>UpdateExport.ValidateExecutable(Environment.ProcessPath!)),"unrelated executable rejected before execution");
-   passed+=DesktopAssetTests.Run(temporary);passed+=await DiscordPresenceTests.Run();passed+=await PcLibraryTests.Run(temporary);passed+=await RemoteDisplayTests.Run();
+   passed+=await TorrentTests.Run();passed+=DesktopAssetTests.Run(temporary);passed+=await DiscordPresenceTests.Run();passed+=await PcLibraryTests.Run(temporary);passed+=await RemoteDisplayTests.Run();
    Console.WriteLine($"{passed} checks passed. No device, native window or user settings were changed.");return 0;
   }
   catch(Exception error){Console.Error.WriteLine(error);return 1;}

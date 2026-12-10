@@ -20,6 +20,8 @@ import native_genres
 import native_download_inventory
 import recording_channels
 import art_crop
+import jellyfin_torrents
+torrents_scoped = importlib.reload(jellyfin_torrents).scoped
 
 
 def native_dvr():
@@ -114,6 +116,20 @@ def tivo_time(value):
 
 
 class JellyfinMind:
+    def torrents(self):
+        provider = getattr(self, '_torrents', None)
+        if provider is None:
+            from jellyfin_torrents import Torrents
+            self._torrents = provider = Torrents(self.on_demand)
+        return provider
+
+    def torrents_request(self, request):
+        provider = getattr(self, '_torrents', None)
+        if torrents_scoped(request):provider = self.torrents()
+        if provider is None:return False
+        provider.observe(request)
+        return (torrents_scoped(request) or request.get('type') == 'unifiedItemSearch' and provider.search_active) and provider.handles(request)
+
     def native_downloads(self):
         helper=getattr(self,'_native_download_inventory',None)
         if helper is None:
@@ -176,6 +192,7 @@ class JellyfinMind:
         return {'type': 'mixMappingList', 'mixMapping': [], 'isTop': True, 'isBottom': True}             if kind == 'mixMappingSearch' else {'type': 'mixList', 'mix': []}
 
     def handles(self, request_type, request=None):
+        if request and self.torrents_request(request):return True
         if native_dvr() and self.native_downloads().claims(request_type,request):return True
         if request_type in ('episodeGuide1InfoGet','episodeGuide1ContentSearch'):
             if self.on_demand.handles(request or {}):return True
@@ -227,6 +244,8 @@ class JellyfinMind:
     def __init__(self, mode=None):
         self.source = configured_source(mode)
         self.on_demand = OnDemand(self.source)
+        from torrent_vod import Integration
+        self.on_demand.torrent_vod = Integration(self.on_demand,self.torrents)
         # Discovery bar also features My Shows recordings (completed ones).
         self.on_demand.recording_candidates = self.discovery_recordings
         self.records = {}
@@ -764,7 +783,12 @@ class JellyfinMind:
         if not collection:
             value.update(contentId=f'tivo:ct.{number}',contentType='video',isEpisode=episode)
             value['recordingForContentId']=[self.recording(number,'tsn:*UNSET*')]
-            value['bookmarkPosition']=int(item.get('UserData',{}).get('PlaybackPositionTicks',0)//10000)
+            position=int(item.get('UserData',{}).get('PlaybackPositionTicks',0)//10000)
+            if item.get('_local_download'):
+                from setup_linux_translation import data_root
+                from vod_resume import catalog_position
+                position=catalog_position(data_root(),item,self.source,fallback=position)
+            value['bookmarkPosition']=position or 0
             if offers:
                 value['hasBroadbandOffers']=True
                 value['broadbandOfferGroupForContentId']=[{'type':'offerGroup','count':1,
@@ -970,6 +994,13 @@ class JellyfinMind:
             return {'type':'episodeGuide1ContentList','episodeGuide1Content':rows,**bounds}
 
     def reply(self, request, body_id='tsn:*UNSET*'):
+        if request.get('type')=='uiElementSearch' and request.get('displayArea')=='showcasesAndAppsRightPaneOptions':
+            from youtube_app import ui_reply
+            from native_apps import ui_reply as native_ui_reply
+            rows=self.torrents().ui_elements()
+            for row in rows:row['displayArea']=request['displayArea']
+            return dict(type='uiElementList',uiElement=ui_reply(request)+native_ui_reply(request)+rows)
+        if self.torrents_request(request):return self.torrents().reply(request)
         if native_dvr() and self.native_downloads().claims(request.get('type'),request):
             return self.adapt_response(self.native_downloads().reply(request,body_id))
         kind=request.get('type')

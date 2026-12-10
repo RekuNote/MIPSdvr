@@ -142,7 +142,7 @@ class GuideData:
                         covered[identity]=item
                     remaining.difference_update(found)
                 if not remaining:return list(covered.values())
-        items=[]
+        items=[];total=None
         for offset in range(0,1000,200):
             page=self.source.programs(ids,datetime.fromtimestamp(begin,timezone.utc),
                 datetime.fromtimestamp(finish,timezone.utc),offset,200)
@@ -150,8 +150,12 @@ class GuideData:
                 # Missing provider data is not evidence that its channels
                 # lack listings. Keep this batch's last complete cache.
                 raise ValueError('Provider guide window is incomplete')
-            items.extend(page['Items'])
-            if offset+len(page['Items'])>=page['TotalRecordCount']:break
+            chunk=page.get('Items');count=page.get('TotalRecordCount')
+            if (not isinstance(chunk,list) or type(count) is not int or count<0 or
+                    total is not None and count!=total or len(chunk)!=min(200,max(0,count-offset))):
+                raise ValueError('Provider guide page is incomplete')
+            total=count;items.extend(chunk)
+            if offset+len(chunk)>=total:break
         else:raise ValueError('Visible EPG window exceeds adapter bound')
         with self.cache_lock:
             if key not in self.cache and len(self.cache)>=512:
@@ -187,9 +191,10 @@ class GuideData:
             if current:
                 listed.intersection_update(ids)
                 from guide_availability import CURRENT_MAX_AGE
-                # No real current programme anywhere means the provider/EPG
-                # may be down. Do not hide an entire lineup on that evidence.
-                if (current_complete and listed and not refreshing and time.time()-now<CURRENT_MAX_AGE
+                # A complete successful response with no usable programmes is
+                # real empty-guide evidence, including an all-TBA lineup.
+                # Failed/partial batches and an active rebuild remain unknown.
+                if (current_complete and ids and not refreshing and time.time()-now<CURRENT_MAX_AGE
                         and not self.guide_refresh_running()):
                     self.publish_unlisted([i for i in ids if i not in listed],listed=listed,checked_at=now)
         # Drop batches for hours that have passed; they can never match again.

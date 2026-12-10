@@ -20,22 +20,22 @@ class SettingsEntry:
         self.created=time.monotonic();self.entered=False;self.arm_deadline=self.created+15
         self.revision=0;self.index=0;self.values={};self.inputs=[]
         self.phase='settings-wait';self.title='Opening Settings';self.value='Please wait...'
-        self.editable=False;self.busy=False;self.saved=False;self.cancelled=False
+        self.editable=False;self.password=False;self.busy=False;self.saved=False;self.cancelled=False
         self.server=None
 
-    def update(self,phase,title,value='',editable=False):
+    def update(self,phase,title,value='',editable=False,password=False):
         with self.lock:
-            self.phase,self.title,self.value,self.editable=phase,title,value,editable
+            self.phase,self.title,self.value,self.editable,self.password=phase,title,value,editable,password
             self.inputs.clear();self.revision+=1
-            marker={'active':True,'phase':phase,'editable':editable,'password':False,
+            marker={'active':True,'phase':phase,'editable':editable,'password':password,
                     'revision':self.revision,'revision_guard':True}
             pending=self.root/'first-run-input.settings-new'
             pending.write_text(json.dumps(marker));pending.chmod(0o644)
             pending.replace(self.root/'first-run-input.json')
 
     def field(self):
-        key,title,value,limit=self.fields[self.index]
-        self.update('local-url' if key=='url' else 'local-name',title,value,True)
+        key,title,value,limit,*options=self.fields[self.index]
+        self.update('local-url' if key=='url' else 'local-name',title,value,True,bool(options and options[0]))
 
     def submit(self,value,revision=None):
         with self.lock:
@@ -43,17 +43,18 @@ class SettingsEntry:
             if revision is not None and revision!=self.revision:return False
             if self.phase=='settings-error':self.field();return True
             if not self.editable:return False
-            key,title,initial,limit=self.fields[self.index]
+            key,title,initial,limit,*options=self.fields[self.index]
+            secret=bool(options and options[0]);optional=bool(len(options)>1 and options[1])
             if not isinstance(value,str) or len(value.encode('utf-8'))>limit or any(c in value for c in '\r\n\t\0'):
-                self.update('local-url' if key=='url' else 'local-name','Enter a Shorter '+('URL' if key=='url' else 'Name'),value[:limit],True)
+                self.update('local-url' if key=='url' else 'local-name','Enter a Shorter Value',value[:limit] if isinstance(value,str) else '',True,secret)
                 return False
-            value=value.strip()
-            if not value:
-                self.update('local-url' if key=='url' else 'local-name','Enter a '+('URL' if key=='url' else 'Name'),'',True)
+            if not secret:value=value.strip()
+            if not value and not optional:
+                self.update('local-url' if key=='url' else 'local-name','Enter a '+('URL' if key=='url' else 'Value'),'',True,secret)
                 return False
             self.values[key]=value;self.index+=1
             if self.index<len(self.fields):self.field();return True
-            self.busy=True;self.update('settings-saving','Saving Local Channels','Please wait...')
+            self.busy=True;self.update('settings-saving','Saving Settings','Please wait...')
         def work():
             try:self.save(dict(self.values))
             except (OSError,ValueError,RuntimeError):
@@ -61,7 +62,7 @@ class SettingsEntry:
                 with self.lock:
                     if self.cancelled:return
                     self.index=max(0,len(self.fields)-1);self.busy=False
-                    self.update('settings-error','Unable to Save','Check the URL and try again.')
+                    self.update('settings-error','Unable to Save','Check the settings and try again.')
             else:
                 with self.lock:
                     if not self.cancelled:self.saved=True;self.finish()
@@ -81,7 +82,7 @@ class SettingsEntry:
             inputs=self.inputs[:] if consume else []
             if consume:self.inputs.clear()
             return dict(revision=self.revision,phase=self.phase,title=self.title,value=self.value,
-                        editable=self.editable,password=False,inputs=inputs)
+                        editable=self.editable,password=self.password,inputs=inputs)
 
     def serve(self):
         state=self
@@ -100,7 +101,7 @@ class SettingsEntry:
                     clean=lambda s:' '.join(str(s).split())
                     queued=''.join(value['inputs']).replace('\t','').replace('\r','').replace('\n','')
                     self.reply('\t'.join((str(value['revision']),value['phase'],clean(value['title']),
-                        clean(value['value']),str(int(value['editable'])),'0',queued))+'\n','text/plain; charset=utf-8')
+                        clean(value['value']),str(int(value['editable'])),str(int(value['password'])),queued))+'\n','text/plain; charset=utf-8')
                 else:self.reply(json.dumps(value))
             def do_POST(self):
                 try:

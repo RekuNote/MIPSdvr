@@ -6,6 +6,7 @@ from pathlib import Path
 import sys,tempfile,threading,time,unittest
 from types import SimpleNamespace
 from unittest.mock import patch,Mock
+from urllib.parse import urlsplit,parse_qs
 HERE=Path(__file__).resolve().parent
 PROJECT=Path(os.environ.get('OPENTE3_TEST_PROJECT',Path(__file__).resolve().parents[1]))
 CANDIDATE=Path(os.environ.get('OPENTE3_TEST_DOWNLOAD_CANDIDATE',PROJECT/'tools'))
@@ -139,8 +140,49 @@ class Transfers(unittest.TestCase):
         self.assertEqual({k:saved[k] for k in ('VideoType','IsoType','Size','DefaultAudioStreamIndex')},
                          {'VideoType':'Iso','IsoType':'Bluray','Size':8192,'DefaultAudioStreamIndex':2})
         self.assertEqual(saved['MediaStreams'],self.media['MediaStreams'])
-        self.assertEqual(self.requests[0].full_url,self.client.url+'/Items/'+IDENTITY+'/Download')
+        download=urlsplit(self.requests[0].full_url)
+        self.assertEqual(download._replace(query='').geturl(),self.client.url+'/Items/'+IDENTITY+'/Download')
+        self.assertEqual(parse_qs(download.query).get('mediaSourceId'),['3'*32])
         self.assertEqual(self.requests[0].get_header('Authorization'),self.client.authorization)
+
+    def test_completed_transfer_provenance_resolves_offline_without_network(self):
+        from vod_resume import account
+        row=self.queued();result=self.transfer(row,Response(self.raw))
+        self.assertEqual(result['resume_account'],account(self.client))
+        self.assertNotIn('partial_resume_account',result)
+        self.assertNotIn(self.client.authorization,json.dumps(result))
+        self.assertNotIn(self.client.url,json.dumps(result))
+        self.client.get=Mock(side_effect=AssertionError('offline lookup contacted server'))
+        self.assertIs(self.downloads.resume_client(row['id']),self.client)
+        self.client.get.assert_not_called()
+        self.client.user_id='different-user'
+        self.assertIsNone(self.downloads.resume_client(row['id']))
+        self.client.user_id='fixture-user'
+        self.assertIs(self.downloads.resume_client(row['id']),self.client)
+        result.pop('resume_account');self.downloads.save(result)
+        self.assertIsNone(self.downloads.resume_client(row['id']))
+        self.assertEqual(self.downloads.file(row['id']).read_bytes(),self.raw)
+
+    def test_proven_partial_resume_requires_same_account_and_strong_etag(self):
+        from vod_resume import account
+        row=self.queued()
+        # An interrupted genuine response establishes provenance of its bytes.
+        interrupted=self.transfer(row,Response(self.raw[:2048],declared=len(self.raw)))
+        self.assertEqual(interrupted['state'],'failed')
+        self.assertEqual(interrupted['partial_resume_account'],account(self.client))
+        self.assertNotIn('resume_account',interrupted)
+        result=self.transfer(interrupted,Response(self.raw[2048:],status=206,offset=2048,total=len(self.raw)))
+        self.assertEqual(result['resume_account'],account(self.client))
+        self.assertEqual(self.downloads.file(row['id']).read_bytes(),self.raw)
+
+    def test_mismatched_partial_account_never_claims_completed_copy(self):
+        row=self.queued()
+        interrupted=self.transfer(row,Response(self.raw[:2048],declared=len(self.raw)))
+        self.client.user_id='different-user'
+        result=self.transfer(interrupted,Response(self.raw[2048:],status=206,offset=2048,total=len(self.raw)))
+        self.assertEqual(result['state'],'completed')
+        self.assertNotIn('resume_account',result)
+        self.assertIsNone(self.downloads.resume_client(row['id']))
 
     def test_missing_item_runtime_uses_saved_source_for_native_recording_controls(self):
         self.details.pop('RunTimeTicks')
@@ -168,6 +210,7 @@ class Transfers(unittest.TestCase):
         result=self.transfer(row,Response(self.raw[2048:],status=206,offset=2048,total=len(self.raw)))
         self.assertEqual(result['state'],'completed');self.assertEqual(self.downloads.file(row['id']).read_bytes(),self.raw)
         self.assertEqual(self.requests[0].get_header('Range'),'bytes=2048-');self.assertEqual(self.requests[0].get_header('If-range'),'fixture-etag')
+        self.assertNotIn('resume_account',result) # legacy partial, no original account evidence
     def test_short_download_never_appears_as_completed(self):
         row=self.queued();result=self.transfer(row,Response(self.raw[:2048],declared=len(self.raw)))
         self.assertEqual(result['state'],'failed');self.assertIsNone(self.downloads.file(row['id']))

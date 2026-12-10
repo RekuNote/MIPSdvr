@@ -206,6 +206,8 @@ static int visible_screen(void)
 }
 static void activate_button(void **out,void *self,void **action)
 {
+    extern int opentivo_torrents_search_button(void *) __attribute__((visibility("hidden")));
+    if(opentivo_torrents_search_button(self)){*out=NULL;return;}
     if(guide_button && self==guide_button && visible(central_view) && !update_modal)
         opentivo_host_scene_event("guide-request");
     original_button_activate(out,self,action);

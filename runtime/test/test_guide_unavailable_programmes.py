@@ -3,6 +3,7 @@ from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import sys,threading,unittest,uuid
 from unittest.mock import ANY,Mock,patch
+from types import SimpleNamespace
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from guide_bridge import GuideData,usable_programme
@@ -50,10 +51,15 @@ class UsableListings(unittest.TestCase):
                     {**programme(IDS[0]),'EndDate':'not-a-date'}):
             with self.subTest(row=row):self.assertFalse(usable_programme(row,NOW,NOW+86400))
 
-    def test_a_whole_provider_of_placeholders_retains_previous_outage_evidence(self):
+    def test_successful_whole_provider_of_placeholders_is_empty_guide_evidence(self):
         data=self.data([programme(identity,'To be announced') for identity in IDS])
         self.prewarm(data)
-        data.publish_unlisted.assert_not_called()
+        data.publish_unlisted.assert_called_once_with(IDS,listed=set(),checked_at=NOW)
+
+    def test_successful_empty_programme_response_is_empty_guide_evidence(self):
+        data=self.data([])
+        self.prewarm(data)
+        data.publish_unlisted.assert_called_once_with(IDS,listed=set(),checked_at=NOW)
 
     def test_current_placeholder_is_hidden_despite_a_later_real_listing(self):
         data=self.data([programme(IDS[0],'To be announced'),
@@ -65,6 +71,18 @@ class UsableListings(unittest.TestCase):
         data=self.data([]);data.programs.side_effect=[
             ValueError('Synthetic current provider window incomplete'),[programme(IDS[1])],[],[]]
         self.prewarm(data)
+        data.publish_unlisted.assert_not_called()
+
+    def test_incomplete_empty_api_page_cannot_become_complete_empty_guide_evidence(self):
+        data=self.data([]);data.programs=GuideData.programs.__get__(data)
+        data.source=SimpleNamespace(programs=Mock(return_value={'Items':[],'TotalRecordCount':1}))
+        self.prewarm(data,windows=((0,8),))
+        data.publish_unlisted.assert_not_called()
+
+    def test_offline_current_api_window_never_publishes_empty_evidence(self):
+        data=self.data([]);data.programs=GuideData.programs.__get__(data)
+        data.source=SimpleNamespace(programs=Mock(side_effect=TimeoutError('fixture offline')))
+        self.prewarm(data,windows=((0,8),))
         data.publish_unlisted.assert_not_called()
 
     def test_short_prewarm_updates_current_coverage_without_a_full_day_fetch(self):

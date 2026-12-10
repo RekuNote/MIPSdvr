@@ -23,7 +23,8 @@ class SavedVodMetadata(unittest.TestCase):
              'title_year':lambda source,series_title=False:(source['Name'],source.get('ProductionYear'))}
         mind=methods(TOOLS/'jellyfin_mind.py','JellyfinMind',('publish_recording_map','native_recording','_recording_state'),env)
         mind._codec=Codec();self.mind=mind();self.number=0x40000001
-        demand=methods(TOOLS/'jellyfin_ondemand.py','OnDemand',('publish_asset',),{'uuid':uuid,'os':os,'json':json,'time':time})
+        demand=methods(TOOLS/'jellyfin_ondemand.py','OnDemand',('publish_asset','playback_position'),
+            {'uuid':uuid,'os':os,'json':json,'time':time,'resume_position':lambda item:None})
         self.mind.on_demand=demand();self.mind.on_demand._vod_codec=Codec()
         self.item={'Id':uuid.UUID(int=11).hex,'Name':'Saved film','Type':'Movie','_local_download':True,
             'RunTimeTicks':14480000000,'Overview':'The supplied complete synopsis.','ProductionYear':2014,

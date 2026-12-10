@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 static void *test_address(uintptr_t address);
+static const char *test_preview_directory;
+#define OPENTE3_PREVIEW_DIRECTORY test_preview_directory
 #define FW_ADDRESS(address) test_address(address)
 #define OPENTE3_DOWNLOAD_ROUTE_TEST 1
 #ifndef OPENTE3_DOWNLOAD_ROUTE_SOURCE
@@ -73,17 +75,44 @@ static void fallback_offer(void *out,void *self,void **offer)
 /* Download submenu: a fake MenuBuilder and ProgramMenuDelegate. */
 static unsigned char builder_methods[256],delegate_methods[512];
 static void *builder[1]={builder_methods},*delegate[1]={delegate_methods};
+static unsigned char program_methods[256];static void *program[1]={program_methods};
 static int width_value=420;static void *width_pointer=&width_value;
 static int highlight_value,parent_value,callback_value,icon_value;
 struct MenuRow {void *parent;char label[64];void *callback,*argument,*icon;unsigned char first[2],second[2];};
-static struct MenuRow menu[16];static int menu_count,parents,parent_width;static char parent_label[32];
-static const void *watch_rows[3];static int watch_row_count;
+static struct MenuRow menu[200];static int menu_count,parents,parent_width;static char parent_label[32];
+static const void *watch_rows[200];static int watch_row_count,realistic_menu;
+struct FakeClosure {void *delegate;void *(*function)(void **,void *,void **);};
+static struct FakeClosure *root_callback;static void *root_argument;
+static int root_actions,full_choices;static struct FakeArray *chosen_offers;
+static void program_offers(void **out,void *self)
+{
+    assert(self==program);new_array(out,0,0);
+    for(int i=0;i<watch_row_count;i++){void *value=(void *)watch_rows[i];push_array(*out,&value);}
+}
+static void make_member_callback(void **out,void *self,void *fn)
+{
+    assert(self==delegate);struct FakeClosure *closure=allocate(sizeof *closure);
+    closure->delegate=self;memcpy(&closure->function,&fn,sizeof fn);*out=closure;
+}
+static void as_program_data(void **out,void **data){*out=*data;}
+static void full_get_from(void *out,void *self,void **data)
+{
+    assert(out && self==delegate && *data==program);full_choices++;
+    void *offers=NULL;((DataOffersFn)method(*data,224))(&offers,*data);chosen_offers=offers;
+}
+static void root_action(void *out,void *self,struct Text *label,void **callback,void **argument,
+                        void **submenu,struct Text *help,void **icon)
+{
+    assert(out && self==builder && label->length==8 && !memcmp(label->data,"Download",8));
+    assert(!*submenu && !help->length && !help->data && !*icon);
+    root_actions++;root_callback=*callback;root_argument=*argument;
+}
 static void get_builder(void **out,void *self){assert(self==delegate);*out=builder;}
 static void make_highlight(void **out,void *self){assert(self==delegate);*out=&highlight_value;}
 static void offer_row(void *out,void *self,void **parent,struct Text *label,void **callback,void **argument,
                       unsigned char *first,unsigned char *second,void **icon)
 {
-    assert(out && self==builder && menu_count<16);struct MenuRow *row=&menu[menu_count++];
+    assert(out && self==builder && menu_count<200);struct MenuRow *row=&menu[menu_count++];
     row->parent=*parent;snprintf(row->label,sizeof row->label,"%.*s",label->length,label->data);
     row->callback=*callback;row->argument=*argument;row->icon=*icon;
     memcpy(row->first,first,2);memcpy(row->second,second,2);
@@ -100,8 +129,18 @@ static void stock_watch_now(void *out,void *self,void **data)
     assert(self==delegate && data);
     OfferRowFn add;memcpy(&add,builder_methods+180,sizeof add);
     static int watch_parent;struct Text label;unsigned char first[2]={0,0},second[2]={0,1};
-    for(int i=0;i<watch_row_count;i++){
-        void *callback=&callback_value,*argument=(void *)watch_rows[i],*icon=&icon_value,*parent=&watch_parent;
+    void *offers=NULL;int count=watch_row_count;
+    if(realistic_menu){
+        ((DataOffersFn)method(*data,realistic_menu==2?224:164))(&offers,*data);count=array_length(offers);
+        if(!count)return;
+        make_text(&label,"Watch now");void *parent=NULL,*highlight=&highlight_value;
+        struct {unsigned char flag,pad[3];int width;} options={0,{0},420};
+        make_parent(&parent,builder,&label,&options,&highlight);
+        if(count>4)count=4;
+    }
+    for(int i=0;i<count;i++){
+        void *callback=&callback_value,*argument=NULL,*icon=&icon_value,*parent=&watch_parent;
+        if(realistic_menu)array_get(&argument,offers,i);else argument=(void *)watch_rows[i];
         make_text(&label,i==1?"Download from Jellyfin (US)":"Jellyfin (US)");
         unsigned char result[8];add(result,builder,&parent,&label,&callback,&argument,first,second,&icon);
     }
@@ -129,6 +168,9 @@ static void *test_address(uintptr_t address)
     case 0x4902828:return (void *)address;
     case 0x30a2160:return (void *)make_highlight;
     case 0x4acc140:return &width_pointer;
+    case 0x33809b8:return (void *)make_member_callback;
+    case 0x30a61f8:case 0x3014ebc:return (void *)as_program_data;
+    case 0x30a37e8:return (void *)full_get_from;
     default:assert(!"Unknown firmware address");return NULL;
     }
 }
@@ -164,6 +206,9 @@ int main(void)
     reset();fail_factory=1;quick(0);
     reset();fail_task=1;quick(0);
     reset();fail_cast=1;quick(0);
+    reset();active_offer="{\"offerId\":\"tivo:of.1610612752\",\"sourceName\":\"Download Torrent\",\"transportType\":\"dod\"}";quick(1);
+    reset();active_offer="{\"offerId\":\"tivo:of.1879048191\",\"sourceName\":\"Download Torrent\",\"transportType\":\"dod\"}";quick(1);
+    reset();active_offer="{\"offerId\":\"tivo:of.1879048192\",\"sourceName\":\"Download Torrent\",\"transportType\":\"dod\"}";quick(0);
     const char *foreign[]={
         "{\"offerId\":\"tivo:of.1879048192\",\"sourceName\":\"Download to My Shows\",\"transportType\":\"ipVod\"}",
         "{\"offerId\":\"tivo:of.1879048191\",\"sourceName\":\"Download to My Shows\",\"transportType\":\"dod\"}",
@@ -189,9 +234,36 @@ int main(void)
     char label[160];
     assert(version_label((void *)versions[0],label,sizeof label) && !strcmp(label,"1080p / TS / 3.5 GB"));
     assert(version_label((void *)versions[1],label,sizeof label) && !strcmp(label,"Blu-ray ISO / 40.5 GB"));
+    const char *torrent_version="{\"offerId\":\"tivo:of.1610612752\",\"sourceName\":\"Download Torrent\",\"transportType\":\"dod\",\"subtitle\":\"Version: 1080p 653 MiB | S:9 L:2\"}";
+    assert(version_label((void *)torrent_version,label,sizeof label) && !strcmp(label,"1080p 653 MiB | S:9 L:2"));
+    assert(!version_label((void *)"{\"offerId\":\"tivo:of.1879048192\",\"sourceName\":\"Download Torrent\",\"transportType\":\"dod\",\"subtitle\":\"Version: foreign\"}",label,sizeof label));
     assert(!version_label((void *)foreign[0],label,sizeof label));
     assert(!version_label((void *)"{\"offerId\":\"tivo:of.536870911\",\"transportType\":\"ipVod\",\"subtitle\":\"Version: TS\"}",label,sizeof label));
     assert(!version_label((void *)versions[0],label,4));
+    const char *preview_cases[]={
+        "{\"description\":\"Seeders: 12\\nLeechers: 3\\nIndexer\\nFilm \\u2013 title\"}",
+        "{\"description\":\"Seeders: 0\\nLeechers: 0\"}",
+        "{\"description\":\"Seeders: ?\\nLeechers: ?\"}",
+        "{\"nested\":{\"description\":\"Seeders: 12\\nLeechers: 3\"}}",
+        "{\"description\":\"Seeders: 1?2\\nLeechers: 3\"}",
+        "{\"description\":\"Seeders: \\nLeechers: 3\"}"
+    };
+    for(size_t i=0;i<sizeof preview_cases/sizeof *preview_cases;i++){
+        struct Text json={(int)strlen(preview_cases[i]),preview_cases[i]};
+        assert(preview_counts(&json,label,sizeof label)==(i<3));
+    }
+    char preview_folder[]="/tmp/opente3-preview-test-XXXXXX";
+    test_preview_directory=mkdtemp(preview_folder);assert(test_preview_directory);
+    char preview_path[128];snprintf(preview_path,sizeof preview_path,"%s/1610612752.tsv",test_preview_directory);
+    const char *preview_urls[]={"http://10.0.2.2/art/test.jpg\n","https://example.test/art.jpg\r\n","file:///etc/passwd\n","http://example.test/\001bad\n","http://example.test/incomplete"};
+    for(size_t i=0;i<sizeof preview_urls/sizeof *preview_urls;i++){
+        FILE *file=fopen(preview_path,"w");assert(file);fputs(preview_urls[i],file);fclose(file);
+        assert(preview_image_file(label,sizeof label,1610612752u)==(i<2));
+    }
+    FILE *long_preview=fopen(preview_path,"w");assert(long_preview);fputs(preview_urls[0],long_preview);fclose(long_preview);
+    assert(!preview_image_file(label,8,1610612752u));
+    assert(!preview_image_file(label,sizeof label,0x70000000u));
+    assert(!unlink(preview_path) && !rmdir(preview_folder));
     void *offers=NULL,*rows=NULL;new_array(&offers,0,0);
     void *first=(void *)versions[0],*second=(void *)versions[1];
     push_array(offers,&first);push_array(offers,&second);group_calls=0;
@@ -207,10 +279,13 @@ int main(void)
     /* Download moves out of Watch now into its own sibling item. */
     put_method(delegate_methods,156,(void *)get_builder);
     put_method(builder_methods,160,(void *)make_parent);
+    put_method(builder_methods,152,(void *)root_action);
     put_method(builder_methods,180,(void *)offer_row);
+    put_method(program_methods,164,(void *)program_offers);
+    put_method(program_methods,224,(void *)program_offers);
     original_add_watch_now=stock_watch_now;
     watch_rows[0]=versions[0];watch_rows[1]=owned;watch_rows[2]=foreign[0];watch_row_count=3;
-    void *data=&kind_value,*unused=NULL;menu_count=parents=0;
+    void *data=program,*unused=NULL;menu_count=parents=0;
     add_watch_now_and_download(&unused,delegate,&data);
     assert(menu_count==3 && parents==1 && !strcmp(parent_label,"Download") && parent_width==420);
     assert(menu[0].argument==versions[0] && menu[1].argument==foreign[0] && menu[0].parent==menu[1].parent);
@@ -221,6 +296,52 @@ int main(void)
     /* No owned download: Watch now is unchanged and no extra item appears. */
     watch_rows[1]=versions[0];menu_count=parents=0;
     add_watch_now_and_download(&unused,delegate,&data);assert(menu_count==3 && parents==0);
+    /* A direct stock Download action reaches every release in the original
+     * full chooser. The quick Watch now popup must not contain torrent rows,
+     * even with more than four versions or at all sixty delivery slots. */
+    realistic_menu=1;char torrent_versions[60][256];
+    for(int i=0;i<60;i++){
+        snprintf(torrent_versions[i],sizeof torrent_versions[i],
+            "{\"offerId\":\"tivo:of.%u\",\"sourceName\":\"Download Torrent\",\"transportType\":\"dod\",\"subtitle\":\"Version: Release %d\"}",0x60000100u+(unsigned)i,i);
+        watch_rows[i]=torrent_versions[i];
+    }
+    for(int mode=1;mode<=2;mode++)for(int count=10;count<=60;count+=50){
+        realistic_menu=mode;
+        watch_row_count=count;menu_count=parents=root_actions=full_choices=0;
+        add_watch_now_and_download(&unused,delegate,&data);
+        assert(!menu_count && !parents && root_actions==1 && root_argument==program);
+        assert(root_callback && root_callback->delegate==delegate && !active_data_filter && !active_stash);
+        void *returned=(void *)1;
+        assert(root_callback->function(&returned,root_callback->delegate,&root_argument)==&returned && !returned);
+        assert(full_choices==1 && chosen_offers->count==count);
+        for(int i=0;i<count;i++)assert(chosen_offers->values[i]==torrent_versions[i]);
+        group_calls=0;void *chosen=chosen_offers;version_rows(&rows,controller,&chosen);
+        assert(group_calls==count && ((struct FakeArray *)rows)->count==count);
+        for(int i=0;i<count;i++){
+            struct FakeRow *row=((struct FakeArray *)rows)->values[i];char expected[32];
+            snprintf(expected,sizeof expected,"Download Release %d",i);
+            assert(row->offer==torrent_versions[i] && !strcmp(row->text.data,expected));
+        }
+        DataOffersFn ready_restored,all_restored;
+        memcpy(&ready_restored,program_methods+164,sizeof ready_restored);
+        memcpy(&all_restored,program_methods+224,sizeof all_restored);
+        assert(ready_restored==program_offers && all_restored==program_offers);
+        assert(!active_data_filter && !active_stash);
+    }
+    /* A completed Jellyfin From Downloads offer keeps its Watch now path.
+     * Its 0x6 partner is deliberately distinct from Download Torrent DOD. */
+    const char *finished="{\"offerId\":\"tivo:of.536870920\",\"partnerId\":\"tivo:pt.1610613248\",\"sourceName\":\"Jellyfin From Downloads\",\"transportType\":\"ipVod\",\"playableURI\":\"http://example.test/video\"}";
+    watch_rows[10]=finished;watch_row_count=11;menu_count=parents=root_actions=full_choices=0;
+    add_watch_now_and_download(&unused,delegate,&data);
+    assert(parents==1 && !strcmp(parent_label,"Watch now") && menu_count==1 && root_actions==1);
+    assert(menu[0].argument==finished && menu[0].callback==&callback_value && menu[0].icon==&icon_value);
+    root_callback->function(&unused,root_callback->delegate,&root_argument);
+    assert(full_choices==1 && chosen_offers->count==10);
+    for(int i=0;i<10;i++)assert(chosen_offers->values[i]==torrent_versions[i]);
+    /* Wrong source/transport/range remains owned by the stock provider menu. */
+    watch_rows[0]=foreign[0];watch_rows[1]=finished;watch_row_count=2;menu_count=parents=root_actions=0;
+    add_watch_now_and_download(&unused,delegate,&data);
+    assert(menu_count==2 && parents==1 && !root_actions);
     for(int i=0;i<allocation_count;i++)free(allocations[i]);
     static const char *const names[][2]={
       {"1h 42m / Blu-ray / 40.5 GB / 1080p / DTS 8 ch","1h 42m Blu-ray 40.5 GB"},
@@ -236,6 +357,6 @@ int main(void)
     assert(vod_name(&name,delegate,&offer)==&name && !strcmp(name.data,"1080p TS 3.5 GB"));
     offer=(void *)foreign[0];assert(offer_name(&name,delegate,&offer)==&name && !strcmp(name.data,"Provider"));
     offer=NULL;assert(offer_name(&name,delegate,&offer)==&name && !strcmp(name.data,"Provider"));
-    puts("PASS: 48 production download dispatch, ownership, version identity and label cases");
+    puts("PASS: production download dispatch, ownership, labels and 10/60-version native Download chooser cases");
     return 0;
 }

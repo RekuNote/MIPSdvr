@@ -15,7 +15,7 @@ public partial class MainWindow
   if(!face.TryGetGlyphTypeface(out var glyph))throw new InvalidDataException("The Desktop UI font did not resolve.");
   File.WriteAllText(Path.Combine(directory,"render-report.txt"),"Real WPF content rendered offscreen at 1240x800. Preview fixture data only; no device commands. Native OS caption is outside these content snapshots.\nFont: "+glyph.FontUri+"\n");
   void Layout(){surface.DataContext=this;surface.Measure(new Size(1240,800));surface.Arrange(new Rect(0,0,1240,800));surface.UpdateLayout();Dispatcher.Invoke(()=>{},System.Windows.Threading.DispatcherPriority.ContextIdle);surface.UpdateLayout();}
-  foreach(var page in new[]{"Now","Guide","Details","Remote","Manage","Messages","Music","Apps"})
+  foreach(var page in new[]{"Now","Guide","Details","Remote","Manage","Messages","Music","Apps","Torrents"})
   {
    if(page=="Details"){SetView("Now");RenderPreview();detailsOrigin="Now";SetView("Details");}
    else{SetView(page);RenderPreview();}
@@ -24,6 +24,10 @@ public partial class MainWindow
    CheckIcons(surface);
    var image=new RenderTargetBitmap(1240,800,96,96,PixelFormats.Pbgra32);image.Render(surface);
    var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));using var stream=File.Create(Path.Combine(directory,page.ToLowerInvariant()+".png"));encoder.Save(stream);
+   if(page=="Torrents")foreach(var tab in new[]{"In progress","Finished"})
+   {
+    torrentsPage.RenderPreviewTab(tab);Layout();var torrentImage=new RenderTargetBitmap(1240,800,96,96,PixelFormats.Pbgra32);torrentImage.Render(surface);var torrentEncoder=new PngBitmapEncoder();torrentEncoder.Frames.Add(BitmapFrame.Create(torrentImage));using var torrentStream=File.Create(Path.Combine(directory,"torrents-"+tab.ToLowerInvariant().Replace(' ','-')+".png"));torrentEncoder.Save(torrentStream);
+   }
   }
   void Dialog(Window window,string name,int width,int height)
   {

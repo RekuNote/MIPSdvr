@@ -105,7 +105,10 @@ static int decoder_control(struct Playpump *pump,unsigned op,const void *data,un
 }
 static int decoder_send(struct Playpump *pump,unsigned op,const void *data,unsigned size,int reply)
 {
- if(op==4 || op==5 || op==7 || op==10 || op==11 || op==12 || op==14){
+ /* A seek/flush stops the pump while paused DATA can be blocked on a full
+    host FIFO. Pump Stop/Start must use the authenticated control connection
+    too; sending either behind DATA prevents the reset that releases it. */
+ if(op==4 || op==5 || op==7 || op==8 || op==9 || op==10 || op==11 || op==12 || op==14){
   int result=decoder_control(pump,op,data,size);
   if(result)fprintf(stderr,"OPENTE3_DECODER_TRANSPORT_FAILED token=%u op=%u result=%d\n",decoder_token(pump),op,result);
   return result;

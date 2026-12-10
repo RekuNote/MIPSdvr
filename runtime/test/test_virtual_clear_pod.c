@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,8 +49,10 @@ static void fail_ioctl(int fd,unsigned long request,void *argument,int expected)
 }
 int main(void)
 {
-    /* Caller enters a new private mount namespace before this program starts.
-       Hide /dev only inside that namespace; all nodes below are task-owned. */
+    /* Isolate here as well as in the test runner: a direct invocation must
+       never mount over the host's /dev or propagate mounts back to it. */
+    assert(!unshare(CLONE_NEWNS));
+    assert(!mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL));
     assert(!mount("tmpfs","/dev","tmpfs",MS_NOSUID,"mode=0755,size=1m"));
     file("/dev/pod0");file("/dev/pod1");file("/dev/nim0");
     char backing_folder[]="/tmp/opente3-pod-binding-XXXXXX";assert(mkdtemp(backing_folder));

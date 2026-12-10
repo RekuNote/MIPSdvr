@@ -64,6 +64,24 @@ class SourceOptionsTests(unittest.TestCase):
 
     def posts(self,backend):return [(path,body) for path,method,body in backend.calls if method=='POST' and path.startswith('LiveTv/')]
 
+    def test_first_run_keeps_native_setup_open_until_owner_finishes(self):
+        self.data.mkdir(parents=True);(self.data/'first-run-active').touch()
+        (self.data/'first-run-input.json').write_text('{"source_selection":true}')
+        backend=Backend(dict(TunerHosts=[deepcopy(self.host)],ListingProviders=[deepcopy(self.guide)]))
+        self.configure(backend)
+        self.assertFalse((self.data/'debian-service-stop.flag').exists())
+        self.assertEqual(self.manager.values['applied_revision'],self.manager.values['revision'])
+        (self.data/'first-run-active').unlink()
+        self.configure(backend)
+        self.assertTrue((self.data/'debian-service-stop.flag').exists())
+
+    def test_ordinary_settings_keyboard_does_not_claim_first_run_restart(self):
+        self.data.mkdir(parents=True);(self.data/'first-run-active').touch()
+        (self.data/'first-run-input.json').write_text('{"phase":"local-url","active":true}')
+        backend=Backend(dict(TunerHosts=[deepcopy(self.host)],ListingProviders=[deepcopy(self.guide)]))
+        self.configure(backend)
+        self.assertTrue((self.data/'debian-service-stop.flag').exists())
+
     def test_existing_guide_scope_and_stream_headers_options_survive_one_config_read(self):
         original=dict(TunerHosts=[deepcopy(self.host)],ListingProviders=[deepcopy(self.guide)])
         backend=Backend(original);before=deepcopy(original)

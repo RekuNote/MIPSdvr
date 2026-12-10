@@ -9,37 +9,49 @@ import hashlib,json
 from pathlib import Path
 import re
 import uuid
+from native_display_text import channel_name
 from jellyfin_source import configured_source
 
 
 def allocate_numbers(channels):
-    used, result, identical = set(), [], set()
+    # Saved numbers are native identities, not provider preferences. Reserve
+    # every historical slot before examining current provider numbers so a
+    # new/renumbered provider row cannot move an existing channel's IDs, RF
+    # route, visibility bits, recordings or scheduled subscriptions.
+    remembered=_remembered_numbers()
+    used, result, parsed, seen_ids = set(remembered.values()), [], [], set()
     for channel in channels:
         key = uuid.UUID(channel['Id']).hex
+        if key in seen_ids:continue
+        seen_ids.add(key)
         match = re.fullmatch(r'([1-9][0-9]{0,3})(?:[.-]([0-9]{1,3}))?',
                              str(channel.get('ChannelNumber', '')))
         number = tuple(int(v or 0) for v in match.groups()) if match else None
-        if number:
-            duplicate=(number,channel['Name'].strip().casefold())
-            if duplicate in identical:continue
-            identical.add(duplicate)
-        if number in used: number = None
-        if number: used.add(number)
-        result.append(dict(id=key,name=channel['Name'],number=number))
-    # Channels without a Jellyfin number keep the number they were first
-    # given: hiding (the TiVo Channel List bits) is stored per number, and
-    # list-order numbering moved every channel whenever Jellyfin added one.
-    remembered=_remembered_numbers()
-    reserved={tuple(n) for n in remembered.values()}
-    for entry in result:
-        if entry['number'] is None and entry['id'] in remembered:
-            number=tuple(remembered[entry['id']])
-            if number not in used:
-                entry['number']=number;used.add(number)
+        duplicate=(number,channel['Name'].strip().casefold()) if number else None
+        parsed.append((key,channel['Name'],number,duplicate))
+    active_slots={}
+    for key,name,number,duplicate in parsed:
+        if key not in remembered:continue
+        slot=remembered[key]
+        if slot in active_slots:raise ValueError('Conflicting active native channel assignments')
+        active_slots[slot]=key
+    # Preserve the original raw-number/name de-duplication for genuinely new
+    # duplicates, but never discard a remembered UUID because provider labels
+    # or numbers now collide. Seed known signatures first for order safety.
+    identical={duplicate for key,name,number,duplicate in parsed if key in remembered and duplicate}
+    for key,name,number,duplicate in parsed:
+        if key in remembered:number=remembered[key]
+        else:
+            if duplicate:
+                if duplicate in identical:continue
+                identical.add(duplicate)
+            if number in used:number=None
+            if number:used.add(number)
+        result.append(dict(id=key,name=channel_name(name),number=number))
     next_number=1
     for entry in result:
         if entry['number'] is None:
-            while (next_number,0) in used or (next_number,0) in reserved: next_number += 1
+            while (next_number,0) in used: next_number += 1
             if next_number > 65535: raise ValueError('Too many virtual channels')
             entry['number']=(next_number,0)
             used.add(entry['number'])
@@ -57,8 +69,23 @@ def _numbers_path():
 def _remembered_numbers():
     import json
     path=_numbers_path()
-    try:return {key:tuple(value) for key,value in json.loads(path.read_text()).items()} if path else {}
-    except (OSError,ValueError,TypeError):return {}
+    if path is None:return {}
+    try:value=json.loads(path.read_text())
+    except FileNotFoundError:return {}
+    if not isinstance(value,dict):raise ValueError('Invalid saved native channel assignments')
+    result={}
+    for key,number in value.items():
+        identity=uuid.UUID(key).hex
+        if (identity in result or not isinstance(number,(list,tuple)) or len(number)!=2 or
+            any(type(part) is not int for part in number) or
+            not 1<=number[0]<=65535 or not 0<=number[1]<=32767):
+            raise ValueError('Invalid saved native channel assignment')
+        number=tuple(number)
+        # Historical inactive identities may share a legacy slot. Retain all
+        # of them; allocation reserves their union and checks uniqueness only
+        # among remembered UUIDs actually present in the current lineup.
+        result[identity]=number
+    return result
 
 
 def _remember_numbers(remembered,result):

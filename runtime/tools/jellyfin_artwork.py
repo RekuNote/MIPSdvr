@@ -269,7 +269,8 @@ class Artwork:
                     '&audioCodec=mp3&transcodingContainer=mp3&transcodingProtocol=http&maxStreamingBitrate=320000')
             content_type = 'audio/mpeg'
         client = self.client_for(key)
-        request = Request(f'{client.url}/{path}')
+        from media_server_http import request_url
+        request = Request(request_url(client,path))
         request.add_header('User-Agent',user_agent())
         request.add_unredirected_header('Authorization', client.authorization)
         try:
@@ -494,8 +495,8 @@ class Artwork:
           verified=item.get('_verified_art_item') or {}
           identity=verified.get('Id') if (verified.get('ImageTags') or {}).get('Primary') else self.items.get(key,{}).get('Id',key)
           client = self.client_for(identity)
-          request = Request(f'{client.url}/Items/{identity}/Images/Primary?'
-                          'maxWidth=960&maxHeight=720&format=Jpg&quality=90')
+          from media_server_http import request_url
+          request = Request(request_url(client,f'Items/{identity}/Images/Primary',maxWidth=960,maxHeight=720,format='Jpg',quality=90))
           request.add_header('User-Agent',user_agent())
           request.add_unredirected_header('Authorization', client.authorization)
         try:
@@ -530,7 +531,8 @@ class Artwork:
         details=client.get(f'Users/{client.user_id}/Items/{item["Id"]}')
         if details.get('Type') not in ('Movie','Episode','Video','Recording'):
             raise ValueError('No permitted recording image')
-        return thumbnail({'source': f'{client.url}/Videos/{item["Id"]}/stream?static=true',
+        from media_server_http import request_url
+        return thumbnail({'source': request_url(client,f'Videos/{item["Id"]}/stream',static='true'),
                           'authorization': client.authorization})
 
 

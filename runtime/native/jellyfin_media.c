@@ -106,6 +106,27 @@ void trace_ip_trick_mode(void *self,long cookie,unsigned mode,long value)
     original(self,cookie,mode,value);
 }
 
+/* IDA 9.1 provider 0xbfe4 maps NPK FF1/REW1 to emulator modes 4/7,
+ * discarding the requested speed. Demuxer 0x16a5c then passes rate zero,
+ * which GetPts 0x1a7f0 interprets as 30x rather than the policy's 3x.
+ * Supply the emulator's existing percent-rate argument at this boundary. */
+int jellyfin_vod_trick_mode(void *self,unsigned mode,long rate)
+    __asm__("_ZN19TvTrickplayEmulator7SetModeENS_9TrickModeEl");
+int jellyfin_vod_trick_mode(void *self,unsigned mode,long rate)
+{
+    typedef int (*Set)(void*,unsigned,long);
+    static Set original;
+    if(!original)original=(Set)firmware_symbol(
+        "/lib/plugins/mediacontrol/dynTvFfMpegPluginMediaControlProvider.so",
+        "_ZN19TvTrickplayEmulator7SetModeENS_9TrickModeEl");
+    if(!original || (void*)original==(void*)jellyfin_vod_trick_mode)abort();
+    if(jellyfin_vod_active() && !rate && (mode==4 || mode==7)){
+        rate=mode==4?300:-300;
+        fprintf(stderr,"OPENTE3_VOD_TRICK_RATE mode=%u rate=%ld\n",mode,rate);
+    }
+    return original(self,mode,rate);
+}
+
 /* The 2021 wrapper multiplies bitrate*position in signed 32 bits. At the
  * local byte mapping that wraps after nine minutes and seeks back to zero.
  * Retain the original mutex, FFmpeg context and seek operation with 64-bit
@@ -783,14 +804,37 @@ static unsigned long jellyfin_vod_request(void *client,void *request,
     char *end;unsigned long number=strtoul(asset+8,&end,10);
     if(*end || number<0x20000000UL || number>=0x40000000UL)return 0;
     FILE *file=fopen("/etc/opente3-jellyfin-vod-map.tsv","r");if(!file)return 0;
-    char line[128],identity[33]={0};unsigned duration=0;
+    char line[160],identity[33]={0};unsigned duration=0;uint32_t resume_ms=0;
     while(fgets(line,sizeof line,file)) {
+        /* Never parse a truncated prefix or the remainder as a fresh row. */
+        if(!strchr(line,'\n') && strlen(line)==sizeof line-1) {
+            while(fgets(line,sizeof line,file) && !strchr(line,'\n')){}
+            continue;
+        }
         unsigned long id;char candidate[33];unsigned length;
         if(sscanf(line,"%lu %32[0-9a-f] %u",&id,candidate,&length)==3 && id==number && strlen(candidate)==32) {
-            memcpy(identity,candidate,33);duration=length;break;
+            memcpy(identity,candidate,33);duration=length;
+            /* The optional fourth column is the exact permitted catalogue
+             * account/item bookmark in ms. Legacy rows still play from zero.
+             * Accept only a complete decimal token within the native LONG. */
+            char saved[12],extra;
+            if(sscanf(line,"%lu %32[0-9a-f] %u %11[0-9] %c",&id,candidate,&length,saved,&extra)==4) {
+                unsigned long value=strtoul(saved,NULL,10);
+                if(value && value<=0x7fffffffUL && (unsigned long long)value<(unsigned long long)duration*1000ULL)
+                    resume_ms=(uint32_t)value;
+            }
+            break;
         }
     }
     fclose(file);if(!identity[0])return 0;
+    /* Original all.tvbin 172225 plus libtvbustmk SizeAndAlignmentOfMember
+     * 0x181d4: STRING/LONG/ENUM size+alignment 4; optional BOOL size 2,
+     * alignment 1. After assetId + optional body/equipment/assetType,
+     * startAtSavedPlayPosition has presence/value at +0x2c/+0x2d.
+     * Honor only the original Resume choice; From beginning stays at zero. */
+    /* Stock Watch now also requests the saved position when available.
+     * An item without a current account-scoped position starts at zero. */
+    int resume=vod[0x2c]==1 && vod[0x2d]==1 && resume_ms!=0;
     Create create=(Create)firmware_symbol("/lib/libtvbustmk.so","_ZN14TvIdlStructTmk6CreateEP10TmkMempoolm");
     Assign assign=(Assign)firmware_symbol("/lib/libtmk.so","_ZN9TmkStringaSEPKc");
     Release release=(Release)firmware_symbol("/lib/libtmk.so","_ZN7TmkCore7DownRefEv");
@@ -798,10 +842,27 @@ static unsigned long jellyfin_vod_request(void *client,void *request,
     void *replacement=NULL;create(&replacement,*(void**)((uint8_t*)client+4),0x2a305);
     if(!replacement)return 0;
     char uri[300];jellyfin_vod_uri(uri,sizeof uri,identity,duration);
+    if(resume) {
+        /* The IP-controller path retains positionMs but does not pass it to
+         * this provider. Its original Initialize/Demuxer::Open consumes the
+         * outer start option in milliseconds before opening its reader. */
+        size_t used=strlen(uri);
+        int count=snprintf(uri+used,sizeof uri-used,"&start=%u",resume_ms);
+        if(count<0 || (size_t)count>=sizeof uri-used) {
+            release(replacement);*handled=1;return 0xffffUL;
+        }
+    }
     assign((uint8_t*)replacement+16,uri);
+    if(resume) {
+        /* OutputState::PlayIpStream 0x1ff01e8 reads positionMs presence
+         * +0x1c/value +0x20 and passes milliseconds to the original provider.
+         * No synthetic play key, automatic resume, or HTTP route is needed. */
+        memcpy((uint8_t*)replacement+0x20,&resume_ms,sizeof resume_ms);
+        *((uint8_t*)replacement+0x1c)=1;
+    }
     vod_channel_store(channel,identity);
     vod_generation_publish(identity);
-    fprintf(stderr,"OPENTE3_JELLYFIN_VOD_IP_PLAYER asset=%lu duration=%u\n",number,duration);
+    fprintf(stderr,"OPENTE3_JELLYFIN_VOD_IP_PLAYER asset=%lu duration=%u start_ms=%u\n",number,duration,resume?resume_ms:0);
     *handled=1;unsigned long status=play(client,replacement);release(replacement);return status;
 }
 

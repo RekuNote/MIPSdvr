@@ -32,7 +32,16 @@ def load_local_config(path=None):
 
 
 class Jellyfin:
-    def __init__(self, url, token, user_id=None):
+    _media_server_factory=True
+    def __new__(cls,url,token,user_id=None,*,server_type=None):
+        if cls.__dict__.get('_media_server_factory',False):
+            from media_servers import client_class
+            adapter=client_class(url,token,server_type)
+            if adapter is not None:
+                return object.__new__(adapter) if issubclass(adapter,cls) else adapter(url,token,user_id)
+        return object.__new__(cls)
+
+    def __init__(self, url, token, user_id=None,*,server_type=None):
         parsed = urlsplit(url)
         if (parsed.scheme not in ("http", "https") or not parsed.hostname
                 or parsed.username is not None or parsed.query or parsed.fragment):

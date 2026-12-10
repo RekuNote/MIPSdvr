@@ -503,7 +503,11 @@ class Manager:
         # The runtime's normal reload rebuilds all sources without touching
         # native user hides. Only do this after configuration was accepted.
         while self._update_active():time.sleep(2)
-        DATA.mkdir(parents=True,exist_ok=True);(DATA/'debian-service-stop.flag').touch()
+        DATA.mkdir(parents=True,exist_ok=True)
+        # First-run owns its final restart. Keep its original setup screen
+        # open while the owner adds further playlists or EPG sources.
+        first_run=(DATA/'first-run-active').is_file() and read_json(DATA/'first-run-input.json',{}).get('source_selection') is True
+        if not first_run:(DATA/'debian-service-stop.flag').touch()
         with self.lock:self.values['applied_revision']=snapshot.get('revision',0);self._persist()
 
     def _wait_for_guide(self,api,identifier):
@@ -550,12 +554,29 @@ class Manager:
                 message=str(error) if isinstance(error,LocalChannelsError) else 'Local Channels could not finish. Check the connection and try again.'
                 self._publish('error',False,message)
 
+    def share_media(self,folder=Path('/var/lib/opentivo-torrents/media')):
+        """Offer finished torrents as two libraries of this private server.
+
+        Installs the server first on a device that does not have it yet.
+        """
+        if not self.values.get('installed'):
+            if self.status().get('busy'):return dict(shared=False)
+            return dict(self.request_install(),shared=False)
+        api=self.api_factory(read_json(self.root/'credentials.json',{})['admin_token'])
+        have={row.get('Name') for row in api.call('Library/VirtualFolders')}
+        for name,kind,part in (('Torrent Movies','movies','movies'),('Torrent Shows','tvshows','shows')):
+            if name in have or not (folder/part).is_dir():continue
+            api.call('Library/VirtualFolders','POST',dict(LibraryOptions=dict(Enabled=True,PathInfos=[dict(Path=str(folder/part))],EnableRealtimeMonitor=False,
+                EnableTrickplayImageExtraction=False,EnableChapterImageExtraction=False,SaveLocalMetadata=False)),name=name,collectionType=kind,refreshLibrary='false')
+        api.call('Library/Refresh','POST');return dict(shared=True)
+
     def dispatch(self,request):
         action=request.get('action')
         if action=='status':return self.status()
         if action=='install':return self.request_install()
         if action=='refresh':return self.refresh()
         if action=='refresh_guide':return self.refresh_guide()
+        if action=='share_media':return self.share_media()
         if action in ('list_streams','list_epg'):return self.list('streams' if action=='list_streams' else 'epg')
         if action in ('remove_stream','remove_epg'):return self.remove('streams' if action=='remove_stream' else 'epg',request.get('identifier'))
         if action in ('save_stream','save_epg'):

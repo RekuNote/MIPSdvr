@@ -5,12 +5,11 @@ When [channels] hide_unavailable is on, channels that are greyed out
 own Channel List bit (UclDb.UclChannelBodyAnnex RECEIVED, bit 2), exactly
 like hiding one in Settings > Channels > Channel List.
 
-It never interferes with the viewer's own choices: MIPSdvr records the
-channels it hid itself in <data>/jellyfin/auto-hidden.json and only ever
-un-hides those (when they work again, or the option is turned off). A channel
-the viewer hid stays hidden; one the viewer shows again is dropped from the
-record and is not hidden again until it next becomes unavailable after
-being available.
+MIPSdvr records the channels it hid itself in
+<data>/jellyfin/auto-hidden.json and only ever un-hides those (when they work
+again, or the option is turned off). A channel the viewer hid stays hidden.
+While the option is on, a manual-show latch cannot exempt a channel with
+confirmed unavailable stream or programme data from this policy.
 """
 import json
 from contextlib import closing, contextmanager
@@ -82,10 +81,12 @@ def confirmed_available_numbers(data):
     except (OSError,ValueError,TypeError):pass
     from guide_availability import read as guide_availability
     empty=guide_availability(data,now)
-    if empty is not None:
-        healthy.update(empty.get('listed_identities',set(mapping)-set(empty['identities'])))
+    # A stream alone cannot recover a channel whose guide is still unknown,
+    # and a listing alone cannot prove that its stream works.
+    listed=set(empty.get('listed_identities',set(mapping)-set(empty['identities']))) if empty is not None else set()
+    healthy.intersection_update(listed)
     # A known stream failure still wins over a healthy programme listing.
-    dimmed=unavailable_numbers(data,protect_all=False)
+    dimmed=unavailable_numbers(data)
     healthy.difference_update(identity for identity in mapping if mapping[identity] in dimmed)
     return {mapping[identity] for identity in healthy if identity in mapping}
 
@@ -98,20 +99,24 @@ def live_plan(data, on,*,live=True):
     wanted=unavailable_numbers(data) if on else set()
     recovered=confirmed_available_numbers(data)
     with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
-        channels=list(db.execute('SELECT channelId,majorNumber,minorNumber FROM UclChannel'))
+        fields={row[1] for row in db.execute('PRAGMA table_info(UclChannel)')}
+        base='COALESCE(channelBits,2)' if 'channelBits' in fields else '2'
+        channels=list(db.execute('SELECT channelId,majorNumber,minorNumber,'+base+' FROM UclChannel'))
         rows={c:(v,m) for c,v,m in db.execute('SELECT channelId,channelBitValue,channelBitMask FROM UclChannelBodyAnnex WHERE bodyId=0')}
     plan=[];retained=set()
-    overridden.intersection_update(channel for channel,major,_ in channels if major not in recovered)
+    overridden.intersection_update(channel for channel,major,_,_ in channels
+                                   if major not in recovered and major not in wanted)
     visibility=visibility_directory(data) if live else None
-    for channel,major,minor in channels:
-        value,mask=rows.get(channel,(0,0));hidden=bool(mask&RECEIVED) and not value&RECEIVED
+    for channel,major,minor,base_bits in channels:
+        value,mask=rows.get(channel,(0,0));hidden=not (((base_bits&~mask)|(value&mask))&RECEIVED)
         if live:hidden=live_visibility(visibility,channel,hidden)
         if channel in ours:
             if not hidden:
-                overridden.add(channel)  # respect the viewer showing it again
+                if major in wanted:plan.append((channel,major,max(0,minor or 0),False))
+                else:overridden.add(channel)
             elif major not in wanted:plan.append((channel,major,max(0,minor or 0),True))
             else:retained.add(channel)
-        elif major in wanted and not hidden and channel not in overridden:
+        elif major in wanted and not hidden:
             plan.append((channel,major,max(0,minor or 0),False))
     return plan,retained,overridden
 
@@ -184,7 +189,7 @@ def settle_batch(data,*,require_success=True):
     journal=data/'linuxfs/sessions'/batch['session']/'run'/batch['journal']
     try:lines=journal.read_text().splitlines()
     except FileNotFoundError:lines=[]
-    wanted={row[0]:row[3] for row in batch['plan']};acknowledged=set();failed=set();start=None;done=False
+    wanted={row[0]:row[3] for row in batch['plan']};acknowledged=set();failed={};start=None;done=False
     for line in lines:
         parts=line.split()
         if len(parts)==3 and parts[0]=='HIDE_START' and parts[1].isdigit() and parts[2].startswith('/etc/opente3-live-probe-'):
@@ -192,8 +197,10 @@ def settle_batch(data,*,require_success=True):
         elif len(parts)==3 and parts[0]=='HIDE_OK' and parts[1].isdigit() and parts[2] in ('0','1'):
             channel,receive=int(parts[1]),int(parts[2])
             if wanted.get(channel)==receive:acknowledged.add(channel)
-        elif len(parts)==2 and parts[0]=='HIDE_FAIL' and parts[1].isdigit():
-            if int(parts[1]) in wanted:failed.add(int(parts[1]))
+        elif len(parts) in (2,3) and parts[0]=='HIDE_FAIL' and parts[1].isdigit():
+            if int(parts[1]) in wanted:
+                reason=parts[2] if len(parts)==3 else 'native_error'
+                failed[int(parts[1])]=reason if reason in ('lookup','not_owned','identity','rejected','readback') else 'native_error'
         elif parts==['HIDE_DONE']:done=True
     ours=state_ids(data,STATE);overridden=state_ids(data,OVERRIDES)
     for channel in acknowledged:
@@ -203,9 +210,12 @@ def settle_batch(data,*,require_success=True):
     write_ids(data,OVERRIDES,overridden);write_ids(data,STATE,ours)
     if not done and batch_running(data,batch,start) is not False:
         raise RuntimeError('A prior native channel batch is still running or awaiting acknowledgment')
-    (data/PENDING).unlink();journal.unlink(missing_ok=True)
-    if require_success and (failed or acknowledged!=set(wanted)):
-        raise RuntimeError('A native channel override was rejected or not acknowledged')
+    (data/PENDING).unlink()
+    missing=set(wanted)-acknowledged
+    if not failed and not missing:journal.unlink(missing_ok=True)
+    if require_success and (failed or missing):
+        failures=','.join(f'{channel}:{failed.get(channel,"unacknowledged")}' for channel in sorted(set(failed)|missing))
+        raise RuntimeError(f'A native channel override was rejected or not acknowledged ({failures}); journal={batch["journal"]}')
 
 
 def run_batch(data,plan):
@@ -219,11 +229,26 @@ def run_batch(data,plan):
     batch=dict(session=lease,journal=journal,plan=[[c,m,n,int(receive)] for c,m,n,receive in plan])
     lines=[TCL,f'set hide_journal [open /run/{journal} w]',
            'proc hide_ack {line} {global hide_journal; puts $hide_journal $line; flush $hide_journal}',
-           'hide_ack "HIDE_START [pid] [info script]"']
+           'hide_ack "HIDE_START [pid] [info script]"',
+           'proc hide_check_identity {expected major minor} {',
+           ' array set native [find_owned $major $minor]',
+           ' hide_ack "HIDE_CHECK $expected $native(idChannel) $native(channelBits)"',
+           ' if {$native(idChannel)!=$expected} {error "Native channel identity differs"}',
+           '}',
+           'proc hide_failure_code {message} {',
+           ' switch -- $message {',
+           '  "Expected one owned channel" {return lookup}',
+           '  "Refusing to update a non-CREATE_REAL channel" {return not_owned}',
+           '  "Native channel identity differs" {return identity}',
+           '  "Native availability update failed" {return rejected}',
+           '  "Native availability readback differs" {return readback}',
+           '  default {return native_error}',
+           ' }',
+           '}']
     # Flush each native readback before proceeding. stdout belongs to nsenter,
     # whose timeout can close that pipe while the translated Tcl is still alive.
     for channel,major,minor,receive in plan:
-        lines.append(f'if {{[catch {{receive_owned {major} {minor} {int(receive)}}}]}} {{hide_ack "HIDE_FAIL {channel}"}} else {{hide_ack "HIDE_OK {channel} {int(receive)}"}}')
+        lines.append(f'if {{[catch {{hide_check_identity {channel} {major} {minor}; receive_owned {major} {minor} {int(receive)}; hide_check_identity {channel} {major} {minor}}} hide_error]}} {{hide_ack "HIDE_FAIL {channel} [hide_failure_code $hide_error]"}} else {{hide_ack "HIDE_OK {channel} {int(receive)}"}}')
     lines+=['hide_ack HIDE_DONE','close $hide_journal','exit 0']
     with tempfile.NamedTemporaryFile(mode='w',suffix='.tcl',dir=data,delete=False) as script:
         script.write('\n'.join(lines)+'\n');path=Path(script.name)
@@ -231,7 +256,9 @@ def run_batch(data,plan):
         # Save intent before launching, so a killed policy worker cannot forget
         # an in-flight writer. Intent alone never grants ownership.
         write_state(data,PENDING,batch)
-        try:execute(path,timeout=45,session_id=lease)
+        # Send lookups and SetBits through the same live TVBus service. The
+        # probe's local fast path can read a stale SQL view before commit.
+        try:execute(path,timeout=45,session_id=lease,fast_path=False)
         except Exception:
             settle_batch(data)  # Preserve every acknowledgment already flushed.
             raise
@@ -273,7 +300,7 @@ def set_enabled(value):
     return enabled() == value
 
 
-def unavailable_numbers(data,*,protect_all=True):
+def unavailable_numbers(data):
     """Channel numbers the guide greys out (same rule as linux_channel_health)."""
     mapping = {}
     try:
@@ -292,11 +319,21 @@ def unavailable_numbers(data,*,protect_all=True):
     empty=guide_availability(data)
     if empty is not None:dimmed.update(empty['identities'])
     numbers = {mapping[i] for i in dimmed if i in mapping}
-    # Every channel dimmed at once means Jellyfin (or its guide) was down, not
-    # that each channel failed. Hiding them all left the TiVo with "No TV
-    # Channels (W15)"; treat it as no information, so our hides are lifted.
-    if protect_all and mapping and numbers >= set(mapping.values()):
-        return set()
+    # Saved firmware lineups can retain channels absent from the current
+    # complete Jellyfin map. They have neither a routable stream nor EPG;
+    # the guide already marks these orphan rows unavailable. Include them
+    # in the same Channel List policy instead of leaving permanent TBA rows.
+    database=data/'linuxfs/runtime/db/UclDb.sqlite'
+    if mapping and database.is_file():
+        try:
+            with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+                mapped=set(mapping.values())
+                numbers.update(number for (number,) in db.execute('SELECT DISTINCT majorNumber FROM UclChannel')
+                               if type(number) is int and 1<=number<=65535 and number not in mapped)
+        except (OSError,sqlite3.Error):pass
+    # The enabled policy follows every explicit stream/guide failure, even
+    # when that covers the whole lineup. Missing or incomplete guide evidence
+    # is already excluded by guide_availability; it is not a channel failure.
     return numbers
 
 

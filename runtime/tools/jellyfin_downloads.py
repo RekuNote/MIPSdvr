@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import re
 import threading
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -102,6 +103,27 @@ class Downloads:
         if path.stat().st_size != row.get('bytes'):return None
         return path
 
+    def resume_client(self, identity):
+        """Match a completed copy's recorded account to local configuration.
+
+        No server query, synthetic account, or retrospective attribution of
+        old downloads. A missing/changed account only disables the new
+        resume overlay; it does not change existing offline playback.
+        """
+        from vod_resume import account
+        try:
+            row=self.read(identity)
+            if not row or not self.file(identity):return None
+            key=row.get('resume_account');section=row['section']
+            if not isinstance(key,str) or not re.fullmatch('[0-9a-f]{64}',key):return None
+            original=uuid.UUID(row['source_id']).hex
+            expected=uuid.uuid5(uuid.NAMESPACE_URL,'opentivo:download:'+section+':'+original).hex
+            if row['id']!=expected or row['item']['Type'] not in ('Movie','Episode'):return None
+            providers=getattr(self.source,'sources',[(getattr(self.source,'provider_section','jellyfin'),self.source)])
+            matches=[provider.client for name,provider in providers if name==section and account(provider.client)==key]
+            return matches[0] if len(matches)==1 else None
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):return None
+
     def items(self):
         return [self.item(row['id']) for row in self.rows() if self.file(row['id'])]
 
@@ -177,6 +199,12 @@ class Downloads:
     def transfer(self, row, client):
         folder = self.folder(row['id']);partial=folder/'media.part'
         try:
+            from vod_resume import account
+            key=account(client)
+            # Only the transfer that actually obtains the bytes may establish
+            # their provenance. Never assign the selected account to a legacy
+            # completed copy or to an unproven resumed partial file.
+            row.pop('resume_account',None)
             row.update(state='started',error=None);self.save(row)
             info = client.get('Items/'+row['source_id']+'/PlaybackInfo',userId=client.user_id)
             media = (info.get('MediaSources') or [None])[0]
@@ -187,7 +215,8 @@ class Downloads:
                 'DefaultSubtitleStreamIndex':media.get('DefaultSubtitleStreamIndex',-1),
                 'MediaStreams':[{k:s[k] for k in STREAM_FIELDS if k in s} for s in media.get('MediaStreams') or []]}
             offset = partial.stat().st_size if partial.exists() else 0
-            request = Request(client.url+'/Items/'+row['source_id']+'/Download')
+            from media_server_http import request_url
+            request = Request(request_url(client,'Items/'+row['source_id']+'/Download',**({'mediaSourceId':media['Id']} if media.get('Id') else {})))
             request.add_unredirected_header('Authorization',client.authorization)
             request.add_header('User-Agent','MIPSdvr/'+version())
             if offset:
@@ -203,10 +232,19 @@ class Downloads:
                     raise ValueError('Jellyfin did not return a media file')
                 if shutil.disk_usage(folder).free < remaining+RESERVE:
                     raise ValueError('There is not enough free storage for this download')
-                row.update(bytes=offset,total=offset+remaining if remaining else 0,etag=response.headers.get('ETag'))
+                etag=response.headers.get('ETag')
+                # For a resumed file require the previous transfer's account
+                # and the same strong entity tag. A legacy partial still
+                # downloads normally but cannot be given invented provenance.
+                previous=row.pop('partial_resume_account',None)
+                proven=bool(key and (response.status==200 or resumed and previous==key
+                    and etag and not etag.startswith('W/') and etag==row.get('etag')))
+                row.update(bytes=offset,total=offset+remaining if remaining else 0,etag=etag)
                 self.save(row);written=offset;last_save=written
                 with partial.open('ab' if resumed else 'wb') as output:
                     partial.chmod(0o600)
+                    if proven:
+                        row['partial_resume_account']=key;self.save(row)
                     while True:
                         if (self.read(row['id']) or {}).get('state')=='cancelled':raise DownloadCancelled('Download cancelled')
                         chunk=response.read(1024*1024)
@@ -228,6 +266,13 @@ class Downloads:
                 if (self.read(row['id']) or {}).get('state')=='cancelled':raise DownloadCancelled('Download cancelled')
                 row['media_source']['Size']=written
                 partial.replace(folder/'media')
+                if proven:
+                    # A 206 must reach the declared whole-file length, not
+                    # merely the end of a returned subsection.
+                    bounds=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)',response.headers.get('Content-Range','')) if resumed else None
+                    if not resumed or bounds and int(bounds[1])==offset and int(bounds[2])+1==int(bounds[3])==written:
+                        row['resume_account']=key
+                row.pop('partial_resume_account',None)
                 row.update(state='completed',bytes=written,total=written,completed=stamp(),error=None)
                 self.save(row)
         except Exception as error:
@@ -250,10 +295,14 @@ class Downloads:
                 continue
             try:
                 path=f'/Videos/{row["source_id"]}/{media["Id"]}/Subtitles/{int(stream["Index"])}/Stream.ass'
-                request=Request(client.url+path)
-                request.add_unredirected_header('Authorization',client.authorization)
-                request.add_header('User-Agent','MIPSdvr/'+version())
-                with urlopen(request,timeout=20) as response:data=response.read(16*1024*1024+1)
+                from media_server_http import request_url
+                subtitle=getattr(type(client),'subtitle_ass',None)
+                if callable(subtitle):data=subtitle(client,row['source_id'],str(media['Id']),int(stream['Index']))
+                else:
+                    request=Request(request_url(client,path))
+                    request.add_unredirected_header('Authorization',client.authorization)
+                    request.add_header('User-Agent','MIPSdvr/'+version())
+                    with urlopen(request,timeout=20) as response:data=response.read(16*1024*1024+1)
                 if len(data)>16*1024*1024:continue
                 target=directory/f'{row["id"]}.{int(stream["Index"])}.ass'
                 target.write_bytes(data);target.chmod(0o600);available.append(stream)

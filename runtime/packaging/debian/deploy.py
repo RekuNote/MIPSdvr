@@ -134,6 +134,7 @@ def service_definitions(account):
     """Only project-owned systemd units; shared by install and USB update."""
     from desktop_api import unit as desktop_unit
     from local_channels import helper_unit
+    from torrents import helper_unit as torrents_unit
     return {
       'opentivo-boot-splash.service':'''[Unit]
 Description=Update MIPSdvr Plymouth sizing for connected displays
@@ -147,6 +148,7 @@ UMask=0022
 ''',
       'opentivo-desktop.service':desktop_unit(),
       'opentivo-local-channels-setup.service':helper_unit(),
+      'opentivo-torrents-setup.service':torrents_unit(),
       'opentivo-youtube-prepare.service':'''[Unit]
 Description=Prepare MIPSdvr full-screen YouTube application
 After=local-fs.target
@@ -236,7 +238,7 @@ Requires=opentivo-usb-update.service
 After=network-online.target opente3-boot-config.service opentivo-usb-update.service opentivo-hardware.service opentivo-youtube-prepare.service
 Wants=network-online.target
 Wants=opentivo-usb-update.service opentivo-hardware.service opentivo-youtube-prepare.service
-Wants=opentivo-desktop.service opentivo-local-channels-setup.service opentivo-netflix-prepare.service
+Wants=opentivo-desktop.service opentivo-local-channels-setup.service opentivo-torrents-setup.service opentivo-netflix-prepare.service
 Wants=opentivo-boot-splash.service
 StartLimitIntervalSec=0
 [Service]
@@ -374,7 +376,7 @@ Runtime: /var/lib/opente3
     subprocess.run(['systemctl','enable','opente3-settings.path'],check=True)
     subprocess.run(['systemctl','enable','opentivo-usb-update.service','opentivo-hardware.service',
                     'opentivo-youtube-prepare.service','opentivo-netflix-prepare.service','opentivo-desktop.service',
-                    'opentivo-local-channels-setup.service'],check=True)
+                    'opentivo-local-channels-setup.service','opentivo-torrents-setup.service'],check=True)
 
 
 if __name__=='__main__':main()

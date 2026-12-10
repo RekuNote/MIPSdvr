@@ -11,6 +11,7 @@ from jellyfin_source import configured_source
 from jellyfin_guide import allocate_numbers
 from prepare_epg_probe import text
 from native_genres import TCL as GENRE_PROCEDURES,programme_labels
+from native_display_text import display_text
 
 
 def movie_year(item):
@@ -27,8 +28,9 @@ def movie_year(item):
 def series_identity(item,provider):
     """A series survives EPG airing-ID changes and stays within its provider."""
     if item.get('IsMovie'):return None
-    title=item.get('SeriesName') or item['Name']
-    identity=('id:'+str(item['SeriesId'])) if item.get('SeriesId') else 'title:'+' '.join(title.split()).casefold()
+    raw_title=item.get('SeriesName') or item['Name']
+    identity=('id:'+str(item['SeriesId'])) if item.get('SeriesId') else 'title:'+' '.join(raw_title.split()).casefold()
+    title=display_text(raw_title)
     key=uuid.uuid5(uuid.NAMESPACE_URL,'OpenTE3/Jellyfin/Series/'+provider+'/'+identity).hex
     # Original TvProgramFormatUtil::IndexTitle (0x23d0660) moves English
     # leading articles to a comma suffix, retaining the title's spelling.
@@ -42,6 +44,8 @@ def series_identity(item,provider):
 PROCEDURES = r'''
 sqlite3 npk /db/NpkDb.sqlite
 sqlite3 pg /db/PgDb.sqlite
+npk timeout 15000
+pg timeout 15000
 # Upgrade earlier native imports whose guide rows predate FTS maintenance.
 # Existing index rows and non-local TiVo programme identities are preserved.
 pg eval {INSERT INTO keyword (docid,title,episodeTitle,description) SELECT p.programId,p.title,p.episodeTitle,d.description FROM program p LEFT JOIN programDetail d ON d.programId=p.programId WHERE (p.tmsId>>48)=32766 AND p.serverId=p.programId AND NOT EXISTS(SELECT 1 FROM keyword k WHERE k.docid=p.programId)}
@@ -303,8 +307,8 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
             showing_bits=4096 if high_definition else 0
             series=series_identity(item,providers[entry['id']])
             series_fields=' '.join(text(value) for value in series) if series else '{} {} {}'
-            programmes.append((begin,end,f'lappend programmes [list {key} {begin} {end} '+text(item['Name'])+' '+
-                text(item.get('EpisodeTitle'))+' '+text(item.get('Overview'))+
+            programmes.append((begin,end,f'lappend programmes [list {key} {begin} {end} '+text(display_text(item['Name']))+' '+
+                text(display_text(item.get('EpisodeTitle')))+' '+text(display_text(item.get('Overview')))+
                 f' {int(not item.get("IsMovie",False))} {int(bool(item.get("IsLive")))} {int(year)} {showing_bits} {series_fields} '+
                 '[list '+' '.join(map(str,programme_labels(item)))+']]'))
         major,minor=entry['number']

@@ -74,8 +74,11 @@ class Input(io.RawIOBase):
         with self.condition:
             if self.ended:return False
             self.headers.append(data);self.condition.notify_all();return True
-    def end(self):
-        with self.condition:self.ended=True;self.condition.notify_all()
+    def end(self,*,discard=False):
+        with self.condition:
+            self.ended=True
+            if discard:self.parts.clear();self.headers.clear();self.size=0;self.native_offset=0
+            self.condition.notify_all()
 
 
 class TransportStats:
@@ -238,8 +241,11 @@ class Pump:
         self.trick_mode=0;self.trick_speed=None
         self.trick_rate=1000;self.frame_interval=1/25
         self.started=False;self.stopped=False;self.video_enabled=False;self.video_pid=None;self.audio_pid=None
+        self.decode_epoch=0;self.transport_running=True;self.transport_stop_deferred=False
         self.video_codec=None;self.live_identity=None;self.lease=None;self.handoff_reused=False;self.explicit_started=False
         self.presented_frames=0
+        self.resume_witness=None
+        self.resume_predecessor=None
         self.origin_pts=None;self.origin_wall=None;self.audio_sequence=0
         self.clock_serial=0
         self.next_audio_stamp=None;self.stamp_audio_pid=None
@@ -247,7 +253,7 @@ class Pump:
         self.native_tables_supplied=False;self.table_probe_tail=b''
         self.transport=TransportStats()
         self.metrics={'video_packets':0,'audio_packets':0,'video_frames':0,'audio_frames':0,'phase':'created'}
-        self.video_presenter=VideoPresenter(self.present_video)
+        self.video_presenter=self.new_presenter()
         self.udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
         self.audio_queue=queue.Queue(maxsize=32)
         self.audio_thread=threading.Thread(target=self.audio_output,name='Nexus audio clock',daemon=True)
@@ -271,6 +277,43 @@ class Pump:
             # Not a recognisable TS: let the demuxer report it as before.
             self.synced=True;self.presync=b'';return buffer
         self.presync=buffer;return b''
+    def new_presenter(self):
+        epoch=self.decode_epoch
+        return VideoPresenter(lambda frame,fps,sar,**kwargs:self.present_video(frame,fps,sar,decode_epoch=epoch,**kwargs))
+    def transport_stop(self,*,defer=False):
+        # A typed Live Guide handoff may deliberately reuse this exact input.
+        # Every ordinary seek must discard both compressed and decoded queues.
+        with self.condition:
+            if defer:self.transport_stop_deferred=True;return
+            self.transport_stop_deferred=False
+            if not self.transport_running:return
+            # Flush only this epoch's last accepted VOD picture. A replaced
+            # HTTP owner invalidates the witness instead of stealing its claim.
+            witness=getattr(self,'resume_witness',None)
+            self.resume_predecessor=witness.handoff() if witness and hasattr(witness,'handoff') else None
+            if witness:witness.close()
+            self.resume_witness=None
+            self.transport_running=False;self.decode_epoch+=1;self.started=False
+            self.input.end(discard=True);self.video_presenter.reset()
+            self.origin_pts=None;self.origin_wall=None;self.clock_serial+=1
+            self.presented_frames=0;self.next_audio_stamp=None;self.stamp_audio_pid=None
+            while True:
+                try:self.audio_queue.get_nowait()
+                except queue.Empty:break
+            self.metrics['transport_flushes']=self.metrics.get('transport_flushes',0)+1
+            self.condition.notify_all()
+    def transport_start(self):
+        if self.transport_stop_deferred:self.transport_stop()
+        with self.condition:
+            if self.transport_running:return
+            previous=self.video_presenter
+            self.input=Input();self.transport=TransportStats()
+            self.received=0;self.presync=b'';self.synced=False
+            self.native_tables_supplied=False;self.table_probe_tail=b''
+            self.video_presenter=self.new_presenter();self.transport_running=True
+            enabled,pid,codec=self.video_enabled,self.video_pid,self.video_codec
+        previous.close()
+        if enabled and pid is not None:self.start(pid,codec)
     def start(self,pid,codec):
         with self.condition:
             if not self.video_enabled or (pid,codec)!=(self.video_pid,self.video_codec):
@@ -280,10 +323,15 @@ class Pump:
             self.presented_frames=0;self.condition.notify_all()
         from vod_autoplay import DecoderWitness
         self.autoplay=DecoderWitness(self.plane.diagnostics.parent)
-        if self.started:return
-        self.started=True
-        print(f'OPENTE3_VIDEO_CONFIGURED pid={pid} codec={codec}',flush=True)
-        self.thread=threading.Thread(target=self.decode,name='Nexus video decoder',daemon=True);self.thread.start()
+        with self.condition:
+            if self.started or not self.transport_running:return
+            from vod_resume import DecoderWitness as ResumeWitness
+            self.resume_witness=ResumeWitness(self.plane.diagnostics.parent,predecessor=self.resume_predecessor)
+            self.resume_predecessor=None
+            self.started=True
+            source,epoch,presenter=self.input,self.decode_epoch,self.video_presenter
+            print(f'OPENTE3_VIDEO_CONFIGURED pid={pid} codec={codec}',flush=True)
+            self.thread=threading.Thread(target=self.decode,args=(source,epoch,presenter),name='Nexus video decoder',daemon=True);self.thread.start()
     def supply_program_tables(self,data):
         if not NATIVE_DVR or self.native_tables_supplied or self.video_codec!=5 or self.audio_pid is None:return
         if 0 in self.transport.pids:return # Preserve the source's own PSI.
@@ -302,6 +350,8 @@ class Pump:
         # alive. The firmware can restart this decoder without reopening TS.
         with self.condition:
             self.video_enabled=False;self.video_presenter.reset()
+            witness=getattr(self,'resume_witness',None)
+            if witness:witness.flush()
             self.condition.notify_all()
         self.plane.stop(self)
     def rate(self,speed):
@@ -311,6 +361,8 @@ class Pump:
             self.paused=paused;self.speed=rate
             self.clock_serial+=1
             witness=getattr(self,'autoplay',None)
+            if witness:witness.control(self.paused,self.speed,self.trick_mode)
+            witness=getattr(self,'resume_witness',None)
             if witness:witness.control(self.paused,self.speed,self.trick_mode)
             if not paused:self.frame_steps=0;self.audio_discard_before=None
             self.origin_pts=None;self.origin_wall=None;self.condition.notify_all()
@@ -328,13 +380,16 @@ class Pump:
                 self.video_presenter.reset();self.clock_serial+=1
                 self.origin_pts=None;self.origin_wall=None;self.condition.notify_all()
             self.trick_mode=words[2]
-            self.trick_rate=words[1]
-            self.trick_speed=words[1]/1000*(3 if self.trick_mode==1 else 1)
+            signed_rate=words[1] if words[1]<0x80000000 else words[1]-0x100000000
+            self.trick_rate=abs(signed_rate)
+            self.trick_speed=signed_rate/1000*(3 if self.trick_mode==1 else 1)
             self.metrics['nexus_trick_words']=list(words)
             history=self.metrics.setdefault('trick_history',[])
             history.append({'monotonic':time.monotonic(),'words':list(words)})
             del history[:-12]
             self.rate(self.trick_speed)
+            witness=getattr(self,'resume_witness',None)
+            if witness:witness.control(self.paused,self.speed,self.trick_mode)
     def advance_audio(self,pts45k):
         with self.condition:
             self.audio_discard_before=pts45k/45000
@@ -343,16 +398,18 @@ class Pump:
         # A muted decoder advances its timestamp while discarding audio.
         # PCM is still emitted only by the actual decoded-sample path.
         if self.plane.owner is self:self.plane.audio_pts=pts45k*2
-    def pace(self,seconds,*,audio=False,generation=None):
+    def pace(self,seconds,*,audio=False,generation=None,decode_epoch=None):
         from slow_video import reserve
         held=reserve(getattr(self,'live_identity',None),self.speed,getattr(self,'trick_mode',0))
         with self.condition:
             while True:
+                if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
                 if generation is not None and not self.video_presenter.valid(generation):return False
                 if self.paused and not self.presented_frames and not audio and self.frame_steps:
                     self.frame_steps-=1
                     self.metrics['frame_advance_frames']=self.metrics.get('frame_advance_frames',0)+1
                 while self.paused and (self.presented_frames or audio) and (self.video_enabled or audio) and not self.stopped:
+                    if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
                     if generation is not None and not self.video_presenter.valid(generation):return False
                     if audio and self.audio_discard_before is not None and seconds<self.audio_discard_before:return False
                     if not audio and self.frame_steps:
@@ -367,7 +424,16 @@ class Pump:
                     # Selected I pictures repeat display periods, including
                     # reverse PTS; they remain on the synchronous trick path.
                     repeat=max(1,1000//max(1,self.trick_rate))
-                    due=time.monotonic() if self.origin_wall is None else self.origin_wall+self.frame_interval*repeat
+                    period=self.frame_interval*repeat
+                    now=time.monotonic()
+                    due=now if self.origin_wall is None else self.origin_wall+period
+                    # Do not replay expired display deadlines in a burst
+                    # after a demux/decode stall. Resume the original repeat
+                    # cadence from this real picture without inventing frames
+                    # or altering the native trick speed or selected PTS.
+                    if now-due>=period:
+                        due=now
+                        self.metrics['trick_clock_resyncs']=self.metrics.get('trick_clock_resyncs',0)+1
                     self.origin_wall=due;self.origin_pts=seconds
                 else:
                     if self.origin_pts is None:self.origin_pts=seconds;self.origin_wall=time.monotonic()+held
@@ -384,6 +450,7 @@ class Pump:
                         self.origin_pts=seconds;self.origin_wall=due=now+held
                         self.metrics['clock_resyncs']=self.metrics.get('clock_resyncs',0)+1
                 while due>time.monotonic() and not self.stopped:
+                    if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
                     if generation is not None and not self.video_presenter.valid(generation):return False
                     if getattr(self,'clock_serial',0)!=serial:break
                     self.condition.wait(min(.02,max(0,due-time.monotonic())))
@@ -391,8 +458,9 @@ class Pump:
                 if generation is not None and not self.video_presenter.valid(generation):return False
                 if getattr(self,'clock_serial',0)!=serial:continue
                 return True
-    def sound(self,frame,resampler,pid):
+    def sound(self,frame,resampler,pid,epoch):
         for output in resampler.resample(frame):
+            if epoch!=self.decode_epoch:return
             samples=bytes(output.planes[0])[:output.samples*4]
             if pid!=self.stamp_audio_pid:
                 self.next_audio_stamp=None;self.stamp_audio_pid=pid
@@ -405,8 +473,8 @@ class Pump:
             # Audio PES packets can lead decoded B-frames by 100 ms. Waiting
             # for their clock here made video arrive in bursts. A bounded
             # audio queue uses the same clock without stalling picture decode.
-            while not self.stopped:
-                try:self.audio_queue.put((stamp,samples,pid),timeout=.05);break
+            while not self.stopped and epoch==self.decode_epoch:
+                try:self.audio_queue.put((stamp,samples,pid,epoch),timeout=.05);break
                 except queue.Full:continue
     def picture_cadence(self,seconds,fps,cadence):
         if self.trick_mode==2:
@@ -419,16 +487,18 @@ class Pump:
         self.metrics['picture_interval']=self.frame_interval
         self.metrics['source_fps']=list(self.plane.source_fps) if self.plane.source_fps else None
         return fps
-    def present_video(self,frame,fps,sar,*,generation=None):
+    def present_video(self,frame,fps,sar,*,generation=None,decode_epoch=None):
         # Reformat/scale/pack before waiting for PTS. Otherwise conversion time
         # is added to every deadline and its varying cost becomes display jitter.
         # The single shared surface is written atomically only at publication.
+        if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
         if generation is not None and not self.video_presenter.valid(generation):return False
         picture=self.plane.prepare(frame)
         if not self.video_enabled or self.stopped:return False
         if frame.time is not None or self.trick_mode==2:
-            if not self.pace(frame.time,generation=generation):return False
+            if not self.pace(frame.time,generation=generation,decode_epoch=decode_epoch):return False
         with self.condition:
+            if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
             if generation is not None and not self.video_presenter.valid(generation):return False
             if not self.video_enabled or self.stopped:return False
             if not self.presented_frames:self.plane.begin(self)
@@ -436,23 +506,31 @@ class Pump:
             self.presented_frames+=1
             if self.plane.visible:
                 self.autoplay.presented(frame.time,paused=self.paused,trick_mode=self.trick_mode or self.speed!=1)
+                witness=getattr(self,'resume_witness',None)
+                # Mode 2 selected pictures can have synthetic/re-written PTS.
+                # Never treat that display clock as a source-film bookmark;
+                # retain the last verified position until normal playback or
+                # an ordinary paused seek presents a real timeline picture.
+                if witness and self.trick_mode!=2:
+                    witness.presented(frame.time,paused=self.paused,trick_mode=self.trick_mode or self.speed!=1)
             counts=self.metrics.setdefault('presented_by_trick_mode',{})
             mode=str(self.trick_mode);counts[mode]=counts.get(mode,0)+1
         return True
     def audio_output(self):
         from slow_video import audio_lead
         while not self.stopped:
-            try:stamp,samples,pid=self.audio_queue.get(timeout=.1)
+            try:stamp,samples,pid,epoch=self.audio_queue.get(timeout=.1)
             except queue.Empty:continue
-            if pid!=self.audio_pid or self.trick_mode:continue
+            if epoch!=self.decode_epoch or pid!=self.audio_pid or self.trick_mode:continue
             try:
                 if stamp is not None and self.audio_discard_before is not None and stamp<self.audio_discard_before:continue
-                if stamp is not None and not self.pace(stamp-audio_lead(self.speed,self.trick_mode),audio=True):
+                if stamp is not None and not self.pace(stamp-audio_lead(self.speed,self.trick_mode),audio=True,decode_epoch=epoch):
                     self.metrics['audio_clock_drop_samples']=self.metrics.get('audio_clock_drop_samples',0)+len(samples)//4
                     continue
             except EOFError:return
-            if self.stopped or pid!=self.audio_pid or self.trick_mode:continue
+            if self.stopped or epoch!=self.decode_epoch or pid!=self.audio_pid or self.trick_mode:continue
             for at in range(0,len(samples),1152):
+                if epoch!=self.decode_epoch:break
                 # Channel 3 is decoded media; legacy channels 0..2 remain
                 # the original firmware's PCM/UI effects. PCM here is LE.
                 packet=struct.pack('>4s5I',b'OTAU',3,self.audio_sequence,48000,16,2|0x100|0x200)+samples[at:at+1152]
@@ -462,9 +540,10 @@ class Pump:
                     except OSError:
                         if self.stopped:return
                         raise
+            if epoch!=self.decode_epoch:continue
             if stamp is not None:self.plane.audio_pts=int(stamp*90000)
             self.metrics['audio_output_samples']=self.metrics.get('audio_output_samples',0)+len(samples)//4
-    def decode(self):
+    def decode(self,source,epoch,presenter):
         from slow_video import half_rate
         self.metrics['phase']='opening'
         try:
@@ -473,12 +552,13 @@ class Pump:
                 # PES arrives. Give the configured native input a bounded
                 # chance to supply PSI before FFmpeg takes its first read.
                 deadline=time.monotonic()+1
-                with self.input.condition:
+                with source.condition:
                     while (not self.native_tables_supplied and 0 not in self.transport.pids
-                           and not self.trick_mode and not self.stopped and not self.input.ended
+                           and not self.trick_mode and not self.stopped and not source.ended and epoch==self.decode_epoch
                            and time.monotonic()<deadline):
-                        self.input.condition.wait(.025)
-            with av.open(self.input,format='mpegts',mode='r',buffer_size=32768,
+                        source.condition.wait(.025)
+            if epoch!=self.decode_epoch:return
+            with av.open(source,format='mpegts',mode='r',buffer_size=32768,
                          options={'probesize':'32768','analyzeduration':'500000'}) as container:
                 streams=[s for s in container.streams if s.type in ('video','audio')]
                 video=next((s for s in streams if s.type=='video' and s.id==self.video_pid),None)
@@ -498,6 +578,7 @@ class Pump:
                 # same hardware PID. Selecting startup Stream objects forever
                 # hides that stream. Honor the firmware's PIDs for each packet.
                 for packet in container.demux():
+                    if epoch!=self.decode_epoch:break
                     if packet.stream.type=='video':
                         self.metrics['last_video_packet_pos']=packet.pos
                         self.metrics['last_video_packet_size']=packet.size
@@ -512,7 +593,7 @@ class Pump:
                         self.metrics[name+'_packet_pts']=packet.pts
                         self.metrics[name+'_stream_index']=packet.stream.index
                         self.metrics[name+'_packet_seen']=time.monotonic()
-                    generation=self.video_presenter.generation()
+                    generation=presenter.generation()
                     try:decoded=packet.decode()
                     except av.error.InvalidDataError:
                         # A tune/seek can begin with a partial compressed frame.
@@ -520,36 +601,41 @@ class Pump:
                         self.metrics['invalid_packets']=self.metrics.get('invalid_packets',0)+1
                         continue
                     for frame in decoded:
+                        if epoch!=self.decode_epoch:break
                         if isinstance(frame,av.VideoFrame):
                             self.metrics['video_frames']+=1
                             self.metrics['video_frame_time']=frame.time
                             fps=self.picture_cadence(frame.time,fps,cadence)
                             if not self.video_enabled:continue
                             if half_rate(self.trick_mode,getattr(self,'frame_interval',0),self.metrics['video_frames']):continue
-                            if not self.video_presenter.valid(generation):continue
+                            if not presenter.valid(generation):continue
                             # A shared output's idle classic decoder can be
                             # configured while IP media is feeding another
                             # Playpump. Claim the physical picture only when
                             # this input actually produces its first frame.
                             if self.trick_mode:
-                                self.present_video(frame,fps,sar,generation=generation)
-                            elif not self.video_presenter.submit(frame,fps,sar,generation) and self.video_presenter.error:
+                                self.present_video(frame,fps,sar,generation=generation,decode_epoch=epoch)
+                            elif not presenter.submit(frame,fps,sar,generation) and presenter.error:
                                 raise RuntimeError('Video presentation failed')
                         elif isinstance(frame,av.AudioFrame) and not self.trick_mode and packet.stream.id==self.audio_pid:
                             self.metrics['audio_frames']+=1
                             self.metrics['audio_frame_time']=frame.time
-                            self.sound(frame,resampler,packet.stream.id)
+                            self.sound(frame,resampler,packet.stream.id,epoch)
         except (EOFError, OSError):pass
         except Exception as error:
-            if not self.stopped:
+            if not self.stopped and epoch==self.decode_epoch:
                 self.plane.error=1
                 print(f'OPENTE3_DECODER_ERROR {type(error).__name__} phase={self.metrics.get("phase")} errno={getattr(error,"errno",None)}',flush=True)
         finally:
-            self.metrics['phase']='draining'
-            self.video_presenter.finish()
-            while not self.stopped and not self.video_presenter.wait(.1):pass
-            if self.video_presenter.error and not self.stopped:self.plane.error=1
-            self.metrics['phase']='ended';self.input.end()
+            with self.condition:
+                current=epoch==self.decode_epoch
+                if current:self.metrics['phase']='draining';presenter.finish()
+            if current:
+                while not self.stopped and epoch==self.decode_epoch and not presenter.wait(.1):pass
+                with self.condition:
+                    if epoch==self.decode_epoch:
+                        if presenter.error and not self.stopped:self.plane.error=1
+                        self.metrics['phase']='ended';source.end()
     def close(self):
         row={'token':self.token,'utc':time.time(),'received_ts_bytes':self.received,
              'queued_ts_bytes':self.input.size,'presented_frames':self.presented_frames,
@@ -561,7 +647,12 @@ class Pump:
             path=self.plane.diagnostics.with_name('decoder-closed.status.json')
             path.write_text(json.dumps(closed));path.chmod(0o600)
         except OSError:pass
-        with self.condition:self.stopped=True;self.condition.notify_all()
+        with self.condition:
+            self.stopped=True
+            witness=getattr(self,'resume_witness',None)
+            if witness:witness.close()
+            self.resume_witness=None
+            self.condition.notify_all()
         self.video_presenter.close()
         self.input.end();self.plane.stop(self);self.udp.close()
 
@@ -647,6 +738,13 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
         elif operation==FRAME_ADVANCE:
             if data:raise ValueError('Invalid frame advance')
             pump.advance_frame()
+        elif operation==PUMP_STOP:
+            if data:raise ValueError('Invalid Playpump stop')
+            proof=not pump.video_enabled and live_handoff.intent(data_root,pump.live_identity)
+            pump.transport_stop(defer=bool(proof))
+        elif operation==PUMP_START:
+            if data:raise ValueError('Invalid Playpump start')
+            pump.transport_start()
         elif operation==STOP:
             if data:raise ValueError('Invalid decoder stop')
             pump.stop_video()
@@ -675,6 +773,7 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
                 trace('adopt',candidate,phase,proof_accepted=True)
                 held.pop(token,None);candidate.lease=self;candidate.audio_pid=pump.audio_pid
                 candidate.generation=pump.generation
+                candidate.transport_stop_deferred=False
                 candidate.trick_mode=pump.trick_mode;candidate.trick_speed=pump.trick_speed
                 candidate.rate(0 if pump.paused else pump.speed)
                 pump.close();pumps[token]=candidate;owned[token]=candidate
@@ -757,10 +856,21 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
                             if pumps.get(token) is not pump or pump.lease is not self:raise EOFError
                             if pump.explicit_started and not pump.received:
                                 pump=adopt(token,pump,pump.video_pid,pump.video_codec,'first-data',len(data))
-                            pump.transport.feed(data);data=pump.align(data)
-                            pump.supply_program_tables(data)
-                        if data:pump.input.push(data,valid=lambda:pumps.get(token) is pump and pump.lease is self)
-                        pump.received+=received_bytes
+                            source=pump.input
+                            if pump.transport_running:
+                                pump.transport.feed(data);data=pump.align(data)
+                                pump.supply_program_tables(data)
+                            else:data=b''
+                        try:
+                            if data:source.push(data,valid=lambda:pumps.get(token) is pump and pump.lease is self and pump.input is source and pump.transport_running)
+                        except EOFError:
+                            # STOP wakes a paused full FIFO through CONTROL.
+                            # Discard that pre-seek batch without closing the
+                            # still-valid DATA lease or its replacement input.
+                            if (pumps.get(token) is not pump or pump.lease is not self or
+                                    pump.input is source and pump.transport_running):raise
+                        with lock:
+                            if pump.input is source and pump.transport_running:pump.received+=received_bytes
                         if operation==DATA_ACK:
                             self.wfile.write(struct.pack('>I',0));self.wfile.flush()
                     elif operation==START:
@@ -775,7 +885,7 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
                             trace('start',pump,'explicit')
                             remember(token,pid=pid,codec=codec,enabled=True,audio_pid=pump.audio_pid)
                         self.wfile.write(struct.pack('>I',0));self.wfile.flush()
-                    elif operation in (AUDIO,RATE,TRICK_STATE,AUDIO_ADVANCE,FRAME_ADVANCE,STOP,CLOSE) and pump is not None:
+                    elif operation in (AUDIO,RATE,TRICK_STATE,AUDIO_ADVANCE,FRAME_ADVANCE,STOP,CLOSE,PUMP_START,PUMP_STOP) and pump is not None:
                         with lock:
                             if pumps.get(token) is pump and pump.lease is self:
                                 control(token,pump,operation,data)

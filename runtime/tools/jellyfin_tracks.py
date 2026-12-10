@@ -159,9 +159,13 @@ class Tracks:
                 repair_plain_ass_cache(target,stream)
                 return target,stream
             media=quote(str(self.media_source['Id']),safe='')
-            request=Request(f'{self.client.url}/Videos/{self.identity}/{media}/Subtitles/{index}/Stream.ass',
-                            headers={'Authorization':self.client.authorization,'User-Agent':user_agent()})
-            with urlopen(request,timeout=15) as response:data=response.read(10*1024*1024+1)
+            subtitle=getattr(type(self.client),'subtitle_ass',None)
+            if callable(subtitle):data=subtitle(self.client,self.identity,str(self.media_source['Id']),index)
+            else:
+                from media_server_http import request_url
+                request=Request(request_url(self.client,f'Videos/{self.identity}/{media}/Subtitles/{index}/Stream.ass'),
+                                headers={'Authorization':self.client.authorization,'User-Agent':user_agent()})
+                with urlopen(request,timeout=15) as response:data=response.read(10*1024*1024+1)
             if len(data)>10*1024*1024:raise ValueError('Subtitle exceeds limit')
             if b'[Script Info]' not in data:raise ValueError('Jellyfin returned no ASS subtitles')
             from subtitle_style import clean_plain_ass

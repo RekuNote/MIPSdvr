@@ -26,11 +26,27 @@ class HostMenu(ServerMenu):
     def __init__(self,data,firmware,restart):
         super().__init__(data,firmware,restart);self.learning_kind=None;self.step=0;self.draft={};self.nonce='';self.receiver=None;self.raw_first=None
         self.drives=None;self.problem='';self.jobs=set();self.led_status=None;self.receiver_status=None
+        self.native_pages=False;self.page_title='';self.page_rows=[];self.page_back=None
+    def write(self,title,rows):
+        if not self.native_pages:return super().write(title,rows)
+        self.preview_heading(True,'Settings')
+        self.page_title,self.page_rows=title,list(rows)
+        self.page_back=next((action for text,action in self.page_rows
+                             if text.lower().startswith(('back','cancel'))),None)
+        self.native_mode='wifi'
+    def act(self,index):
+        with self.lock:
+            if not 0<=index<len(self.actions):return False
+            # The first page remains the original Recording-menu entry.
+            # Its existing native action arms the list before opening it;
+            # later subpages refresh that same native list in place.
+            self.native_pages=True
+            return super().act(index)
     def reopen(self,target='atlas_settings:TvSettingsSettingsMenu',allow_current=False,keys=('SELECT',),action='open-settings-submenu'):
         # These pages sit under Remote & Devices, so Settings keeps its focus
         # there. The inherited Select works only with focus on the MIPSdvr
-        # entry: every deeper page (IR Remote Setup, for example) fell back to
-        # Settings. Re-enter each page with the same event as the first one.
+        # entry. Use the explicit event for the first page; later pages use
+        # the already-open native list through write/native_action.
         super().reopen(target,allow_current,keys,action)
     def root_for(self,kind):
         {'discovery':self.discovery,'lights':self.lights,'storage':self.storage,'remote':self.remote,'audio':self.audio}[kind]()
@@ -167,30 +183,17 @@ class HostMenu(ServerMenu):
                 if kind=='keyboard':current['keyboard']=self.draft
                 elif self.receiver:current.setdefault('ir',{})[self.receiver]=self.draft
                 save_bindings(current)
-        self.remote();self.native_mode='close';self.native_revision+=1
-        # The native carrier closes itself after its next status poll.
-        # Reopen our ordinary setup menu only after it has returned to its
-        # expected Settings parent; never type into a different screen.
-        def back_to_settings():
-            from jellyfin_server_menu import current_top
-            from tivo_remote import RemoteControl
-            deadline=time.monotonic()+6
-            while time.monotonic()<deadline:
-                top=current_top(self.data)
-                if top and top[0]=='atlas_settings:TvSettingsRecordingMenu':
-                    with self.lock:
-                        self.native_mode=None;self.reopen()
-                    time.sleep(.3)
-                    if current_top(self.data)==top:
-                        remote=RemoteControl(31340,timeout=.2)
-                        try:remote.press('LEFT')
-                        finally:remote.close()
-                    return
-                time.sleep(.1)
-        threading.Thread(target=back_to_settings,daemon=True).start()
+        self.native_pages=True;self.remote()
     def native_snapshot(self):
         if self.native_mode=='close':return self.native_revision,'close','Remote Control Setup',[]
-        if not self.learning_kind:return super().native_snapshot()
+        if not self.learning_kind:
+            if not self.native_pages or self.native_mode!='wifi':return super().native_snapshot()
+            rows=[dict(id=str(index),text=text,checked=False,kind='action' if action else 'status',action=action)
+                  for index,(text,action) in enumerate(self.page_rows)]
+            signature=('host-pages',self.page_title,tuple(row['text'] for row in rows))
+            if signature!=self.native_signature:self.native_revision+=1;self.native_signature=signature
+            self.native_rows=rows
+            return self.native_revision,'wifi',self.page_title,rows
         label,button=BUTTONS[self.step]
         state=dict(kind=self.learning_kind,nonce=self.nonce,button=button,expires=time.monotonic()+2)
         path=input_root()/'input-learning.json';temporary=path.with_suffix('.new')
@@ -208,12 +211,20 @@ class HostMenu(ServerMenu):
         if self.native_mode=='close':return 'stay'
         if self.learning_kind:
             if mode!=2 or revision!=self.native_revision:return 'stay'
-            if action=='back':self.finish(False);return 'back'
+            if action=='back':self.finish(False);return 'stay'
             if action=='select' and 0<=index<len(self.native_rows):
                 kind=self.native_rows[index]['kind']
-                if kind=='cancel':self.finish(False);return 'back'
+                if kind=='cancel':self.finish(False);return 'stay'
                 if kind=='skip':self.advance()
             return 'stay'
+        if self.native_pages and self.native_mode=='wifi':
+            if mode!=2:return 'stay'
+            if action=='back':
+                if self.page_back:self.page_back()
+            elif action=='select' and revision==self.native_revision and 0<=index<len(self.native_rows):
+                callback=self.native_rows[index].get('action')
+                if callback:callback()
+            return 'stay' if self.native_mode=='wifi' else 'back'
         return super().native_action(mode,revision,index,action)
     def advance(self):
         self.raw_first=None
@@ -250,8 +261,18 @@ class HostMenu(ServerMenu):
 
 def open_menu(kind,data,firmware,restart):
     import jellyfin_server_menu
-    menu=HostMenu(data,firmware,restart);jellyfin_server_menu._menu=menu
-    menu.root_for(kind);menu.reopen(allow_current=True,action='open-settings-submenu');return True
+    if kind=='channel-numbers':
+        from channel_number_menu import open_menu as channel_numbers
+        return channel_numbers(data,firmware,restart)
+    if kind=='torrents':
+        from torrents_settings import TorrentMenu
+        menu=TorrentMenu(data,firmware,restart)
+        jellyfin_server_menu._menu=menu
+        return True
+    else:
+        menu=HostMenu(data,firmware,restart);menu.root_for(kind)
+    jellyfin_server_menu._menu=menu
+    menu.reopen(allow_current=True,action='open-settings-submenu');return True
 
 def bind_input(value):
     from jellyfin_server_menu import _menu

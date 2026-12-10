@@ -80,6 +80,8 @@ class Bridge:
         self.config = {}
         self.cache = (0, [])
         self.rejected = False
+        self.connect_revision = 0
+        self.connect_lock = threading.Lock()
 
     def scan_list(self):
         if time.monotonic() - self.cache[0] > 5:
@@ -94,6 +96,9 @@ class Bridge:
         psk = self.config.get('psk', '').strip('"')
         if not ssid:
             return
+        key_mgmt=self.config.get('key_mgmt')
+        self.connect_revision+=1
+        revision=self.connect_revision
         args = ['device', 'wifi', 'connect', ssid]
         if psk and self.config.get('key_mgmt') != 'NONE':
             args += ['password', psk]
@@ -101,9 +106,32 @@ class Bridge:
         if dev:
             args += ['ifname', dev]
         def run():
-            result = nmcli(*args, timeout=60)
-            print(f'OPENTE3_WIFI_CONNECT ok={int(result.returncode == 0)}', flush=True)
-            self.cache = (0, [])
+            with self.connect_lock:
+                if revision!=self.connect_revision:return
+                try:
+                    # A previously failed password entry can leave an NM
+                    # profile whose security group has no key-mgmt. Repair
+                    # only the selected saved SSID, never the active network
+                    # or unrelated profiles, before NM validates the new PSK.
+                    if psk and key_mgmt in ('WPA-PSK','WPA2-PSK'):
+                        profiles=nmcli('-t','-f','UUID,TYPE','connection','show').stdout
+                        for line in profiles.splitlines():
+                            fields=split(line)
+                            if len(fields)!=2 or fields[1]!='802-11-wireless':continue
+                            identifier=fields[0]
+                            saved=nmcli('-g','802-11-wireless.ssid','connection','show','uuid',identifier).stdout.rstrip('\n')
+                            if saved!=ssid:continue
+                            repaired=nmcli('connection','modify','uuid',identifier,
+                                'wifi-sec.key-mgmt','wpa-psk','wifi-sec.psk',psk)
+                            if repaired.returncode:raise ValueError('Saved Wi-Fi security update failed')
+                    if revision!=self.connect_revision:return
+                    result = nmcli(*args, timeout=60)
+                    self.rejected=result.returncode!=0
+                    print(f'OPENTE3_WIFI_CONNECT ok={int(result.returncode == 0)}', flush=True)
+                except (OSError,ValueError,subprocess.TimeoutExpired):
+                    self.rejected=True
+                    print('OPENTE3_WIFI_CONNECT ok=0',flush=True)
+                finally:self.cache = (0, [])
         threading.Thread(target=run, daemon=True).start()
 
     def password_matches(self):

@@ -6,10 +6,12 @@ queries continue to their existing service. Library pages are bounded.
 import time
 import threading
 import logging
+import math
 import json
 import os
 import uuid
 import zlib
+from pathlib import PurePosixPath
 from datetime import datetime,timedelta,timezone
 from jellyfin_artwork import shared_artwork
 import jellyfin_artwork
@@ -21,6 +23,31 @@ ROOT_ID = 'tivo:mx.2147482999'
 PARTNER_ID = 'tivo:pt.2147483000'
 DESTINATION_ID = 'tivo:ud.2147483000'
 NATIVE_VOD_URI = 'x-tivo:flash:tivo_hdui?screenName=vod'
+TORRENT_PLAYBACK_PARTNER_ID = 'tivo:pt.1610613248'  # 0x60000200, beyond torrent delivery slots.
+
+
+def resume_position(item):
+    """Original Content.bookmarkPosition is milliseconds, Jellyfin uses ticks."""
+    if item.get('_metadata_only') or item.get('Type') not in ('Movie','Episode'):return None
+    user=item.get('UserData') or {}
+    if not isinstance(user,dict):return None
+    if user.get('Played'):return None
+    position=user.get('PlaybackPositionTicks');duration=item.get('RunTimeTicks')
+    if type(position) not in (int,float) or not 10000<=position<2**63 or not math.isfinite(position):return None
+    if duration is not None and (type(duration) not in (int,float) or
+            not position<duration<2**63 or not math.isfinite(duration)):return None
+    return int(position//10000)
+
+
+def torrent_download(item,section=None):
+    """Brand only verified finished items or the local managed torrent media."""
+    if (section or item.get('_server'))!='jellyfin.local':return False
+    if item.get('_torrent_download') is True:return True
+    paths=[item.get('Path')]+[media.get('Path') for media in item.get('MediaSources') or []]
+    roots=('/var/lib/opentivo-torrents/media/movies','/var/lib/opentivo-torrents/media/shows')
+    return any(value and '..' not in (path:=PurePosixPath(str(value))).parts and
+               any(path.is_relative_to(root) and path!=PurePosixPath(root) for root in roots)
+               for value in paths)
 
 
 class EpisodeList(list):
@@ -136,7 +163,11 @@ class OnDemand:
                    (number in self.restore and self.restore[number] != key)):
                 number = 0x20000000 | ((number + 1) & 0x1fffffff)
             self.numbers[key] = number
+        old=self.items.get(number,{})
         self.items[number] = {**item, 'Id': key}
+        # A later edition lookup can replace the DTO without our finished
+        # resolver's marker. Keep verified ownership for this exact media ID.
+        if old.get('_torrent_download') is True:self.items[number]['_torrent_download']=True
         if self.restore.get(number) != key:
             self.restore[number] = key
             if self.identity_path:
@@ -159,7 +190,14 @@ class OnDemand:
         from jellyfin_versions import best_first
         variants=self.titles.resolve(self.items[number])
         if self.items[number].get('Type')=='Movie':variants=best_first(variants)
-        return [self.remember(item) for item in variants]
+        return sorted((self.remember(item) for item in variants),key=self.playback_priority)
+
+    def playback_priority(self,number):
+        """Finished managed downloads lead; all other version ordering stays intact."""
+        self.ensure_item(number);item=self.items[number]
+        owner=self.source.source_for(item['Id']) if hasattr(self.source,'source_for') else self.source
+        section=getattr(owner,'provider_section',item.get('_server','jellyfin'))
+        return not torrent_download(item,section)
 
     def name_servers(self,offers,numbers):
         """Add the server to each version's label when a list mixes servers.
@@ -173,6 +211,7 @@ class OnDemand:
                 for offer,number in zip(offers,numbers)]
 
     def offer_groups(self,numbers):
+        numbers=sorted(numbers,key=self.playback_priority)
         groups={}
         full=[n for n in numbers if self.media_size(n)>=MIN_DOWNLOAD_BYTES]
         for number in numbers:
@@ -602,26 +641,35 @@ class OnDemand:
         result.update(browse_details(item))
         if item.get('ProductionYear'):
             result['movieYear'] = item['ProductionYear']
-        variants=self.title_variants(number) if offers else ([] if item.get('_metadata_only') else [number])
+        if offers:variants=self.title_variants(number)
+        elif hasattr(self,'titles'):variants=[self.remember(variant) for variant in self.titles.variants(item)]
+        else:variants=[] if item.get('_metadata_only') else [number]
         result['hasBroadbandOffers']=bool(variants)
         if not offers and item['Type']=='Series':
             result['hasBroadbandOffers']=any((self.known_episode_count(self.items[n]) or 0)>0 for n in variants)
-            if result['hasBroadbandOffers'] and hasattr(self.source,'client'):
+            if hasattr(self.source,'client'):
                 # The My Shows discovery flyout uses this fast path, and its
                 # info box reads availability from the offer group only.
                 # Without one, a playable series showed "Not currently
                 # available". Prefer the cached first episode; otherwise one
                 # bounded page (cache-backed, no retry on this fast path).
                 first_episodes=self.__dict__.setdefault('_first_episode',{})
-                episode=first_episodes.get(item['Id'])
-                if episode is None:
-                    page=self.episode_page(item,0,1)
-                    episode=(page.get('Items') or [None])[0]
-                    if episode:first_episodes[item['Id']]=episode
-                if episode:
-                    first=self.remember({**episode,'SeriesId':item['Id'],'SeriesName':item['Name']})
-                    result['broadbandOfferGroupForCollectionId']=[{'type':'offerGroup',
-                        'count':max(1,self.known_episode_count(item) or 1),'example':self.offer(first)}]
+                groups=[]
+                for variant in variants:
+                    series=self.items[variant];known=self.known_episode_count(series)
+                    if known==0:continue
+                    episode=first_episodes.get(series['Id'])
+                    if episode is None:
+                        page=self.episode_page(series,0,1)
+                        episode=(page.get('Items') or [None])[0]
+                        if episode:first_episodes[series['Id']]=episode
+                    if episode:
+                        first=self.remember({**episode,'SeriesId':series['Id'],'SeriesName':series['Name']})
+                        groups.append({'type':'offerGroup','count':max(1,known or 1),'example':self.offer(first)})
+                if groups:
+                    result['broadbandOfferGroupForCollectionId']=sorted(groups,
+                        key=lambda group:group['example'].get('partnerId')!=TORRENT_PLAYBACK_PARTNER_ID)
+                    result['hasBroadbandOffers']=True
         if not offers and item['Type']=='Movie' and variants and hasattr(self.source,'client'):
             # The flyout reads this note, not hasBroadbandOffers alone. This
             # exact cached movie needs no edition search or network request.
@@ -648,9 +696,11 @@ class OnDemand:
                     first=self.remember({**episode,'SeriesId':series['Id'],'SeriesName':series['Name']})
                     groups.append({'type':'offerGroup','count':max(1,int(page.get('TotalRecordCount') or 1)),
                                    'example':self.offer(first)})
-            result['broadbandOfferGroupForCollectionId']=groups
+            result['broadbandOfferGroupForCollectionId']=sorted(groups,
+                key=lambda group:group['example'].get('partnerId')!=TORRENT_PLAYBACK_PARTNER_ID)
             result['hasBroadbandOffers']=bool(groups) or known_available
         result.update(self.images(item,focus_title=True) if focus_title else self.images(item))
+        if offers and getattr(self,'torrent_vod',None):result=self.torrent_vod.decorate(number,result)
         return result
 
     def art_source(self, item, landscape=True):
@@ -720,6 +770,17 @@ class OnDemand:
                 'collectionId': f'tivo:cl.{number}',
                 'encodingType': [] if self.items[number].get('_metadata_only') else ['mpeg2TransportStream']}
 
+    def playback_position(self,item,*,native=False):
+        position=resume_position(item)
+        if getattr(self,'identity_path',None) is not None:
+            from vod_resume import catalog_position
+            position=catalog_position(self.identity_path.parent.parent,item,self.source,fallback=position)
+        if native:
+            seconds=int(item.get('RunTimeTicks',0)//10_000_000)
+            # Original PlayUriRequest.positionMs is a signed 32-bit LONG.
+            return position if type(position) is int and 0<position<=0x7fffffff and position<seconds*1000 else 0
+        return position
+
     def publish_asset(self,number,item):
         # Only already-resolved, permitted movies/episodes cross into the virtual
         # board's native transport adapter. IDs and duration contain no token.
@@ -735,12 +796,13 @@ class OnDemand:
         # Caller already holds this provider's catalogue lock where necessary.
         values=getattr(self,'native_assets',{})
         values.pop(number,None)
-        values[number]=(uuid.UUID(item['Id']).hex,int(item.get('RunTimeTicks',0)//10_000_000))
+        values[number]=(uuid.UUID(item['Id']).hex,int(item.get('RunTimeTicks',0)//10_000_000),
+                        self.playback_position(item,native=True))
         while len(values)>512:del values[next(iter(values))]
         self.native_assets=values
         target=directory/'opente3-jellyfin-vod-map.tsv'
         temporary=directory/('opente3-jellyfin-vod-map.'+str(os.getpid())+'.tmp')
-        temporary.write_text(''.join(f'{key} {value[0]} {value[1]}\n' for key,value in values.items()))
+        temporary.write_text(''.join(f'{key} {value[0]} {value[1]} {value[2]}\n' for key,value in values.items()))
         temporary.chmod(0o644)
         temporary.replace(target)
         # Supply the original banner with the same permitted metadata as the
@@ -791,8 +853,8 @@ class OnDemand:
         # Local DVR downloads are a separate delivery service. Otherwise the
         # stock menu collapses streaming and downloading under one partner,
         # and silently substitutes Download for the quick Watch now action.
-        return streams+([self.download_partner(section) for section,_ in sources]
-                        if hasattr(self.source,'client') else [])
+        return streams+[self.torrent_playback_partner()]+([self.download_partner(section) for section,_ in sources]
+                        if hasattr(self.source,'client') else [])+(self.torrent_vod.partners() if getattr(self,'torrent_vod',None) else [])
 
     def media_size(self,number):
         try:
@@ -850,17 +912,31 @@ class OnDemand:
             if image:result['image']=[image]
         return result
 
+    @staticmethod
+    def torrent_playback_partner():
+        name='From Downloads'
+        return dict(type='partnerInfo',partnerId=TORRENT_PLAYBACK_PARTNER_ID,
+                    name=name,displayName=name,vodAppName=name,vodAppNameMedium=name,vodAppNameShort=name,
+                    partnerType=[],displayRank=0,uiDestinationId=DESTINATION_ID,
+                    uiDestinationForUiDestinationId=OnDemand.destination(),
+                    uiDestinationInstanceForUiDestinationId=[OnDemand.destination_instance()])
+
     def offer(self,number):
         from jellyfin_versions import version_info
         content=self.content(number,offers=False)
         item=self.items[number]
         owner=self.source.source_for(item['Id']) if hasattr(self.source,'source_for') else self.source
-        partner=self.partner(getattr(owner,'provider_section',item.get('_server','jellyfin')))
+        section=getattr(owner,'provider_section',item.get('_server','jellyfin'))
+        partner=self.torrent_playback_partner() if torrent_download(item,section) else self.partner(section)
+        position=self.playback_position(item,native=True)
         now=datetime.now(timezone.utc)
-        return {**{k:v for k,v in content.items() if k!='type'},'type':'offer',
+        return {**{k:v for k,v in content.items() if k not in ('type','bookmarkPosition')},'type':'offer',
             'offerId':f'tivo:of.{number}','transportType':'ipVod',
             'transport':[{'type':'ipVodTransport','assetId':f'tivo:as.{number}',
-                'assetForAssetId':self.asset(number)}],
+                'assetForAssetId':self.asset(number),
+                # Original TransportUtil.hasSavedPosition reads the first
+                # IpVodTransport.savedPosition STRING, not Content's bookmark.
+                **({'savedPosition':str(position)} if position else {})}],
             'assetForAssetId':self.asset(number),
             'partnerId':partner['partnerId'],'partnerInfo':partner,**version_info(item),
             # Price uses Trio's Currency scalar, not a JSON number. This
@@ -888,6 +964,8 @@ class OnDemand:
                   **self.images(item)}
         ticks = item.get('RunTimeTicks')
         if ticks: result['duration'] = ticks // 10_000_000
+        position=self.playback_position(item)
+        if position is not None:result['bookmarkPosition']=position
         if item.get('ProductionYear'): result['movieYear'] = item['ProductionYear']
         if episode:
             result['episodeTitle'] = item['Name']
@@ -900,6 +978,7 @@ class OnDemand:
             variants=self.title_variants(number) if not episode else [number]
             result['hasBroadbandOffers']=bool(variants)
             result['broadbandOfferGroupForContentId']=self.offer_groups(variants)
+            if getattr(self,'torrent_vod',None):result=self.torrent_vod.decorate(number,result,content=True)
         return result
 
     @staticmethod
@@ -1082,12 +1161,13 @@ class OnDemand:
                 page = self.title_page('search',offset,count,query=self.search_text(request))
                 numbers = [self.remember(item) for item in page['Items']]
                 total = page.get('TotalRecordCount', offset + len(numbers))
-                return {'type': 'unifiedItemList',
+                result = {'type': 'unifiedItemList',
                         # Details/episode offers are fetched when a result is
                         # opened. Expanding every series blocks typed searches
                         # past the firmware's 20-second query deadline.
                         'unifiedItem': [self.collection(n, offers=False) for n in numbers],
                         'isTop': offset == 0, 'isBottom': offset + len(numbers) >= total}
+                return self.torrent_vod.search(request,result) if getattr(self,'torrent_vod',None) else result
             if request['type'] in ('offerSearch','assetSearch'):
                 values=[]
                 for field in ('assetId','offerId','contentId','collectionId'):
@@ -1107,7 +1187,7 @@ class OnDemand:
                             playable.extend(self.remember(episode) for episode in page['Items'])
                     elif field in ('contentId','collectionId'):playable.extend(self.title_variants(number))
                     elif not item.get('_metadata_only'):playable.append(number)
-                playable=list(dict.fromkeys(playable))
+                playable=sorted(dict.fromkeys(playable),key=self.playback_priority)
                 if request['type']=='assetSearch':return {'type':'assetList','asset':[self.asset(n) for n in playable[:count]]}
                 wanted=request.get('partnerId') or []
                 if isinstance(wanted,str):wanted=[wanted]
@@ -1119,6 +1199,8 @@ class OnDemand:
                         offers=self.name_servers(offers,playable)
                     if field in ('contentId','collectionId') and hasattr(self.source,'client'):
                         offers.extend(self.download_offer(n) for n in playable)
+                if getattr(self,'torrent_vod',None):
+                    for number in numbers:offers.extend(self.torrent_vod.offers(number))
                 offers=[offer for offer in offers if not wanted or offer['partnerId'] in wanted]
                 return {'type':'offerList','offer':offers[offset:offset+count],
                         'isTop':offset==0,'isBottom':offset+count>=len(offers) and not pending}
@@ -1275,7 +1357,8 @@ class OnDemand:
             elif sources is None:section=getattr(self.source,'provider_section','jellyfin')
         if not section or sources is not None and section not in {key for key,_ in sources}:return []
         if sources is None and section!=getattr(self.source,'provider_section','jellyfin'):return []
-        return [dict(type='onDemandAvailability',brandingPartnerId=[self.partner_identity(section)],deviceType='stb')]
+        partner=TORRENT_PLAYBACK_PARTNER_ID if torrent_download(item,section) else self.partner_identity(section)
+        return [dict(type='onDemandAvailability',brandingPartnerId=[partner],deviceType='stb')]
 
     def episode_guide_reply(self,request):
         """Use the original episode-guide schema for a saved available series."""

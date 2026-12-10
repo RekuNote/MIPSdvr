@@ -78,6 +78,8 @@ class Service:
         self.pc_libraries=pc_libraries if pc_libraries is not None else Registry(Path(state)/'pc-libraries.json',ids_path=self.data/'pc-library-ids.json')
         from desktop_display import Display
         self.display=display if display is not None else Display(self.data)
+        from desktop_torrents import Torrents
+        self.torrents=Torrents(self.media)
         self.upload=threading.Lock();self.streams=threading.BoundedSemaphore(2)
         self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=4,thread_name_prefix='Desktop inventory')
         self.cache={};self.lock=threading.Lock();self.session=secrets.token_hex(8)
@@ -97,7 +99,7 @@ class Service:
         from app_identity import dvr_name
         return dict(schema=1,id=self.identity,name=dvr_name(),version=self.version()['version'],
             api_port=PORT,pairing_required=True,platform='OpenTiVo',
-            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms'])
+            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents'])
     def query(self,key,action,empty):
         category=key[0]
         if hasattr(self.media,'generation'):key=(self.media.generation(),key)
@@ -186,6 +188,19 @@ class Service:
                         return self.reply(200,service.pairing.status(),head)
                     if not self.access():return self.reply(401,{'error':'Pair this desktop with your OpenTiVo'},head)
                     number=lambda name,default,maximum:max(0,min(maximum,int(query.get(name,[str(default)])[0])))
+                    if path.startswith('/v1/torrents/'):
+                        action=path.removeprefix('/v1/torrents/');key=query.get('key',[''])[0];text=query.get('q',[''])[0]
+                        if action=='art':
+                            body,kind=service.torrents.art(key)
+                            self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.end_headers()
+                            if not head:self.wfile.write(body)
+                            return
+                        if action in ('status','progress','indexers'):
+                            return self.reply(200,service.torrents.get(action),head)
+                        if action not in ('search','releases','finished','files'):raise ValueError('Unknown torrent action')
+                        empty={'items':[]} if action!='releases' else {'versions':[]}
+                        value=service.query(('torrents',action,key,text),lambda:service.torrents.get(action,query=text,key=key),empty)
+                        return self.reply(200,value,head)
                     if path=='/v1/display/stream':return service.display.serve(self,head)
                     elif path=='/v1/pc-libraries':value=service.pc_libraries.devices()
                     elif path=='/v1/activity':value=service.activity.status()
@@ -276,6 +291,10 @@ class Service:
                     if not self.access():return self.reply(401,{'error':'Pair this desktop with your OpenTiVo'})
                     if path=='/v1/updates':return self.upload_update()
                     row=self.body()
+                    if path.startswith('/v1/torrents/'):
+                        result=service.torrents.post(path.removeprefix('/v1/torrents/'),row)
+                        with service.lock:service.cache={key:value for key,value in service.cache.items() if value.get('category')!='torrents'}
+                        return self.reply(200,result)
                     if path=='/v1/pc-libraries/register':
                         return self.reply(200,service.pc_libraries.register(row,self.client_address[0],self.pc_owner()))
                     if path=='/v1/pc-libraries/unregister':

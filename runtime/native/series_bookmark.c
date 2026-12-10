@@ -1,19 +1,25 @@
-/* Expose the original bookmark action for explicitly selected library series.
+/* Expose the original Watch now and bookmark actions for library series.
  * In tcdui b-tcdclient-20-7-4-mr, SeriesMenuModel::update (0x303538c)
  * omits its existing addBookmarkingMenu slot. That helper (0x31cb784) also
  * requires episode content that SeriesActionsService deliberately omits.
  * Before this class's inherited OnePass builder, use the original MenuBuilder,
  * ContentLocator and menuAddToMyShows callback. Collection identity stays a
  * series; only an owned collection with known available episodes gets a row.
+ * SeriesMenuModel also omits ProgramMenuDelegate's Watch now builder. Run
+ * that builder on a real ProgramMenuDelegate, using the same builder,
+ * callbacks and task model, only when an actual episode IP-VOD group exists.
+ * Its current virtual slot retains the download-route menu adapter.
  * No executable instructions, layout, rendering or navigation are replaced. */
 #define _GNU_SOURCE
-#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef OPENTE3_SERIES_BOOKMARK_TEST
+#include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 struct BookmarkText {int length;const char *data;};
 #ifndef FW_ADDRESS
@@ -21,7 +27,31 @@ struct BookmarkText {int length;const char *data;};
 #endif
 static void (*original_series_onepass)(void *,void *,void **);
 static uintptr_t bookmark_method(void *object,unsigned offset)
-{uintptr_t result;memcpy(&result,(char *)*(void **)object+offset,sizeof result);return result;}
+{
+#ifdef SERIES_BOOKMARK_METHOD
+    return SERIES_BOOKMARK_METHOD(object,offset);
+#else
+    uintptr_t result;memcpy(&result,(char *)*(void **)object+offset,sizeof result);return result;
+#endif
+}
+
+/* Collection serialization is valid JSON. Keep nested values bounded and
+ * ignore delimiters inside strings when selecting an offer-group example. */
+static int bookmark_container(const struct BookmarkText *json,int start,struct BookmarkText *value)
+{
+    char stack[64];int depth=0,quoted=0;
+    for(int p=start;p<json->length;p++){
+        char c=json->data[p];
+        if(quoted){if(c=='\\')p++;else if(c=='"')quoted=0;continue;}
+        if(c=='"'){quoted=1;continue;}
+        if(c=='{' || c=='['){if(depth==64)return 0;stack[depth++]=c;}
+        else if(c=='}' || c==']'){
+            if(!depth || stack[--depth]!=(c=='}'?'{':'['))return 0;
+            if(!depth){value->data=json->data+start;value->length=p-start+1;return p+1;}
+        }
+    }
+    return 0;
+}
 
 /* Read only a plain, top-level serialized Trio field. Nested fields, escaped
  * names/values, duplicate fields and nonliteral booleans cannot enable a row. */
@@ -53,6 +83,11 @@ static int bookmark_field(const struct BookmarkText *json,const char *name,
             while(p<json->length && json->data[p]!='"' && json->data[p]!='\\')p++;
             if(p>=json->length || json->data[p]!='"')return 0;
             value->data=json->data+start;value->length=p-start;
+        }else if(json->data[p]=='{' || json->data[p]=='['){
+            if(!bookmark_container(json,p,value))return 0;
+        }else if(json->data[p]>='0' && json->data[p]<='9'){
+            start=p;while(p<json->length && json->data[p]>='0' && json->data[p]<='9')p++;
+            value->data=json->data+start;value->length=p-start;
         }else if(p+4<json->length && !memcmp(json->data+p,"true",4) &&
                  strchr(" \t\r\n,}",json->data[p+4]))*boolean=1;
     }
@@ -78,6 +113,62 @@ static int bookmark_series_available(const struct BookmarkText *json)
     }
     return number>=0x20000000u && number<0x40000000u;
 }
+static int series_watch_available(const struct BookmarkText *json)
+{
+    struct BookmarkText groups={0};int ignored;
+    if(!bookmark_series_available(json) ||
+       !bookmark_field(json,"broadbandOfferGroupForCollectionId",&groups,&ignored) ||
+       !groups.data || groups.length<2 || groups.data[0]!='[')return 0;
+    for(int p=1;p<groups.length-1;){
+        while(p<groups.length-1 && strchr(" \t\r\n,",groups.data[p]))p++;
+        if(p>=groups.length-1)break;
+        struct BookmarkText group={0},count={0},example={0},kind={0},episode={0},asset={0},id={0},offer={0};
+        int positive=0,is_episode=0;
+        if(groups.data[p]!='{' || !(p=bookmark_container(&groups,p,&group)))return 0;
+        if(!bookmark_field(&group,"count",&count,&ignored) || !count.data || count.length>6)continue;
+        for(int n=0;n<count.length;n++){
+            if(count.data[n]<'0' || count.data[n]>'9'){positive=0;break;}
+            positive=positive*10+count.data[n]-'0';
+        }
+        if(!positive || !bookmark_field(&group,"example",&example,&ignored) || !example.data || example.data[0]!='{' ||
+           !bookmark_field(&example,"transportType",&kind,&ignored) || !bookmark_text_is(&kind,"ipVod") ||
+           !bookmark_field(&example,"isEpisode",&episode,&is_episode) || !is_episode || episode.data ||
+           !bookmark_field(&example,"offerId",&offer,&ignored) || offer.length<9 ||
+           memcmp(offer.data,"tivo:of.",8) ||
+           !bookmark_field(&example,"assetForAssetId",&asset,&ignored) || !asset.data || asset.data[0]!='{' ||
+           !bookmark_field(&asset,"assetId",&id,&ignored) || id.length!=offer.length ||
+           memcmp(id.data,"tivo:as.",8) || memcmp(id.data+8,offer.data+8,(size_t)id.length-8))continue;
+        /* The episode must retain the local catalog's owned media identity. */
+        char number[11];
+        if(offer.length-8>10)continue;
+        memcpy(number,offer.data+8,(size_t)offer.length-8);number[offer.length-8]=0;
+        uint32_t n=0;int valid=1;
+        for(int i=0;number[i];i++){
+            unsigned digit=(unsigned)(number[i]-'0');
+            if(digit>9 || n>214748364u){valid=0;break;}n=n*10+digit;
+        }
+        if(valid && n>=0x20000000u && n<0x40000000u)return 1;
+    }
+    return 0;
+}
+static int add_series_watch_now(void *delegate,void **data,const struct BookmarkText *json)
+{
+    static __thread int active;
+    if(active || !series_watch_available(json))return 0;
+    void *builder=NULL,*callbacks=NULL,*tsm=NULL,*program=NULL,*unused=NULL;
+    ((void (*)(void **,void *))bookmark_method(delegate,156))(&builder,delegate);
+    ((void (*)(void **,void *))bookmark_method(delegate,152))(&callbacks,delegate);
+    ((void (*)(void **,void *))FW_ADDRESS(0x31c8b58))(&tsm,delegate);
+    if(!builder || !callbacks || !tsm)return 0;
+    /* SeriesMenuDelegate is only 0x38 bytes. The Program builder writes past
+     * that size, so construct its real original class instead of casting. */
+    ((void (*)(void **,void **,void **,void **))FW_ADDRESS(0x30a3f14))(&program,&builder,&callbacks,&tsm);
+    if(!program)return 0;
+    active=1;
+    ((void (*)(void **,void *,void **))bookmark_method(program,284))(&unused,program,data);
+    active=0;
+    return 1;
+}
 static int add_series_bookmark(void *delegate,void **data)
 {
     if(!delegate || !data || !*data)return 0;
@@ -89,6 +180,7 @@ static int add_series_bookmark(void *delegate,void **data)
     struct BookmarkText json={0};
     ((void (*)(struct BookmarkText *,void **,int))FW_ADDRESS(0x251d848))(&json,&trio,0);
     if(!bookmark_series_available(&json))return 0;
+    add_series_watch_now(delegate,data,&json);
     void *fields=((void **)collection)[5],*value=NULL,*id=NULL;
     if(!fields)return 0;
     ((void (*)(void **,void *,int))bookmark_method(fields,156))(&value,fields,223);
@@ -126,6 +218,9 @@ __attribute__((constructor)) static void install_series_bookmark(void)
     if(!getenv("OPENTE3_LINUX_USER") ||
        (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6applib7actions22SeriesMenuDelegate_obj5__newEN2hx9ObjectPtrINS2_16IMenuBuilder_objEEENS5_INS2_21IActionsCallbacks_objEEENS5_INS1_6shared20ITaskSharedModel_objEEE")!=0x3036b68 ||
        (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6applib7actions31BaseFindActionsMenuDelegate_obj16menuAddToMyShowsEN2hx9ObjectPtrINS0_4core4trio18ContentLocator_objEEE")!=0x31c9404 ||
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6applib7actions23ProgramMenuDelegate_obj5__newEN2hx9ObjectPtrINS2_16IMenuBuilder_objEEENS5_INS2_21IActionsCallbacks_objEEENS5_INS1_6shared20ITaskSharedModel_objEEE")!=0x30a3f14 ||
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6applib7actions23ProgramMenuDelegate_obj15addWatchNowMenuEN2hx9ObjectPtrINS2_20IProgramMenuData_objEEE")!=0x30a41dc ||
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6applib7actions31BaseFindActionsMenuDelegate_obj7get_tsmEv")!=0x31c8b58 ||
        (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo4core4trio18ContentLocator_obj6createEN2hx9ObjectPtrINS2_6Id_objEEES7_")!=0x243b5c4 ||
        (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo4core4trio14TrioObject_obj9serializeEN2hx9ObjectPtrINS2_15ITrioObject_objEEEi")!=0x251d848 ||
        *(uintptr_t *)0x4a4c15c!=0x31ca93c ||

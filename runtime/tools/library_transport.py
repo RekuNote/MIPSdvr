@@ -60,4 +60,5 @@ def disc_url(client,identity,source,start_ms,subtitle_choice):
     if audio is not None and type(audio.get('Index')) is int and audio['Index']>=0:query['audioStreamIndex']=audio['Index']
     # Authentication is supplied separately by LibraryStream, from this exact
     # already-permitted client. No remote path, token query or fallback server.
-    return client.url.rstrip('/')+'/Videos/'+identity+'/stream.ts?'+urlencode(query)
+    from media_server_http import request_url
+    return request_url(client,'Videos/'+identity+'/stream.ts',**query)

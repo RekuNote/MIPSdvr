@@ -38,7 +38,8 @@ def _fetch(client, item_id, path):
         same_channel = False
     if same_channel and path.is_file() and time.time() - path.stat().st_mtime < MAX_AGE:
         return True
-    request = Request(f'{client.url}/Items/{item_id}/Images/Primary?maxHeight=96&format=Png')
+    from media_server_http import request_url
+    request = Request(request_url(client,f'Items/{item_id}/Images/Primary',maxHeight=96,format='Png'))
     request.add_unredirected_header('Authorization', client.authorization)
     try:
         with urlopen(request, timeout=8) as response:

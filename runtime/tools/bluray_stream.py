@@ -87,7 +87,10 @@ class _Ranges:
         if not re.fullmatch(r'[0-9a-fA-F]{32}',identity) or not re.fullmatch(r'[0-9a-fA-F]{32}',str(source.get('Id',''))):_fail('disc_identity_invalid')
         size=source.get('Size')
         if type(size)is not int or size<=0 or size%2048 or size>2147483647*2048:_fail('disc_size_invalid')
-        self.parsed=parsed;self.path=parsed.path.rstrip('/')+'/Videos/'+identity+'/stream?'+urlencode({'static':'true','mediaSourceId':source['Id']})
+        from media_server_http import request_url
+        address=urlsplit(request_url(client,'Videos/'+identity+'/stream',static='true',mediaSourceId=source['Id']))
+        if (address.scheme,address.hostname,address.port)!=(parsed.scheme,parsed.hostname,parsed.port):_fail('disc_origin_invalid')
+        self.parsed=parsed;self.path=address.path+('?' + address.query if address.query else '')
         self.authorization=str(client.authorization);self.agent=user_agent();self.size=size;self.key=_source_key(client,identity,source);self.clock=clock
         self.started=clock();self.phase='index';self.closed=threading.Event();self.lock=threading.RLock();self.entries=collections.OrderedDict();self.pending_index=collections.OrderedDict()
         self.jobs=queue.PriorityQueue(maxsize=4);self.sequence=0;self.connections=set();self.responses=set();self.etag=_index_validator(self.key);self.index_gets=0;self.index_bytes=0;self.index_cache_hit=False

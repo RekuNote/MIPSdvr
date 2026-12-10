@@ -7,7 +7,7 @@ build['source_snapshot_hashes']=build.get('source_snapshot_hashes',build['source
 build['source_hashes']={path.relative_to(source_root/'project').as_posix():hashlib.sha256(path.read_bytes()).hexdigest()
     for path in (source_root/'project').rglob('*')
     if path.is_file() and '__pycache__' not in path.parts and path.suffix!='.pyc'
-    and path.relative_to(source_root/'project').as_posix()!='resources/version.json'}
+    and path.relative_to(source_root/'project').as_posix() not in ('resources/version.json','vc140.pdb')}
 fingerprint=hashlib.sha256()
 for name,digest in sorted(build['source_hashes'].items()):fingerprint.update((name+' '+digest+'\n').encode())
 # Installer-only repairs also need a distinct, reproducible release identity.
@@ -29,6 +29,7 @@ desktop=root.parent/'desktop'
 desktop_inputs=set()
 for pattern in ('*.cs','*.xaml','*.csproj','app.manifest'):
     desktop_inputs.update(desktop.glob(pattern))
+desktop_inputs.update((desktop/'PcLibraries').rglob('*.cs'))
 desktop_inputs.update((desktop/'assets/icons').glob('*.svg'))
 build['desktop_source_hashes']={'../desktop/'+path.relative_to(desktop).as_posix():hashlib.sha256(path.read_bytes()).hexdigest()
     for path in sorted(desktop_inputs) if path.is_file()}
@@ -73,6 +74,7 @@ def ensure_application_parents(archive,name):
 # rather than retaining two complete compressed copies during preparation.
 with app,tarfile.open(fileobj=app,mode='r|gz') as src,tarfile.open(p/'application.tar.gz','w:gz',compresslevel=1) as dst:
     for info in src:
+        if info.name=='project/vc140.pdb':continue
         if not info.isfile() and not info.isdir() and not info.issym():continue
         name=info.name.rstrip('/')
         # Source overrides must not inherit a snapshot's stale bytecode,
@@ -88,7 +90,7 @@ with app,tarfile.open(fileobj=app,mode='r|gz') as src,tarfile.open(p/'applicatio
         seen.add(info.name.rstrip('/'))
     for path in sorted((source_root/'project').rglob('*')):
         name=path.relative_to(source_root).as_posix()
-        if name in seen or not path.is_file() or '__pycache__' in path.parts or path.suffix=='.pyc':continue
+        if name in seen or name=='project/vc140.pdb' or not path.is_file() or '__pycache__' in path.parts or path.suffix=='.pyc':continue
         ensure_application_parents(dst,name)
         data=path.read_bytes();info=tarfile.TarInfo(name);info.size=len(data);info.mode=0o755 if path.suffix=='.sh' else 0o644
         dst.addfile(info,io.BytesIO(data))

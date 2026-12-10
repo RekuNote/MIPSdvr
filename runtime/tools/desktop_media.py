@@ -345,7 +345,8 @@ class Media:
         art_id=item.get('SeriesId') if item.get('SeriesPrimaryImageTag') else item.get('_downloaded_from') or item['Id']
         art_id=uuid.UUID(art_id).hex
         for image in ('Primary','Thumb','Backdrop'):
-            request=Request(client.url+'/Items/'+art_id+'/Images/'+image+'?'+urlencode({'maxWidth':640,'quality':90}))
+            from media_server_http import request_url
+            request=Request(request_url(client,'Items/'+art_id+'/Images/'+image,maxWidth=640,quality=90))
             request.add_header('User-Agent',user_agent())
             request.add_unredirected_header('Authorization',client.authorization)
             try:
@@ -369,11 +370,11 @@ class Media:
                     if remote:candidates.append(Request(remote.split(':',1)[1],headers={'User-Agent':'MIPSdvr artwork'}))
                 except (OSError,ValueError):pass
                 owner=source.client_for(verified['Id'])
-                request=Request(owner.url+'/Items/'+uuid.UUID(verified['Id']).hex+'/Images/Primary?'+urlencode({'maxWidth':960,'quality':90}))
+                request=Request(request_url(owner,'Items/'+uuid.UUID(verified['Id']).hex+'/Images/Primary',maxWidth=960,quality=90))
                 request.add_header('User-Agent',user_agent())
                 request.add_unredirected_header('Authorization',owner.authorization);candidates.append(request)
             if item.get('ChannelId'):
-                request=Request(client.url+'/Items/'+uuid.UUID(item['ChannelId']).hex+'/Images/Primary?'+urlencode({'maxWidth':640,'quality':90}))
+                request=Request(request_url(client,'Items/'+uuid.UUID(item['ChannelId']).hex+'/Images/Primary',maxWidth=640,quality=90))
                 request.add_header('User-Agent',user_agent())
                 request.add_unredirected_header('Authorization',client.authorization);candidates.append(request)
             for request in candidates:
@@ -391,7 +392,7 @@ class Media:
             # from the recording when Jellyfin has no cover image.
             from media_thumbnail import thumbnail
             try:
-                frame=thumbnail({'source':client.url+'/Videos/'+uuid.UUID(item['Id']).hex+'/stream?static=true',
+                frame=thumbnail({'source':request_url(client,'Videos/'+uuid.UUID(item['Id']).hex+'/stream',static='true'),
                                  'authorization':client.authorization})
                 return crop_4x3(frame,title),'image/jpeg'
             except (OSError,ValueError):pass
@@ -422,7 +423,8 @@ class Media:
         if local:return local.open('rb'),local.stat().st_size,'video/mp2t'
         policy=client.get('Users/'+client.user_id).get('Policy',{})
         if policy.get('IsDisabled') or policy.get('EnableContentDownloading') is False:raise PermissionError('Transfers are disabled for this account')
-        request=Request(client.url+'/Videos/'+uuid.UUID(item['Id']).hex+'/stream?static=true')
+        from media_server_http import request_url
+        request=Request(request_url(client,'Videos/'+uuid.UUID(item['Id']).hex+'/stream',static='true'))
         request.add_header('User-Agent',user_agent())
         request.add_unredirected_header('Authorization',client.authorization)
         response=urlopen(request,timeout=20)

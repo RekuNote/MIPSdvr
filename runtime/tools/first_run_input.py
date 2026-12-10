@@ -17,7 +17,8 @@ class Input:
         # Live setup uses the original on-screen keyboard. SELECT must act on
         # its highlighted character or Continue button, never submit a field
         # merely because it is editable. Installed setup keeps its old route.
-        return os.environ.get('OPENTIVO_LIVE_INSTALLER')=='1'
+        state=self.status()
+        return os.environ.get('OPENTIVO_LIVE_INSTALLER')=='1' or bool(state and state.get('native_list'))
     def keypress(self,key,remote,repeated=False):
         if key in (13,1073741912):
             if self.native_selection():remote.put('SELECT',repeated=repeated)

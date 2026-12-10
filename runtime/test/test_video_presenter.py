@@ -198,7 +198,7 @@ class DecoderTests(unittest.TestCase):
                                video_codec=5, paused=paused, speed=1., clock_serial=0,
                                frame_steps=0, presented_frames=1 if paused else 0,
                                audio_discard_before=None, trick_mode=trick, trick_rate=1000,
-                               origin_pts=None, origin_wall=None, frame_interval=1/24).items():
+                               origin_pts=None, origin_wall=None, frame_interval=1/24,decode_epoch=0).items():
             setattr(pump, key, value)
         pump.metrics = dict(video_frames=0, audio_frames=0, video_packets=0, audio_packets=0)
         pump.input = SimpleNamespace(ended=False, size=0, end=lambda: setattr(pump.input, 'ended', True))
@@ -231,7 +231,7 @@ class DecoderTests(unittest.TestCase):
         def sound(value, *args):
             observed.append((time.monotonic(), pump.pace(value.time, audio=True)))
         pump.sound = sound
-        start = time.monotonic();pump.decode()
+        start = time.monotonic();pump.decode(pump.input,pump.decode_epoch,pump.video_presenter)
         self.assertEqual(len(observed), 1)
         self.assertLess(observed[0][0]-start, .25)
         self.assertTrue(observed[0][1])
@@ -246,7 +246,7 @@ class DecoderTests(unittest.TestCase):
         pump = self.create([FakeVideo(0), FakeAudio(0), FakeVideo(1/24)], paused=True)
         audio_seen = threading.Event()
         pump.sound = lambda *args: audio_seen.set()
-        worker = threading.Thread(target=pump.decode)
+        worker = threading.Thread(target=pump.decode,args=(pump.input,pump.decode_epoch,pump.video_presenter))
         worker.start();self.addCleanup(worker.join, 1)
         self.assertTrue(audio_seen.wait(.5))
         self.assertFalse(pump.input.ended)
@@ -301,7 +301,7 @@ class DecoderTests(unittest.TestCase):
 
     def test_selected_picture_reverse_does_not_prefetch_trick_frames(self):
         pump=self.create([FakeVideo(10), FakeVideo(9), FakeVideo(8)], trick=2)
-        pump.decode()
+        pump.decode(pump.input,pump.decode_epoch,pump.video_presenter)
         self.assertEqual([row[0] for row in pump.publications], [10,9,8])
         self.assertEqual(pump.video_presenter.snapshot()['peak_frames'], 0)
         self.assertNotIn('clock_resyncs', pump.metrics)
@@ -309,7 +309,7 @@ class DecoderTests(unittest.TestCase):
     def test_close_wakes_full_decode_queue_and_paused_presentation_with_bounded_join(self):
         pump=self.create([FakeVideo(n/24) for n in range(100)], paused=True)
         pump.sound=lambda *args: None
-        decoder=threading.Thread(target=pump.decode)
+        decoder=threading.Thread(target=pump.decode,args=(pump.input,pump.decode_epoch,pump.video_presenter))
         decoder.start();self.addCleanup(decoder.join, 1)
         deadline=time.monotonic()+.5
         while pump.video_presenter.snapshot()['retained_frames']<32 and time.monotonic()<deadline:time.sleep(.002)
@@ -329,8 +329,8 @@ class DecoderTests(unittest.TestCase):
         pcm=bytes(range(192))*10
         output=SimpleNamespace(time=2., samples=480, planes=[pcm])
         resampler=SimpleNamespace(resample=lambda value: [output])
-        pump.sound(FakeAudio(2.), resampler, 257)
-        self.assertEqual(pump.audio_queue.get_nowait(), (2., pcm, 257))
+        pump.sound(FakeAudio(2.), resampler, 257,pump.decode_epoch)
+        self.assertEqual(pump.audio_queue.get_nowait(), (2., pcm, 257,pump.decode_epoch))
         self.assertAlmostEqual(pump.next_audio_stamp, 2.01)
         self.assertEqual(pump.metrics['audio_resampled_samples'], 480)
 
