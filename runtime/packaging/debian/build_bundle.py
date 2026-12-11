@@ -5,10 +5,10 @@ import io
 import json
 import os
 import shutil
-import sqlite3
 import stat
 import tarfile
 from pathlib import Path
+from factory_seed import create_empty_overlay, validate_factory_seed
 
 BASE=Path('D:/OpenTE3-Translation')
 ROOT=BASE/'project'
@@ -34,6 +34,10 @@ def cpio_file(name,content,mode=0o100644):
 
 def build():
     STAGE.mkdir(exist_ok=True)
+    # A working overlay contains channels, EPG and other owner state. Factory
+    # media starts empty and uses only an independently inspected clean seed.
+    create_empty_overlay(STAGE/'storage/premiere-overlay.sqlite3')
+    validate_factory_seed(STAGE)
     with tarfile.open(STAGE/'application.tar.gz','w:gz',compresslevel=1) as archive:
         def include(info):
             if '__pycache__' in info.name or info.name.endswith(('.pyc','.log','.i64','.idb')):return None
@@ -51,9 +55,6 @@ def build():
     copy_adapters(BASE/'adapters',STAGE/'adapters')
     for name in ('x86_64','python'):
         shutil.copytree(BASE/'toolchain'/name,STAGE/'toolchain'/name,dirs_exist_ok=True)
-    (STAGE/'storage').mkdir(exist_ok=True)
-    with sqlite3.connect((BASE/'storage/premiere-overlay.sqlite3').as_uri()+'?mode=ro',uri=True) as source:
-        with sqlite3.connect(STAGE/'storage/premiere-overlay.sqlite3') as output:source.backup(output)
     digest=hashlib.file_digest((ROOT/'research/extracted/root/tvbin/tivoapp').open('rb'),'sha256').hexdigest()
     (STAGE/'firmware-manifest.json').write_text(json.dumps({'tivoapp_sha256':digest},indent=2))
     preseed=(STAGE/'preseed.cfg').read_bytes()
@@ -78,7 +79,7 @@ The desktop OpenTE3 Settings.ini controls autoboot, fullscreen and audio.
 Enable autoboot then reboot for automatic login and fullscreen OpenTiVo.
 SSH is off until you set ssh = true under [remote] in Settings.ini and restart.
 ''')
-    files=[STAGE/name for name in ('application.tar.gz','runtime.ext4.gz','premiere.vhd.gz','data-manifest.json',
+    files=[STAGE/name for name in ('application.tar.gz','runtime.ext4.gz','premiere.vhd.gz','data-manifest.json','factory-clean.json',
         'firmware-manifest.json','install.sh','install-target.sh','install-dependencies.sh','preseed.cfg','boot-menu.cfg','README.txt')]
     for name in ('adapters','toolchain','storage'):files.extend(p for p in (STAGE/name).rglob('*') if p.is_file())
     lines=[]

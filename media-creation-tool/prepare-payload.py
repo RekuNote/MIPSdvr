@@ -2,6 +2,20 @@ from pathlib import Path,PurePosixPath
 import tarfile,hashlib,json,io,shutil,subprocess,sys
 root=Path(__file__).resolve().parent;p=root/'payload'
 source_root=root/'runtime-source'
+# Factory images are inputs, never a snapshot of a working device. Reject
+# contaminated or uninspected seeds before changing versions or signing.
+sys.path.insert(0,str(source_root/'project/packaging/debian'))
+from factory_seed import validate_factory_seed
+validate_factory_seed(p)
+factory_manifest=json.loads((p/'factory-clean.json').read_text(encoding='utf-8'))
+base=json.loads((p/'data-manifest.json').read_text(encoding='utf-8'))
+runtime_seed=factory_manifest['runtime']
+if any(base['runtime.ext4'].get(key)!=value for key,value in {
+        'file':runtime_seed['file'],'sha256':runtime_seed['source_sha256'],
+        'source_bytes':runtime_seed['source_bytes']}.items()):
+    raise ValueError('Runtime deployment manifest differs from the inspected factory seed')
+if base['runtime.ext4'].get('compressed_bytes',(p/runtime_seed['file']).stat().st_size)!=(p/runtime_seed['file']).stat().st_size:
+    raise ValueError('Runtime deployment compressed size differs from the factory seed')
 build=json.loads((p/'build.json').read_text(encoding='utf-8'))
 build['source_snapshot_hashes']=build.get('source_snapshot_hashes',build['source_hashes'].copy())
 build['source_hashes']={path.relative_to(source_root/'project').as_posix():hashlib.sha256(path.read_bytes()).hexdigest()
@@ -104,7 +118,6 @@ if (root/'installer/boot-splash.png').is_file():shutil.copyfile(root/'installer/
 else:(p/'boot-splash.png').unlink(missing_ok=True)
 # Public releases must never authorize anyone's SSH key (Release54).
 (p/'opente3-client.pub').unlink(missing_ok=True)
-base=json.loads(Path('D:/OpenTE3-Translation/debian-deploy/data-manifest.json').read_text())
 # The preserved clean filesystem contains this exact original tivoapp. Current
 # host application/adapters come from the live laptop snapshot, not that seed.
 build['clean_runtime_seed']=base['runtime.ext4']
