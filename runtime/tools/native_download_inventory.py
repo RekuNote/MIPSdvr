@@ -1,11 +1,12 @@
 """Merge verified copies and explicit bookmarks into native My Shows queries.
 
 Native recordings, folders and filters remain original Mind objects. Only
-completed local copies and user-selected bookmarks are supplied here. No
-library inventory or automatic library-to-My-Shows import runs.
+verified local copies, managed torrent completions and user-selected bookmarks
+are supplied here. The general library never supplies this inventory.
 """
 from copy import deepcopy
 from datetime import datetime,timezone
+import json
 import math
 import re
 import threading
@@ -13,14 +14,72 @@ import time
 import uuid
 
 from native_genres import owned_category_ids,programme_labels
+from torrent_media import owned as torrent_owned
 
 MAX_PREFIX=4096
 MAX_LOCAL=512
 FILTER_KINDS=frozenset(('category','episodicShows','suggestions','goingAwaySoon','partiallyViewed','videoProviders','otherBodies'))
 
 
+def write_bookmark_previews(rows,directory=None):
+    """Give the original collection image factory only explicitly saved art.
+
+    MyShowsItem's native image helper uses its folder flag, so series bookmarks
+    otherwise select the filmstrip placeholder. These collection-only receipts
+    contain no recording/provider identities and use the existing preview mount.
+    """
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    import os,tempfile
+    if directory is None:
+        from setup_linux_translation import data_root
+        directory=data_root()/'jellyfin/native-myshows-previews'
+    directory=Path(directory)
+    try:
+        directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+        keep=set()
+        for n,row in list(rows.items())[:MAX_LOCAL]:
+            identity=f'tivo:cl.{n}'
+            collection=row.get('collectionForCollectionId') or {}
+            if not 0x20000000<=n<0x40000000 or row.get('myShowsItemId')!=identity or row.get('collectionType')!='series' or collection.get('collectionId')!=identity:continue
+            images=[]
+            for picture in values(collection.get('image'))[:8]:
+                if not isinstance(picture,dict):continue
+                url=picture.get('imageUrl','')
+                try:
+                    parsed=urlsplit(url);port=parsed.port
+                except ValueError:continue
+                if parsed.scheme!='http' or parsed.hostname not in ('10.0.2.2','127.0.0.1') or port!=11405 or not parsed.path.startswith('/art/') or parsed.username or parsed.password or parsed.fragment:continue
+                if picture.get('imageType') not in ('showcaseBanner','tvShowSeriesLogo','moviePoster'):continue
+                images.append({key:picture[key] for key in ('type','imageType','imageUrl','width','height') if key in picture})
+            if not images:continue
+            preview=dict(type='collection',collectionId=identity,collectionType='series',
+                         title=collection.get('title') or row.get('title',''),image=images)
+            raw=json.dumps(preview,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+            if len(raw)>32768:continue
+            name=f'{n}.bookmark.json';target=directory/name;keep.add(name)
+            if target.is_symlink():continue
+            if target.exists() and target.read_bytes()==raw:continue
+            with tempfile.NamedTemporaryFile(prefix='.bookmark-',dir=directory,delete=False) as output:
+                pending=Path(output.name);output.write(raw)
+            try:
+                pending.chmod(0o600);os.replace(pending,target)
+            finally:pending.unlink(missing_ok=True)
+        for target in directory.glob('*.bookmark.json'):
+            if target.name not in keep and not target.is_symlink():target.unlink()
+    except (OSError,ValueError,TypeError):
+        pass # Presentation availability must never discard saved titles.
+
+
 def values(value):
     return value if isinstance(value,list) else [] if value is None else [value]
+
+
+def media_key(item):
+    identity=item.get('_downloaded_from') or item.get('Id')
+    try:identity=uuid.UUID(identity).hex
+    except (ValueError,TypeError,AttributeError):pass
+    return item.get('_server',''),identity
 
 
 def number(value):
@@ -86,6 +145,7 @@ class NativeDownloads:
         self.lock=threading.RLock()
         self.snapshot=(frozenset(),{},frozenset())
         self.bookmarks={}
+        self.bookmark_counts={}
         self.filter_snapshot=(0,{})
         self.category_ids=owned_category_ids
 
@@ -96,10 +156,17 @@ class NativeDownloads:
     @property
     def owned(self):return self.snapshot[2]
 
-    @staticmethod
-    def _disk_items():
+    def _disk_items(self):
         from jellyfin_downloads import Downloads
-        return Downloads().items()
+        rows=Downloads().items()
+        torrents=getattr(self.provider,'torrents',None)
+        if callable(torrents):
+            try:rows.extend(item for item in torrents().finished_items() if torrent_owned(item))
+            except (OSError,ValueError,KeyError,TypeError):pass
+        unique={}
+        for item in rows:
+            if isinstance(item,dict):unique.setdefault(media_key(item),item)
+        return list(unique.values())[:MAX_LOCAL]
 
     def refresh(self):
         # This method runs only inside adapter.reply's worker thread. Never
@@ -107,8 +174,14 @@ class NativeDownloads:
         with self.lock:return self._refresh()
 
     def _refresh(self):
-        rows=[item for item in self.items()[:MAX_LOCAL] if item.get('_local_download') and
+        rows=[item for item in self.items() if isinstance(item,dict) and
+              (item.get('_local_download') or torrent_owned(item)) and
               item.get('Type') in ('Movie','Episode','Video','Recording')]
+        # Keep the saved copy and exact Jellyfin identities stable. Never
+        # merge unrelated editions merely because their display titles match.
+        unique={}
+        for item in rows:unique.setdefault(media_key(item),item)
+        rows=list(unique.values())[:MAX_LOCAL]
         leaves=[];groups={}
         for item in rows:
             n=self.provider.remember(item);leaves.append(n)
@@ -131,6 +204,7 @@ class NativeDownloads:
         self.snapshot=(frozenset(leaves),{n:tuple(children) for n,children in folders.items()},
                        frozenset(leaves)|frozenset(folders))
         self.bookmarks=self._saved_bookmarks()
+        self._publish_preview_counts()
         return leaves
 
     def _saved_bookmarks(self):
@@ -139,9 +213,11 @@ class NativeDownloads:
         Run in the reply worker, not claims()/the socket reader. A removed or
         unavailable saved title must not discard other bookmarks or recordings.
         """
+        self.bookmark_counts={}
         catalog=getattr(self.provider,'on_demand',None)
         records=getattr(catalog,'bookmarks',{})
-        if not isinstance(records,dict) or not records:return {}
+        if not isinstance(records,dict) or not records:
+            write_bookmark_previews({});return {}
         from jellyfin_myshows_display import bookmark_row
         result={}
         for key,record in list(records.items())[:MAX_LOCAL]:
@@ -153,8 +229,61 @@ class NativeDownloads:
                 if item['Type']=='Series':record.pop('contentId',None)
                 maker=getattr(catalog,'bookmark_item',None)
                 result[n]=bookmark_row(maker(n,'-') if maker else bookmark_projection(n,item,record,'-'))
+                if item['Type']=='Series':
+                    from native_preview_counts import available_episodes
+                    self.bookmark_counts[n]=available_episodes(catalog,item)
             except (OSError,ValueError,KeyError,TypeError):continue
+        write_bookmark_previews(result)
         return result
+
+    def _publish_preview_counts(self):
+        from native_preview_counts import write_counts
+        from myshows_metadata import _hd
+        catalog=getattr(self.provider,'on_demand',None)
+        items=getattr(catalog,'items',{})
+        for n,(available,hd) in self.bookmark_counts.items():write_counts(n,(0,available,hd))
+        # The existing inventory already displays the local folder instead
+        # of its saved row when account + SeriesId are identical. Supply its
+        # split summary without changing that choice, IDs or title [count].
+        for folder,children in self.groups.items():
+            item=self.provider.records[folder]
+            matches=[n for n in self.bookmark_counts if media_key(items.get(n,{}))==media_key(item)]
+            if len(matches)!=1:continue
+            available,vod_hd=self.bookmark_counts[matches[0]]
+            known=[_hd(self.provider.records[n]) for n in children]
+            hd=sum(value is True for value in known)+vod_hd if vod_hd>=0 and all(type(value) is bool for value in known) else -1
+            write_counts(folder,(len(children),available,hd))
+
+    def native_preview_counts(self,item,metadata,owner,hd=-1):
+        """Describe one original DVR folder only with an exact saved work."""
+        if not item.get('isFolder') or item.get('collectionType')!='series' or not metadata:return None
+        recordings=item.get('count')
+        if type(recordings) is not int or not 0<recordings<=100000:return None
+        ids={str(key).casefold():str(value).casefold() for key,value in metadata.get('ProviderIds',{}).items() if value}
+        if not ids:return None
+        from jellyfin_library_cache import account_key
+        try:account=account_key(owner.client)
+        except (AttributeError,TypeError,ValueError):return None
+        catalog=getattr(self.provider,'on_demand',None);source=getattr(catalog,'source',None)
+        matches=[]
+        with self.lock:known_counts=dict(self.bookmark_counts)
+        for n in known_counts:
+            saved=getattr(catalog,'items',{}).get(n,{})
+            if saved.get('Type')!='Series' or str(n) not in getattr(catalog,'bookmarks',{}):continue
+            saved_ids={str(key).casefold():str(value).casefold() for key,value in saved.get('ProviderIds',{}).items() if value}
+            common=ids.keys() & saved_ids.keys()
+            if not common or any(ids[key]!=saved_ids[key] for key in common):continue
+            provider=source
+            if hasattr(source,'sources'):
+                provider=dict(source.sources).get(saved.get('_server'))
+                if provider is None:provider=getattr(source,'owner',{}).get(saved.get('Id'))
+            try:
+                if provider is None or account_key(provider.client)!=account:continue
+            except (AttributeError,TypeError,ValueError):continue
+            matches.append(known_counts[n])
+        if len(matches)!=1:return None
+        available,vod_hd=matches[0]
+        return recordings,available,hd+vod_hd if hd>=0 and vod_hd>=0 else -1
 
     def bookmark(self,n,body_id):
         return {**self.bookmarks[n],'bodyId':body_id}
@@ -321,7 +450,15 @@ class NativeDownloads:
         specs=self._filter_specs(request)
         rows=[self.provider.item(n,body_id) for n in selected if self._matches_filters(n,specs)]
         if include and not parent and request['type']=='myShowsItemSearch':
-            rows.extend(self.bookmark(n,body_id) for n in self.bookmarks if self._matches_filters(n,specs))
+            # Keep saved locators and their IDs resolvable, but display a
+            # completed local copy once when it was also bookmarked earlier.
+            local={media_key(self.provider.records[n]) for n in self.leaves}
+            local.update(media_key({'_server':item.get('_server',''),'Id':item['SeriesId']}) for n in self.leaves
+                         if (item:=self.provider.records[n]).get('SeriesId'))
+            catalog=getattr(self.provider,'on_demand',None)
+            items=getattr(catalog,'items',{})
+            rows.extend(self.bookmark(n,body_id) for n in self.bookmarks
+                        if media_key(items.get(n,{})) not in local and self._matches_filters(n,specs))
         return rows
 
     def _explicit_reply(self,request,body_id,field,requested):

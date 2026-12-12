@@ -3,16 +3,15 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $j=Get-Content -LiteralPath $JobFile -Raw | ConvertFrom-Json
 $script:ReplaceInstaller=$false
+. (Join-Path $PSScriptRoot 'UsbSafety.ps1')
 function Status([string]$s) { [IO.File]::WriteAllText($j.Progress,$s) }
 function Assert-Identity {
- $d=Get-Disk -Number $j.Target.DiskNumber
- if($d.BusType -ne 'USB' -or $d.IsBoot -or $d.IsSystem -or $d.IsOffline -or $d.IsReadOnly -or -not $d.UniqueId -or ([string]$d.UniqueId -ne [string]$j.Target.UniqueId) -or ([string]$d.SerialNumber -ne [string]$j.Target.Serial)){throw 'USB drive identity changed or drive is protected. Refresh the destination list.'}
- return $d
+ return Assert-UsbTargetSafety $j @($j.Iso,$j.Image,$j.Payload,$j.Installer,$JobFile,$j.Progress,$j.Result)
 }
 function Hash([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Copy-Tree([string]$src,[string]$dst) {
  foreach($file in Get-ChildItem -LiteralPath $src -Recurse -Force -File) {
-  $rel=$file.FullName.Substring($src.TrimEnd('\').Length).TrimStart('\');$target=Join-Path $dst $rel
+  $target=Get-UsbCopyTarget $src $file.FullName $dst;$rel=$file.Name
   [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
   if($StageOnly -and $ResumeStage -and (Test-Path -LiteralPath $target) -and (Hash $target) -eq (Hash $file.FullName)){continue}
   if(Test-Path -LiteralPath $target){if(-not $script:ReplaceInstaller){throw "Destination already contains $rel"};(Get-Item -LiteralPath $target -Force).IsReadOnly=$false}
@@ -41,6 +40,7 @@ function Assert-BootHelpers([string]$Initrd,[long]$Offset,[byte[]]$Expected) {
 }
 $mounted=$false
 try {
+ if(-not $StageOnly){[void](Assert-Identity);if($j.PartitionMode){[void](Assert-UsbSelectedPartition $j)}}
  Status 'Checking installer files and TiVo image...'
  $build=Get-Content -LiteralPath (Join-Path $j.Payload 'build.json') -Raw | ConvertFrom-Json
  foreach($line in Get-Content -LiteralPath (Join-Path $j.Payload 'SHA256SUMS')) {
@@ -53,7 +53,7 @@ try {
  if(-not $already.Attached){Mount-DiskImage -ImagePath $j.Iso -Access ReadOnly | Out-Null;$mounted=$true}
  $isoVolume=Get-DiskImage -ImagePath $j.Iso | Get-Volume
  if(-not $isoVolume.DriveLetter){throw 'The ISO did not mount with a drive letter.'}
- $source="$($isoVolume.DriveLetter):\"
+ $source=Get-UsbDriveRoot $isoVolume.DriveLetter
  $packages=Join-Path $source 'live\filesystem.packages'
  if(-not (Test-Path -LiteralPath $packages) -or -not (Select-String -LiteralPath $packages -Pattern '^python3\.13\s' -Quiet)){
   throw 'Choose a Linux base Live 13 LXDE amd64 ISO with Python 3.13. This native installer requires that runtime.'
@@ -63,31 +63,16 @@ try {
  if(@($files | Where-Object {$_.Length -gt 4294967295}).Count){throw 'This ISO has a file larger than FAT32 supports.'}
  $required=[long](($files|Measure-Object Length -Sum).Sum)+[long]((Get-ChildItem -LiteralPath $j.Payload -Recurse -File|Measure-Object Length -Sum).Sum)+(Get-Item -LiteralPath $j.Image).Length+512MB
  if($StageOnly){
-  $root=[IO.Path]::GetFullPath($StageOnly)
+  $root=(Get-UsbLocalRoot $StageOnly).TrimEnd('\')
+  if($root.Length -le 2){throw 'Stage-only destination must be a directory below a drive root.'}
   if(Test-Path -LiteralPath $root){
    if(-not $ResumeStage -or -not(Test-Path -LiteralPath (Join-Path $root '.opentivo-stage'))){throw 'Stage-only destination must not exist, or have a stage marker for explicit resume.'}
    $script:ReplaceInstaller=$true
   }else{[void][IO.Directory]::CreateDirectory($root);[IO.File]::WriteAllText((Join-Path $root '.opentivo-stage'),'MIPSdvr directory staging only')}
  }else{
   $disk=Assert-Identity
-  # This user's data volume is never an eligible whole-drive target.
-  foreach($protectedPart in @(Get-Partition -DiskNumber $disk.Number)) {
-   if($protectedPart.DriveLetter){
-    $protectedVolume=[IO.DriveInfo]::new([string]$protectedPart.DriveLetter+':\')
-    if($protectedVolume.VolumeLabel -eq 'HomeworkForProbation' -and (-not $j.PartitionMode -or $protectedPart.PartitionNumber -eq $j.Target.PartitionNumber)){throw 'HomeworkForProbation is protected. Select only the existing Debian installer partition.'}
-   }
-  }
-  foreach($path in @($j.Iso,$j.Image,$j.Payload,$j.Installer,$JobFile)) {
-   $letter=[IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path)).Substring(0,1)
-   $sourceParts=@(Get-Partition -DriveLetter $letter -ErrorAction SilentlyContinue)
-   foreach($sp in $sourceParts){if($sp.DiskNumber -eq $disk.Number -and (-not $j.PartitionMode -or $sp.PartitionNumber -eq $j.Target.PartitionNumber)){throw 'The selected USB target contains an input file or this running tool.'}}
-  }
   if($j.PartitionMode){
-   $part=Get-Partition -DiskNumber $disk.Number -PartitionNumber $j.Target.PartitionNumber
-   if(-not $part.DriveLetter -or $part.IsBoot -or $part.IsSystem){throw 'Unsafe target partition'}
-   $v=Get-Volume -DriveLetter $part.DriveLetter
-   if($v.FileSystem -ne 'FAT32' -or [string]$part.Guid -ne [string]$j.Target.VolumeId -or $v.FileSystemLabel -eq 'HomeworkForProbation'){throw 'The selected FAT32 partition identity changed or is protected'}
-   $root="$($part.DriveLetter):\"
+   $state=Assert-UsbSelectedPartition $j;$part=$state.Partition;$v=$state.Volume;$root=$state.Root
    $occupied=@(Get-ChildItem -LiteralPath $root -Force | Where-Object {$_.Name -notin @('System Volume Information','$RECYCLE.BIN')})
    $oldBytes=0
    if($occupied.Count){
@@ -105,8 +90,17 @@ try {
    Initialize-Disk -Number $disk.Number -PartitionStyle MBR | Out-Null
    $part=New-Partition -DiskNumber $disk.Number -Size ([Math]::Min([long](30GB),[long]($disk.Size-8MB))) -AssignDriveLetter -IsActive
    $part | Format-Volume -FileSystem FAT32 -NewFileSystemLabel MIPSDVR -Confirm:$false | Out-Null
-   $root="$($part.DriveLetter):\"
+   # The object returned before formatting can still have a blank/NUL letter.
+   # Re-read the exact partition and verify its current letter/volume mapping.
+   $state=$null
+   for($attempt=0;$attempt -lt 20;$attempt++){
+    try{$state=Get-UsbPartitionState $disk.Number $part.PartitionNumber;break}catch{if($attempt -eq 19){throw};Start-Sleep -Milliseconds 250}
+   }
+   $root=$state.Root
   }
+  [void](Assert-Identity)
+  if($j.PartitionMode){$current=Assert-UsbSelectedPartition $j}else{$current=Get-UsbPartitionState $disk.Number $part.PartitionNumber}
+  if($current.Root -cne $root){throw 'The USB drive letter changed before copying. Refresh the destination list.'}
  }
  if($script:ReplaceInstaller){
   # Remove only the previous installer payload, inside the verified partition.

@@ -174,9 +174,9 @@ class LocalEnvironmentTests(unittest.TestCase):
     def test_local_fallback_remains_one_local_provider_without_primary_duplicate(self):
         import jellyfin_source
         config=self.config();connection=debian_config.connection_environment(config)
-        source=SimpleNamespace(enable_library_cache=lambda:None)
+        source=SimpleNamespace(client=Mock(),enable_library_cache=lambda:None)
         with patch.dict(os.environ,connection,clear=True),patch('debian_config.read_settings',return_value=config), \
-             patch('jellyfin_source.load_local_config'),patch('jellyfin_source.Jellyfin') as client, \
+             patch('jellyfin_source.load_local_config'),patch('jellyfin_source.Jellyfin',return_value=source.client) as client, \
              patch('jellyfin_source.ApiSource',return_value=source):
             result=jellyfin_source.configured_source('api')
         self.assertIs(result,source);self.assertEqual(result.provider_section,'jellyfin.local')

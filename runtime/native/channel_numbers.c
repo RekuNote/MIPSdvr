@@ -243,7 +243,11 @@ static void sort_surfer(void *self) {
 }
 static void surfer_obtain(void *self) {original_surfer_obtain(self);sort_surfer(self);}
 static void genre_obtain(void *self) {original_genre_obtain(self);sort_surfer(self);}
-static void virgin_obtain(void *self) {original_virgin_obtain(self);sort_surfer(self);}
+extern int opente3_channel_categories_obtain(void *) __attribute__((weak));
+static void virgin_obtain(void *self) {
+ if(!opente3_channel_categories_obtain || !opente3_channel_categories_obtain(self))original_virgin_obtain(self);
+ sort_surfer(self);
+}
 
 #ifndef OPENTE3_CHANNEL_NUMBERS_TEST
 static unsigned number_slots(uintptr_t target,uintptr_t replacement) {

@@ -82,10 +82,10 @@ class Viewer:
         self.screen.pack(fill='both', expand=True)
         bindings = {'Up': 'UP', 'Down': 'DOWN', 'Left': 'LEFT', 'Right': 'RIGHT',
                     'Return': 'SELECT', 'Escape': 'LEFT', 'BackSpace': 'LEFT',
-                    'Home': 'TIVO', 't': 'TIVO', 'm': 'NOWSHOWING', 'g': 'GUIDE',
+                    'Home': 'TIVO', 't': 'TIVO', 'm': 'NOWSHOWING', 'M': 'NOWSHOWING', 'g': 'GUIDE',
                     'Prior': 'CHANNELUP', 'Next': 'CHANNELDOWN'}
         for event, key in bindings.items():
-            self.root.bind(f'<{event}>', lambda e, k=key: self.key(k))
+            self.root.bind(f'<{event}>', lambda e, k=key: self.keyboard_key(e,k))
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.root.after(100, self.update)
         threading.Thread(target=self.work, args=(start,), daemon=True).start()
@@ -93,6 +93,14 @@ class Viewer:
         from firmware_audio import receive
         threading.Thread(target=receive, args=(self.closed, lambda message: self.events.put(('audio', message))),
                          daemon=True).start()
+
+    def keyboard_key(self,event,key):
+        if key=='NOWSHOWING':
+            # Native SiTextField input and any host editor keep ordinary M.
+            if event.widget.winfo_class().lower() in ('entry','tentry','text','spinbox','tspinbox'):return
+            from setup_linux_translation import data_root
+            if (data_root()/'first-run-active').is_file():return
+        self.key(key)
 
     def key(self, key):
         if self.session:

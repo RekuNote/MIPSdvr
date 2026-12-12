@@ -13,6 +13,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 with patch.dict(sys.modules,{'jellyfin_artwork':SimpleNamespace(shared_artwork=None)}):
     from jellyfin_ondemand import OnDemand
 from native_download_inventory import NativeDownloads,object_id
+from jellyfin_torrents import scoped as torrents_scoped
 
 
 class BookmarkLocators(unittest.TestCase):
@@ -205,8 +206,9 @@ class BookmarkLocators(unittest.TestCase):
         tools=Path(__file__).resolve().parents[1]/'tools'
         tree=ast.parse((tools/'jellyfin_mind.py').read_text())
         klass=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='JellyfinMind')
-        klass.body=[node for node in klass.body if isinstance(node,ast.FunctionDef) and node.name in ('handles','reply')]
-        namespace={'native_dvr':lambda:True}
+        klass.body=[node for node in klass.body if isinstance(node,ast.FunctionDef) and node.name in
+                    ('torrents','torrents_request','handles','reply')]
+        namespace={'native_dvr':lambda:True,'torrents_scoped':torrents_scoped}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[klass],type_ignores=[])),str(tools/'jellyfin_mind.py'),'exec'),namespace)
         provider=namespace['JellyfinMind']()
         provider.native_downloads=lambda:SimpleNamespace(claims=lambda *args:False)
@@ -229,8 +231,9 @@ class BookmarkLocators(unittest.TestCase):
         tools=Path(__file__).resolve().parents[1]/'tools'
         tree=ast.parse((tools/'jellyfin_mind.py').read_text())
         klass=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='JellyfinMind')
-        klass.body=[node for node in klass.body if isinstance(node,ast.FunctionDef) and node.name in ('handles','reply')]
-        namespace={'native_dvr':lambda:True}
+        klass.body=[node for node in klass.body if isinstance(node,ast.FunctionDef) and node.name in
+                    ('torrents','torrents_request','handles','reply')]
+        namespace={'native_dvr':lambda:True,'torrents_scoped':torrents_scoped}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[klass],type_ignores=[])),str(tools/'jellyfin_mind.py'),'exec'),namespace)
         provider=namespace['JellyfinMind']();provider.records={123:{}};provider.restore={}
         provider._numbers=lambda value:[int(str(entry).rsplit('.',1)[1]) for entry in (value if isinstance(value,list) else [value]) if entry]

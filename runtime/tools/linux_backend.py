@@ -22,6 +22,14 @@ STARTUP_EPG_SECONDS=120
 FRESH_OVERLAY_BYTES=256<<20   # a new TiVo database: every station is new
 
 
+def own_prepared_tree(folder,account):
+    """Own prepared files while tolerating vanished atomic cache temporaries."""
+    for owned in (folder,*folder.rglob('*')):
+        try:os.chown(owned,account.pw_uid,account.pw_gid,follow_symlinks=False)
+        except FileNotFoundError:
+            if owned==folder:raise
+
+
 def background(child):
     """Let live TV and the menus run before channel checks and guide imports."""
     try:os.setpriority(os.PRIO_PROCESS,child.pid,10)
@@ -136,6 +144,8 @@ class Backend:
         # Jellyfin channel logos for the guide (tools/channel_logos.py).
         try:
             from channel_logos import prepare as prepare_logos
+            from tvlist_channel_assets import promote_pending
+            promote_pending(self.data,entries)
             prepare_logos(self.data,source,entries)
         except Exception as error:  # never block startup on logos
             print(f'OPENTE3_CHANNEL_LOGOS_SKIPPED {type(error).__name__}: {error}',flush=True)
@@ -185,8 +195,7 @@ class Backend:
         # Host preparation runs with a private umask. The firmware reader
         # and host transports run as the selected desktop account.
         account=runtime_account()
-        for owned in (folder,*folder.rglob('*')):
-            os.chown(owned,account.pw_uid,account.pw_gid,follow_symlinks=False)
+        own_prepared_tree(folder,account)
         self.start_helpers()
         print('Prepared original guide channels:',len(entries),'new:',sum(tuple(e['number']) not in existing for e in entries),flush=True)
     def start_helpers(self):

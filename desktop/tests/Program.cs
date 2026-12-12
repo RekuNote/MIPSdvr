@@ -17,6 +17,8 @@ static class Tests
  public static async Task<int> Main(string[] args)
  {
   if(args.Length==4&&args[0]=="--serve-pc-fixture")return await PcFixtureHost.Run(args[1],args[2],args[3]);
+  if(args.Length==1&&args[0]=="--startup-only"){Console.WriteLine($"{DesktopStartupTests.Run()} Desktop startup checks passed; user startup settings were not changed.");return 0;}
+  if(args.Length==1&&args[0]=="--notifications-only"){Console.WriteLine($"{DesktopNotificationTests.Run()} notification/theme checks passed without windows or user settings changes.");return 0;}
   if(args.Length==1&&args[0]=="--discord-only"){Console.WriteLine($"{await DiscordPresenceTests.Run()} Discord checks passed using private fake IPC only.");return 0;}
   if(args.Length==1&&args[0]=="--remote-display-only"){Console.WriteLine($"{await RemoteDisplayTests.Run()} Remote Display checks passed without a device.");return 0;}
   if(args.Length==2&&args[0]=="--remote-display-smoke")return await RemoteDisplayTests.Smoke(args[1]);

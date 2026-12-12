@@ -2,11 +2,20 @@
  * All account entry remains in Netflix's own HTTPS form. */
 'use strict';
 let keyboard=null,originalInput=null,index=0,shift=false;
+const {ipcRenderer}=require('electron');
+function publishKeyboardFocus(){
+  const node=document.activeElement;
+  const editing=Boolean(keyboard||node?.isContentEditable||(node?.matches('input:not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]),textarea')&&!node.disabled&&!node.readOnly));
+  ipcRenderer.send('opentivo-text-entry',editing);
+}
+window.addEventListener('focusin',publishKeyboardFocus,true);
+window.addEventListener('focusout',()=>queueMicrotask(publishKeyboardFocus),true);
+window.addEventListener('DOMContentLoaded',publishKeyboardFocus);
 const letters='abcdefghijklmnopqrstuvwxyz0123456789@._-!#$%&*+=?/,:;'.split('').concat(['Shift','Space','Delete','Done']);
 function visible(node){const r=node.getBoundingClientRect();return r.width>4&&r.height>4&&r.bottom>0&&r.top<innerHeight&&getComputedStyle(node).visibility!=='hidden';}
 function candidates(){return [...document.querySelectorAll('a[href],button,input:not([type=hidden]),select,[tabindex],[role=button]')].filter(n=>visible(n)&&!n.disabled&&Number(n.getAttribute('tabindex')||0)>=0);}
 function focus(node){if(!node)return;node.focus({preventScroll:true});node.scrollIntoView({block:'nearest',inline:'nearest'});}
-function closeKeyboard(){keyboard?.remove();keyboard=null;focus(originalInput);originalInput=null;}
+function closeKeyboard(){keyboard?.remove();keyboard=null;focus(originalInput);originalInput=null;publishKeyboardFocus();}
 function drawKeyboard(){
   if(!keyboard)return;
   keyboard.querySelectorAll('button').forEach((button,n)=>{button.textContent=shift&&letters[n].length===1?letters[n].toUpperCase():letters[n];button.style.background=n===index?'#eef7fc':'#123e55';button.style.color=n===index?'#062335':'white';});
@@ -15,7 +24,7 @@ function openKeyboard(input){
   originalInput=input;index=0;keyboard=document.createElement('div');keyboard.setAttribute('role','dialog');keyboard.setAttribute('aria-label','Text entry');
   keyboard.style.cssText='position:fixed;z-index:2147483647;left:12%;right:12%;bottom:4%;background:#061d2cf5;border:2px solid #7599ab;border-radius:18px;padding:24px;display:grid;grid-template-columns:repeat(10,1fr);gap:8px;box-shadow:0 0 40px black';
   for(const key of letters){const b=document.createElement('button');b.textContent=key;b.tabIndex=-1;b.style.cssText='font:24px Arial;border:0;border-radius:6px;padding:14px 3px';keyboard.append(b);}
-  document.body.append(keyboard);drawKeyboard();
+  document.body.append(keyboard);drawKeyboard();publishKeyboardFocus();
 }
 function typeKey(key){
   if(key==='Shift'){shift=!shift;drawKeyboard();return;}

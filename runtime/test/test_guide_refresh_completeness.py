@@ -64,10 +64,10 @@ class Completeness(unittest.TestCase):
         data.prewarm()
         data.publish_unlisted.assert_called_once_with([identities[0],identities[2]],listed={identities[1]},checked_at=ANY)
 
-    def test_whole_guide_empty_retains_existing_evidence(self):
+    def test_complete_non_rebuilding_whole_guide_empty_publishes_unlisted_evidence(self):
         data=self.data(3);data.programs=Mock(return_value=[])
         data.prewarm()
-        data.publish_unlisted.assert_not_called()
+        data.publish_unlisted.assert_called_once_with(list(data.channels.values()),listed=set(),checked_at=ANY)
 
     def test_minutely_current_window_publishes_current_coverage(self):
         data=self.data(1);identity=next(iter(data.channels.values()))

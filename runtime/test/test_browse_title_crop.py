@@ -16,6 +16,9 @@ def tsv(words):
                           for i,(text,x,y,w,h,confidence) in enumerate(words,1))).encode()
 
 class TitleCrop(unittest.TestCase):
+    def setUp(self):
+        choice=patch.object(art_crop,'enabled',return_value=True);choice.start();self.addCleanup(choice.stop)
+
     def test_block_ocr_recovers_complete_two_line_logo(self):
         calls=[]
         def recognize(command,**kwargs):
@@ -24,7 +27,7 @@ class TitleCrop(unittest.TestCase):
             if psm=='6':words.insert(0,('Breaking',144,740,395,115,96))
             return types.SimpleNamespace(stdout=tsv(words))
         with patch.object(art_crop.shutil,'which',return_value='fixture'),patch.object(art_crop.subprocess,'run',side_effect=recognize):
-            boxes=art_crop.text_boxes(Image.new('RGB',(680,1000)),'Breaking Bad',focus_title=True)
+            boxes=art_crop._recognize_text_boxes(Image.new('RGB',(680,1000)),'Breaking Bad',focus_title=True)
         self.assertEqual(calls,['11','6']);self.assertTrue(boxes)
         box=art_crop.framing((680,1000),boxes,focus_title=True)
         self.assertLessEqual(box[0],144);self.assertGreaterEqual(box[2],539)
@@ -79,7 +82,7 @@ class TitleCrop(unittest.TestCase):
     def test_ocr_deadline_stops_additional_processes(self):
         times=iter([0,0,0,4])
         with patch.object(art_crop.shutil,'which',return_value='fixture'),patch.object(art_crop.time,'monotonic',side_effect=lambda:next(times,4)),patch.object(art_crop.subprocess,'run',return_value=types.SimpleNamespace(stdout=tsv([]))) as process:
-            self.assertEqual(art_crop.text_boxes(Image.new('RGB',(680,1000)),'Fixture',focus_title=True),[])
+            self.assertEqual(art_crop._recognize_text_boxes(Image.new('RGB',(680,1000)),'Fixture',focus_title=True),[])
         self.assertEqual(process.call_count,1)
 
     def provider_worker(self):

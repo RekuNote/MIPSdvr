@@ -9,7 +9,7 @@ from pathlib import Path
 from youtube_package import INSTALL,available
 
 FRAME=struct.Struct('<4sIII')
-DESTINATIONS={'TIVO','NOWSHOWING','GUIDE','LIVETV','EXIT'}
+DESTINATIONS={'TIVO','HOME','NOWSHOWING','GUIDE','LIVETV','EXIT'}
 AREAS={'appsMenu':'2147482989','showcasesAndAppsRightPaneOptions':'2147482988',
        'myShowsPartnerApps':'2147482987','myShowsOptionalFolders':'2147482986'}
 KEYS={'UP':'Up','DOWN':'Down','LEFT':'Left','RIGHT':'Right','SELECT':'Return',
@@ -130,6 +130,8 @@ class Surface:
         environment[self.env_prefix+'_PROFILE']=str(profile)
         environment[self.env_prefix+'_MUTED']='1' if self.mute else '0'
         environment[self.env_prefix+'_METRICS']=str(self.folder/'video-metrics.json')
+        environment[self.env_prefix+'_INPUT_GENERATION']=str(self.generation)
+        (self.folder/'keyboard-focus.json').unlink(missing_ok=True)
         (self.folder/'video-metrics.json').unlink(missing_ok=True)
         self.received=0;self.consumed=0;self.replaced=0;self.arrivals.clear()
         try:
@@ -208,9 +210,16 @@ class Surface:
             # The URI task has already returned to its original native page;
             # use the requested destination directly after all app processes
             # stop, without an intermediate player transition.
-            self.native.append((time.monotonic(),'TIVO' if key=='EXIT' else key))
+            destination='TIVO' if key=='EXIT' else key
+            if self.application=='youtube' and destination=='TIVO':destination='HOME'
+            self.native.append((time.monotonic(),destination))
             return True
-        if key in ('PLAY','PAUSE'):
+        actions={'THUMBSUP':'like','THUMBSDOWN':'dislike','SLOW':'slow','INFO':'description',
+                 'SUBTITLE':'subtitles','SUBTITLES':'subtitles','CC':'subtitles','TEXT':'comments','ADVANCE':'advance'}
+        if self.application=='youtube' and key in actions:
+            request={'action':actions[key]}
+            if key=='ADVANCE':request['seconds']=SEEK['ADVANCE']
+        elif key in ('PLAY','PAUSE'):
             request={'action':'play' if key=='PLAY' else 'toggle'}
         elif key in SEEK:request={'action':'seek','seconds':SEEK[key]}
         elif key=='FPSTOP':request={'action':'stop'}
@@ -284,7 +293,11 @@ class Surface:
         self.owner.close()
 
 def ui_elements(area):
-    if updating() or not available() or not viewer_ready():return []
+    # Encore caches these installed-provider rows during startup, before SDL
+    # may have published its live input socket. A transient presenter state
+    # must not remove the installed app from Apps and My Shows until reboot.
+    # request_start still verifies the live presenter before launching.
+    if updating() or not available():return []
     if area not in AREAS:return []
     app_area=area in ('appsMenu','showcasesAndAppsRightPaneOptions')
     art,width,height=('wordmark-normal-112.png',112,25) if app_area else ('icon-32.png',32,32)

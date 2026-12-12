@@ -165,7 +165,8 @@ def prepare_channels(source, output):
         channels.extend(page['Items'])
         if offset+len(page['Items'])>=page['TotalRecordCount']: break
     else: raise ValueError('Channel import exceeds its bounded inventory limit')
-    entries=allocate_numbers(channels)
+    from channel_categories import attach
+    entries=attach(allocate_numbers(channels),channels)
     owners={};allowed=set()
     for section,provider in getattr(source,'sources',[(getattr(source,'provider_section','jellyfin'),source)]):
         if section not in getattr(source,'live_tv',{section}):continue

@@ -9,6 +9,7 @@ import re,socket,sqlite3,struct,threading,time,unicodedata,uuid
 from idl_wire import Codec,WireError
 from jellyfin_guide import allocate_numbers
 from jellyfin_source import configured_source
+from epg_titles import programme_title
 
 HEADER=struct.Struct('>5I')
 COVERAGE_GRACE_SECONDS=60
@@ -26,6 +27,7 @@ def usable_programme(item,start,end):
     if not isinstance(item,dict):return False
     title=item.get('Name')
     if not isinstance(title,str):return False
+    title=programme_title(title)
     title=re.sub(r'[\W_]+',' ',unicodedata.normalize('NFKC',title).casefold()).strip()
     if not title or title in EMPTY_PROGRAMME_TITLES:return False
     try:
@@ -105,7 +107,9 @@ class GuideData:
         else:raise ValueError('Live channel inventory exceeds adapter bound')
         if len(channels)!=total or len({uuid.UUID(v['Id']).hex for v in channels})!=total:
             raise ValueError('Incomplete channel inventory refresh')
-        entries=allocate_numbers(channels)
+        from channel_categories import attach,publish_current
+        entries=attach(allocate_numbers(channels),channels)
+        publish_current(entries)
         self.channels={tuple(entry['number']):entry['id'] for entry in entries}
         self.entries=entries
 
@@ -202,7 +206,9 @@ class GuideData:
             for key in [key for key in self.cache if key[2]<=start]:del self.cache[key]
 
     def overlay(self,request,response):
-        if request.get('vGenreFilter'):return False
+        # The original native surfer already selected this category's rows.
+        # Fill programme cells for those exact rows, including genre-filtered
+        # requests; never apply a second filter, reorder them or add channels.
         now=int(time.time());start=request.get('startSecond',now);end=request.get('endSecond',start+10800)
         if end<=start or end-start>28000:return False
         owned=[];orphans=[]
@@ -219,11 +225,8 @@ class GuideData:
         # asks for a fixed row count; dropping rows here left half-empty pages
         # and, for a page of channels Jellyfin no longer lists, the firmware's
         # "no channels" screen (laptop, 2026-11-26). Stale NPK channels are
-        # pruned before boot; any that appear mid-session are shown dimmed.
-        for row in orphans:
-            channel=row.get('channel',{})
-            channel['channelBits']=channel.get('channelBits',0)&~(1|2|2097152)
-        filtered=bool(orphans)
+        # pruned before boot. An unmapped row may belong to another provider:
+        # leave its bits/cells untouched instead of dimming unowned channels.
         ids=list(dict.fromkeys(identity for row,identity in owned))
         programs=[]
         for offset in range(0,len(ids),20):
@@ -235,7 +238,9 @@ class GuideData:
             begin=int(datetime.fromisoformat(item['StartDate'].replace('Z','+00:00')).timestamp())
             finish=int(datetime.fromisoformat(item['EndDate'].replace('Z','+00:00')).timestamp())
             if finish<=start or begin>=end or finish<=begin:continue
-            cell={'.type':'TvDbGridGuideCell','zTitle':item['Name'],
+            title=programme_title(item['Name'])
+            if not title:continue
+            cell={'.type':'TvDbGridGuideCell','zTitle':title,
                 'startSecond':begin,'endSecond':finish,'bDisplayFlag':0}
             if item.get('IsMovie') and item.get('ProductionYear',0)>1900:
                 cell['movieYear']=item['ProductionYear']
@@ -275,7 +280,7 @@ class GuideData:
             cell_count+=len(cells);visible.append(row)
         # Rows were adapted in place; keep the firmware's order and count.
         response['vRow']=original_rows
-        changed=filtered or cell_count>0 or unavailable_count>0
+        changed=cell_count>0 or unavailable_count>0
         self.last_overlay_stats={'input_rows':len(original_rows),'mapped_rows':len(owned),
             'output_rows':len(original_rows),'programmes':len(programs),'cells':cell_count,
             'dropped_rows':0,'unlisted_rows':len(orphans)}

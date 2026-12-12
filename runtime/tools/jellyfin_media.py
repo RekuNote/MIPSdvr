@@ -166,7 +166,7 @@ def opente3_control(path):
         from jellyfin_server_menu import entering
         if entering():return True
         opente3_menu.show(data, firmware);return True
-    if path in ('/control/opente3/local-channels','/control/opente3/desktop-pairing','/control/opente3/check-connection'):
+    if path in ('/control/opente3/local-channels','/control/opente3/desktop-pairing','/control/opente3/check-connection','/control/opente3/appearance'):
         from appliance_settings import open_menu
         return open_menu(path.rsplit('/',1)[1],data,firmware,restart_soon)
     if path == '/control/opente3/input-arm':
@@ -322,9 +322,10 @@ def live_media_source(client,identity,info):
 
 
 class LiveStream:
-    def __init__(self, client, identity, ffmpeg, *, timestamp_offset=0, best=False, realtime=False):
+    def __init__(self, client, identity, ffmpeg, *, timestamp_offset=0, best=False, realtime=False, diagnostic_context=None):
         self.client, self.source, self.process = client, None, None
         self.manifest_server=None;self.first_read=True
+        self.source_profile=None
         try:
             info = client.get(f'Items/{identity}/PlaybackInfo', userId=client.user_id)
             self.source = live_media_source(client,identity,info)
@@ -339,6 +340,9 @@ class LiveStream:
                    for key, value in headers.items()):
                 raise MediaError('Invalid media source headers')
             if urlsplit(path).path.lower().endswith('.m3u8'):
+                if realtime:
+                    from hls_source_profile import REGISTRY
+                    self.source_profile=REGISTRY.open(str(client.url)+'\0'+str(identity),timestamp_offset,diagnostic_context)
                 from hls_manifest import selected_manifest,SelectionServer
                 manifest=selected_manifest(path,headers,best=best)
                 if manifest:
@@ -352,6 +356,12 @@ class LiveStream:
                 # Segment servers can close an idle HTTP connection between
                 # playlist refreshes. Open each HLS request independently.
                 command += ['-http_persistent','0']
+                if realtime:
+                    # HLS otherwise skips a complete segment on its first
+                    # transient open failure. Retry that unopened segment
+                    # once, without restarting the demuxer or replaying data
+                    # already delivered from a partially read segment.
+                    command += ['-seg_max_retry','1']
             # Native DVR tuners need broadcast cadence: HLS demux can otherwise
             # deliver many PCR seconds in one burst and break the firmware's
             # stream clock. Ordinary IP playback is paced by the decoder.
@@ -370,12 +380,19 @@ class LiveStream:
             # FFmpeg diagnostics may contain signed source URLs. Never send
             # them to the console, guest, logs or HTTP error response.
             self.progress={};self.warning_counts={}
-            command[command.index('-loglevel')+1]='warning'
+            # HLS segment-open lines are info-level, absent at warning. Keep
+            # that level only on native tuner HLS inputs; no verbose/debug
+            # output or per-frame terminal stats. The parser retains hashes.
+            command[command.index('-loglevel')+1]='level+info' if self.source_profile else 'warning'
+            if self.source_profile:command+=['-nostats']
             command+=['-progress','pipe:2','-stats_period','1']
             from media_process import owned_command
             self.process = subprocess.Popen(owned_command(command), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if self.source_profile:
+                self.source_profile.process(getattr(self.process,'pid',None))
+                self.progress['source_profile']=self.source_profile.snapshot()
             self.progress_thread=threading.Thread(target=self._progress,daemon=True);self.progress_thread.start()
         except Exception:
             self.close()
@@ -389,16 +406,23 @@ class LiveStream:
         else:folder=Path('D:/OpenTE3-Translation')
         for raw in self.process.stderr:
             line=raw.decode('ascii',errors='replace').strip()
+            profile=getattr(self,'source_profile',None)
+            if profile:profile.observe(line)
             key,separator,value=line.partition('=')
             if separator and key in allowed and re.fullmatch(r'[0-9.\-+xNA/ ]{1,48}',value):
                 self.progress[key]=value
+                if profile and key=='out_time_us':profile.output(value)
             elif line.startswith('progress='):
+                if profile:self.progress['source_profile']=profile.snapshot()
                 # Diagnostics only. The recorder writes the same file under another
                 # account; failing here must not end the progress this film needs.
                 try:(folder/'live-transport.status.json').write_text(json.dumps({
                     'observed_at':time.monotonic(),'progress':self.progress,'warnings':self.warning_counts},indent=2))
                 except OSError:pass
             else:
+                # Preserve the existing warning counters: info-level codec
+                # names (for example DTS audio) are not transport errors.
+                if profile and '[info]' in line:continue
                 # Count only known failure categories. Raw FFmpeg stderr can
                 # contain signed URLs or HTTP credentials and is never saved.
                 lower=line.lower()
@@ -451,9 +475,17 @@ class LiveStream:
         if self.process:
             self.process.wait()
             if getattr(self,'progress_thread',None):self.progress_thread.join(timeout=2)
+            profile=getattr(self,'source_profile',None)
+            if profile:
+                profile.close(getattr(self.process,'returncode',None))
+                self.progress['source_profile']=profile.snapshot()
             if self.process.stderr:self.process.stderr.close()
             self.process.stdout.close()
             self.process = None
+        # Construction can fail after opening a profile but before Popen.
+        # Such a generation must also close without retaining a live record.
+        profile=getattr(self,'source_profile',None)
+        if profile:profile.close()
         if getattr(self,'manifest_server',None):
             self.manifest_server.close();self.manifest_server=None
         source, self.source = self.source, None
@@ -1159,7 +1191,7 @@ class MediaGateway:
                           '/control/opente3/restart', '/control/opente3/autoboot', '/control/opente3/desktop', '/control/opente3/battery','/control/opente3/uhd',
                           '/control/opente3/add-server', '/control/opente3/name-providers','/control/opente3/live-tv',
                           '/control/opente3/manage-servers','/control/opente3/autoplay-next',
-                          '/control/opente3/local-channels','/control/opente3/desktop-pairing',
+                          '/control/opente3/local-channels','/control/opente3/desktop-pairing','/control/opente3/appearance',
                           '/control/opente3/input-arm','/control/opente3/check-connection',
                           '/control/opente3/torrents-search-toggle',
                           *[f'/control/opente3/menu/{n}' for n in range(10)],

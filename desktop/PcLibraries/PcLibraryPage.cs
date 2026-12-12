@@ -26,14 +26,14 @@ public sealed class PcLibraryPage:UserControl
   var footer=new StackPanel{Margin=new(0,12,0,0)};location.Foreground=Muted;footer.Children.Add(more);more.HorizontalAlignment=HorizontalAlignment.Left;more.Margin=new(0,0,0,8);more.Click+=(_,_)=>{if(manager==null||current.Length==0)return;try{var page=manager.Browse(current,parent,rows.Count,200);foreach(var item in page.Items)rows.Add(item);more.Visibility=rows.Count<page.Total?Visibility.Visible:Visibility.Collapsed;}catch(Exception error){SetStatus(error.Message);}};footer.Children.Add(location);progress.Margin=new(0,10,0,8);footer.Children.Add(progress);status.Foreground=Muted;status.Margin=new(0,8,0,10);footer.Children.Add(status);var sharing=new WrapPanel();var shareButton=new Button{Content="Share with selected OpenTiVo",Margin=new(0,0,8,0)};shareButton.Click+=async(_,_)=>{try{await share();}catch(Exception error){SetStatus(error.Message);}};var stop=new Button{Content="Stop sharing"};stop.Click+=async(_,_)=>{try{await stopShare();}catch(Exception error){SetStatus(error.Message);}};sharing.Children.Add(shareButton);sharing.Children.Add(stop);footer.Children.Add(sharing);Grid.SetRow(footer,5);shell.Children.Add(footer);Content=shell;
   if(manager==null){add.IsEnabled=shareButton.IsEnabled=stop.IsEnabled=false;SetStatus("Preview · no folders, files or device connections are accessed.");}Refresh();
  }
- static Brush Muted=>new SolidColorBrush(Color.FromRgb(156,176,203));
+ static Brush Muted=>DesktopTheme.Brush(Color.FromRgb(156,176,203));
  public void SetStatus(string message)=>status.Text=message;
  public void SetMetadataRunning(bool running)=>stopMetadata.IsEnabled=running;
  public void SetProgress(PcScanProgress value){if(value.LibraryId==current){progress.Visibility=value.Phase=="Ready"?Visibility.Collapsed:Visibility.Visible;status.Text=$"{value.Phase} · {value.Files} files";}}
  public void Refresh()
  {
   updating=true;roots.Clear();foreach(var root in manager?.Libraries().Where(root=>root.Definition.Kind==kind)??[])roots.Add(root);picker.SelectedItem=roots.FirstOrDefault(root=>root.Definition.Id==current)??roots.FirstOrDefault();current=(picker.SelectedItem as PcLibrarySnapshot)?.Definition.Id??"";updating=false;
-  foreach(var pair in kinds)pair.Value.Background=pair.Key==kind?new SolidColorBrush(Color.FromRgb(0,105,206)):new SolidColorBrush(Color.FromRgb(24,44,67));Browse();
+  foreach(var pair in kinds)pair.Value.Background=pair.Key==kind?DesktopTheme.Brush(Color.FromRgb(0,105,206)):DesktopTheme.Brush(Color.FromRgb(24,44,67));Browse();
  }
  void Browse()
  {

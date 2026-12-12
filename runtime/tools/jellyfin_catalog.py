@@ -72,13 +72,20 @@ class Jellyfin:
     def delete(self, path, **params):
         return self._json_request(path, 'DELETE', None, params)
 
+    def channel_aliases(self):
+        from jellyfin_channel_aliases import for_client
+        return for_client(self)
+
+    def request_url(self,path,**params):
+        return self.channel_aliases().url(self.url,path,params)
+
     def _json_request(self, path, method, payload, params, timeout=15):
         from jellyfin_connection_stats import record
         stats_key=getattr(self,'connection_stats_key',None)
         record(stats_key,'attempt')
-        query = "?" + urlencode(params) if params else ""
-        data = json.dumps(payload).encode('utf-8') if payload is not None else b'' if method=='POST' else None
-        request = Request(f"{self.url}/{path}{query}", data=data, method=method,
+        aliases=self.channel_aliases()
+        data = json.dumps(aliases.request(payload)).encode('utf-8') if payload is not None else b'' if method=='POST' else None
+        request = Request(aliases.url(self.url,path,params), data=data, method=method,
                           headers={"Accept": "application/json", "Content-Type": "application/json"})
         from app_identity import version
         request.add_header('User-Agent', 'MIPSdvr/'+version())
@@ -88,7 +95,7 @@ class Jellyfin:
                 body=response.read()
                 result=json.loads(body) if body else {}
                 record(stats_key,'success')
-                return result
+                return aliases.response(result) if path!='Users/Me' else result
         except HTTPError as exc:
             record(stats_key,'failure','HTTP '+str(exc.code))
             raise ValueError(f"Jellyfin returned HTTP {exc.code} for {path}") from exc

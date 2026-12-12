@@ -9,10 +9,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" />
-    <Compile Include="App.xaml.cs;MainWindow.xaml.cs;EmbeddedFiles.cs;DesktopGenerator.cs;VhdAssetExtractor.cs;MctStartup.cs;DebianIsoDownload.cs" />
+    <Compile Include="App.xaml.cs;MainWindow.xaml.cs;UsbTarget.cs;EmbeddedFiles.cs;DesktopGenerator.cs;VhdAssetExtractor.cs;MctStartup.cs;DebianIsoDownload.cs" />
     <Compile Include="..\desktop\DesktopAssetPackage.cs" Link="DesktopAssetPackage.cs" />
-    
-    
+    <Resource Include="assets\*.png" Exclude="assets\tivo-white.png" />
+    <Resource Include="assets\*.ttf" />
     <!-- Installer and payload live inside the single executable (EmbeddedFiles.cs). -->
     <EmbeddedResource Include="installer\**" Exclude="installer\**\__pycache__\**" LogicalName="bundle/installer/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="payload\**" Exclude="payload\**\__pycache__\**;payload\**\*.pyc" LogicalName="bundle/payload/%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />

@@ -5,7 +5,7 @@ from unittest.mock import patch
 import sys,threading,unittest,uuid
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 with patch.dict(sys.modules,{'jellyfin_artwork':SimpleNamespace(shared_artwork=None)}):
-    from jellyfin_ondemand import OnDemand,ROOT_ID,BROWSE_CATEGORIES
+    from jellyfin_ondemand import OnDemand,ROOT_ID,BROWSE_CATEGORIES,HOME_ENTRY_POINTS
 from jellyfin_titles import Titles
 class NativeBrowse(unittest.TestCase):
     def setUp(self):
@@ -30,6 +30,25 @@ class NativeBrowse(unittest.TestCase):
     def test_root_keeps_valid_local_mix_identity_and_native_left_navigation(self):
         root=self.reply({'type':'mixSearch','mixId':[ROOT_ID]})['mix'][0]
         self.assertEqual(root['mixId'],ROOT_ID);self.assertEqual(root['screenType'],'leftNavigation')
+    def test_uk_home_entrypoints_resolve_existing_native_catalog_mixes(self):
+        for entry,mix_id in HOME_ENTRY_POINTS.items():
+            with self.subTest(entry=entry):
+                result=self.reply({'type':'mixSearch','entryPoint':entry})['mix'][0]
+                self.assertEqual(result['mixId'],mix_id)
+                self.assertEqual(result['screenType'],'leftNavigation' if mix_id==ROOT_ID else 'posterBrowseMixed')
+                self.assertFalse(result['leaf'])
+        self.assertFalse(self.demand.handles({'type':'mixSearch','entryPoint':'unownedPartner'}))
+    def test_uk_catch_up_pages_only_available_library_series(self):
+        self.rows.append({'Id':uuid.UUID(int=3).hex,'Name':'Available TV series','Type':'Series',
+                          'ProviderIds':{'Tvdb':'3'},'RecursiveItemCount':2})
+        self.rows.append({'Id':uuid.UUID(int=4).hex,'Name':'Empty TV series','Type':'Series',
+                          'ProviderIds':{'Tvdb':'4'},'RecursiveItemCount':0})
+        mix=self.reply({'type':'mixSearch','entryPoint':'opente3CatchUp'})['mix'][0]
+        sequence=self.reply({'type':'mixMappingSearch','parentMixId':[mix['mixId']],'format':'idSequence'})
+        self.assertEqual(len(sequence['objectIdAndType']),1)
+        result=self.reply({'type':'mixMappingSearch','parentMixId':[mix['mixId']],
+                           'objectIdAndType':sequence['objectIdAndType']})
+        self.assertEqual(result['mixMapping'][0]['childMix']['title'],'Available TV series')
     def test_native_id_sequence_resolves_to_labelled_tiles_and_original_preview(self):
         category='tivo:mx.2147482998'
         sequence=self.reply({'type':'mixMappingSearch','parentMixId':[category],'format':'idSequence'})

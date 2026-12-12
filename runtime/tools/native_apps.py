@@ -1,7 +1,8 @@
-"""Original applications supplied by the user's firmware image.
+"""Suppress retired firmware app entries without changing the original UI.
 
-The firmware handles these native URIs. No replacement service UI or YouTube
-entry is created here. Presence does not establish current provider support.
+Keep their historical IDs claimed so cached rows resolve to an empty list,
+rather than falling back to the original app catalogue. Independently supplied
+custom application providers remain separate from this retired catalogue.
 """
 from pathlib import Path
 
@@ -34,24 +35,11 @@ def custom_netflix_elements(area):
 
 
 def ui_elements(area,root=None):
-    if area not in AREAS:return []
-    from usb_update_state import active
-    if active():return []
-    root=Path(root) if root is not None else firmware_root()
-    rows=custom_netflix_elements(area)
-    custom_netflix=bool(rows)
-    for index,(key,name,uri,required,icon) in enumerate(APPS):
-        if key=='netflix' and custom_netflix:continue
-        if not all((root/file).is_file() for file in required):continue
-        if not uri:continue
-        row=dict(type='uiElement',uiElementId='tivo:ue.'+str(2147482900+AREAS.index(area)*10+index),
-            displayName=name,displayRank=1100+index,displayArea=area,buttonType='simpleRotatingAd',
-            action=dict(type='uiNavigateAction',uri=uri))
-        if icon and (root/icon).is_file():
-            row['image']=[dict(type='image',imageUrl='file:///'+icon,imageType=kind,width=32,height=32)
-                for kind in ('gridIconProvider','jumpToIcon','partnerSourceLogo')]
-        rows.append(row)
-    return rows
+    # The original clients and the old research Netflix fallback are hidden
+    # even when their binaries or opt-in marker remain on an existing device.
+    # Do not inspect/remove those user-supplied firmware files. YouTube and
+    # future installed Android applications register through their own owner.
+    return []
 
 
 def ui_request(request):

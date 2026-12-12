@@ -5,6 +5,7 @@ only loopback and has its own account/data, separate from any existing server.
 The native UI only receives public progress plus its own editable source URLs.
 """
 import calendar
+import base64
 import configparser
 from contextlib import closing
 import copy
@@ -25,6 +26,7 @@ from urllib.error import HTTPError,URLError
 from urllib.parse import urlencode,urlsplit,parse_qs
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 import uuid
+from local_channels_tvlist import IPC_BYTES
 
 STATE=Path('/var/lib/opentivo-local-channels')
 CACHE=Path('/var/cache/opentivo-local-channels')
@@ -111,6 +113,9 @@ class Manager:
         if not isinstance(self.values,dict) or self.values.get('schema')!=1:raise LocalChannelsError('Local Channels settings need attention.')
         self.lock=threading.RLock();self.changed=threading.Event();self.install_requested=False
         self.runner=runner or self._run;self.api_factory=api_factory;self.status_value={};self.worker=None
+        self.tvlist_path=self.root/'tvlist-import.json'
+        self.tvlist_job=read_json(self.tvlist_path,None)
+        self.tvlist_result=read_json(self.root/'tvlist-result.json',{})
         self._publish('ready' if self.values.get('installed') else 'not-installed',False,
                       'Local Channels is ready.' if self.values.get('installed') else 'Local Channels support is not installed.')
         if start_worker:self.start_worker()
@@ -120,7 +125,7 @@ class Manager:
             if self.worker is not None:return
             self.worker=threading.Thread(target=self._work,name='Local Channels configuration',daemon=True);self.worker.start()
             if self.values.get('installed') and (self.values.get('pending_delete') or
-                    self.values.get('revision',0)>self.values.get('applied_revision',0)):
+                    self.values.get('revision',0)>self.values.get('applied_revision',0) or self.tvlist_job):
                 self.changed.set()
 
     def migrate_probe_guard_on_start(self):
@@ -187,6 +192,7 @@ class Manager:
         with self.lock:return copy.deepcopy(self.status_value)
 
     def request_install(self):
+        self._tvlist_edit_guard()
         update=read_json(Path('/run/opentivo-update/state.json'),{})
         if update.get('phase') in ('validating','copying','preparing','installing','finalizing','restarting'):
             raise LocalChannelsError('Please finish the software update before installing Local Channels.')
@@ -196,6 +202,7 @@ class Manager:
             return self.status()
 
     def refresh(self):
+        self._tvlist_edit_guard()
         with self.lock:
             if not self.values.get('installed'):raise LocalChannelsError('Install Local Channels support first.')
             self.changed.set();self._publish('queued',True,'Refreshing Local Channels.',85)
@@ -239,6 +246,7 @@ class Manager:
         channel_id=' '.join(str(channel_id or '').split())[:120]
         if any(c in channel_id for c in ('"','<','>')):raise LocalChannelsError('Enter a valid channel identifier.')
         with self.lock:
+            self._tvlist_edit_guard()
             if not self.values.get('installed'):raise LocalChannelsError('Install Local Channels support first.')
             rows=self.values[kind];old=next((row for row in rows if row['id']==identifier),None)
             if identifier and old is None:raise LocalChannelsError('This source no longer exists.')
@@ -254,12 +262,187 @@ class Manager:
     def remove(self,kind,identifier):
         if kind not in ('streams','epg'):raise LocalChannelsError('Unknown source list.')
         with self.lock:
+            self._tvlist_edit_guard()
             rows=self.values[kind];row=next((item for item in rows if item['id']==identifier),None)
             if row is None:raise LocalChannelsError('This source no longer exists.')
             if row.get('backend_id'):self.values['pending_delete'].append(dict(kind=kind,id=row['backend_id']))
             rows.remove(row);self.values['revision']=self.values.get('revision',0)+1
             self._persist();self.changed.set()
             self._publish('queued',True,'Applying Local Channels settings.',80);return True
+
+    def _tvlist_edit_guard(self):
+        if self.tvlist_job or self.tvlist_path.exists():
+            raise LocalChannelsError('Please finish the .TVLIST import before changing sources.')
+
+    def export_tvlist(self):
+        from local_channels_tvlist import export
+        from tvlist_channel_assets import export_assets
+        with self.lock:return export(self.values,self.root,export_assets(DATA))
+
+    def tvlist_status(self,identifier):
+        if not isinstance(identifier,str) or not re.fullmatch('[0-9a-f]{32}',identifier):
+            raise LocalChannelsError('Choose the current .TVLIST import.')
+        with self.lock:
+            if self.tvlist_result.get('id')!=identifier:raise LocalChannelsError('This .TVLIST import is no longer current.')
+            return copy.deepcopy(self.tvlist_result)
+
+    def _tvlist_result(self,job,state,error=None):
+        result=dict(ok=state not in ('failed','recovery-needed'),pending=state in ('queued','applying'),
+                    id=job['id'],state=state,streams=len(job['document']['streams']),epg=len(job['document']['epg']))
+        if error:result['error']=error
+        with self.lock:
+            self.tvlist_result=result;atomic(self.root/'tvlist-result.json',result)
+        return copy.deepcopy(result)
+
+    def import_tvlist(self,document):
+        from local_channels_tvlist import validate,merge
+        from tvlist_channel_assets import prepare_assets
+        document=validate(document)
+        with self.lock:
+            self._tvlist_edit_guard()
+            if not self.values.get('installed'):raise LocalChannelsError('Install Local Channels support first.')
+            if (self._update_active() or self.status_value.get('busy') or self.changed.is_set() or
+                    self.values.get('pending_delete') or self.values.get('revision',0)!=self.values.get('applied_revision',0)):
+                raise LocalChannelsError('Wait for Local Channels to finish before importing a .TVLIST file.')
+            merged=merge(self.values,document,self.root)
+            assets=prepare_assets(DATA,document['assets']) if 'assets' in document else None
+            job=dict(version=1,id=uuid.uuid4().hex,phase='queued',document=document)
+            if merged==self.values and (not assets or not assets['after']):return self._tvlist_result(job,'complete')
+            # Queue the entire validated document; source settings remain the
+            # previous complete configuration until the engine accepts it.
+            atomic(self.tvlist_path,job);self.tvlist_job=job
+            result=self._tvlist_result(job,'queued');self.changed.set()
+            self._publish('queued',True,'Importing Local Channels source list.',0)
+            return result
+
+    def _tvlist_files(self,rows):
+        result={}
+        for row in rows:
+            identity=row['id']
+            if not re.fullmatch('[0-9a-f]{32}',identity):raise LocalChannelsError('The existing source identities need attention.')
+            path=self.root/'streams'/(identity+'.m3u')
+            if path.is_symlink():raise LocalChannelsError('A local stream wrapper needs attention.')
+            if path.exists():
+                if not path.is_file() or path.stat().st_size>16384:raise LocalChannelsError('A local stream wrapper needs attention.')
+                result[identity]=base64.b64encode(path.read_bytes()).decode('ascii')
+            else:result[identity]=None
+        return result
+
+    def _restore_tvlist_files(self,files):
+        for identity,encoded in files.items():
+            if not re.fullmatch('[0-9a-f]{32}',identity):raise LocalChannelsError('The source recovery record needs attention.')
+            path=self.root/'streams'/(identity+'.m3u')
+            if path.is_symlink():raise LocalChannelsError('A local stream wrapper needs attention.')
+            if encoded is None:path.unlink(missing_ok=True);continue
+            raw=base64.b64decode(encoded,validate=True)
+            if len(raw)>16384:raise LocalChannelsError('The source recovery record needs attention.')
+            path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            pending=path.with_name(path.name+'.'+secrets.token_hex(5)+'.new')
+            try:
+                with pending.open('xb') as output:os.chmod(pending,0o600);output.write(raw);output.flush();os.fsync(output.fileno())
+                if path.exists() and hasattr(os,'chown'):
+                    owner=path.stat();os.chown(pending,owner.st_uid,owner.st_gid)
+                os.replace(pending,path)
+            finally:pending.unlink(missing_ok=True)
+
+    def _tvlist_backend(self,values,configured):
+        result=copy.deepcopy(configured)
+        for kind,field in (('streams','TunerHosts'),('epg','ListingProviders')):
+            existing=result.get(field) or []
+            if not isinstance(existing,list) or any(not isinstance(row,dict) or not row.get('Id') for row in existing):
+                raise LocalChannelsError('The current source configuration needs attention.')
+            by_id={row['Id']:row for row in existing}
+            if len(by_id)!=len(existing):raise LocalChannelsError('The current source configuration needs attention.')
+            for row in values[kind]:
+                identity=row.get('backend_id')
+                if identity and identity not in by_id:raise LocalChannelsError('An existing source is unavailable. Try again shortly.')
+                payload=copy.deepcopy(by_id[identity]) if identity else {}
+                if kind=='streams':
+                    if not identity:payload.update(TunerCount=0,AllowStreamSharing=True,AllowHWTranscoding=False,IgnoreDts=True)
+                    payload.update(Type='m3u',Url=self._stream_url(row),FriendlyName=row['name'])
+                else:
+                    if not identity:payload.update(EnableAllTuners=True)
+                    payload.update(Type='xmltv',Path=row['url'])
+                payload['Id']=identity or uuid.uuid4().hex;row['backend_id']=payload['Id']
+                if identity:existing[existing.index(by_id[identity])]=payload
+                else:existing.append(payload)
+            result[field]=existing
+        return result
+
+    def _rollback_tvlist(self,job,api):
+        from local_channels_tvlist import playlist_files
+        from tvlist_channel_assets import recover_assets
+        self._restore_tvlist_files(job.get('stream_files',{}))
+        api.call('System/Configuration/livetv','POST',job['backend_before'])
+        playlist_files(self.root,job.get('playlist_files',{}),restore=True)
+        if job.get('assets_plan'):recover_assets(DATA,job['assets_plan'])
+        with self.lock:self.values=copy.deepcopy(job['before']);self._persist()
+
+    def _tvlist_reload(self):
+        first_run=(DATA/'first-run-active').is_file() and read_json(DATA/'first-run-input.json',{}).get('source_selection') is True
+        if not first_run:DATA.mkdir(parents=True,exist_ok=True);(DATA/'debian-service-stop.flag').touch()
+
+    def _run_tvlist(self,job):
+        """One engine configuration transaction; retain a private crash journal."""
+        from local_channels_tvlist import merge,playlist_plan,playlist_files
+        from tvlist_channel_assets import prepare_assets,apply_assets
+        api=None;prepared=job.get('phase')=='prepared';committed=job.get('phase')=='committed'
+        try:
+            if job.get('phase')=='committed':
+                self._tvlist_result(job,'complete');self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
+                self._publish('ready',False,'Local Channels source list imported.',100);self._tvlist_reload();return
+            credentials=read_json(self.root/'credentials.json',{});api=self.api_factory(credentials['admin_token'])
+            if prepared:
+                self._rollback_tvlist(job,api)
+                self._tvlist_result(job,'failed','The interrupted import was rolled back. Previous sources were restored.')
+                self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
+                self._publish('error',False,'The interrupted .TVLIST import was rolled back.');return
+            with self.lock:before=copy.deepcopy(self.values)
+            merged=merge(before,job['document'],self.root);configured=api.call('System/Configuration/livetv')
+            if not isinstance(configured,dict):raise LocalChannelsError('The current source configuration could not be checked.')
+            job.update(phase='prepared',before=before,backend_before=copy.deepcopy(configured),
+                       stream_files=self._tvlist_files(merged['streams']),
+                       playlist_files=playlist_plan(self.root,job['document'],merged))
+            if 'assets' in job['document']:job['assets_plan']=prepare_assets(DATA,job['document']['assets'])
+            atomic(self.tvlist_path,job);prepared=True
+            self._tvlist_result(job,'applying');self._publish('sources',True,'Applying imported Local Channels sources.',40)
+            playlist_files(self.root,job['playlist_files'])
+            updated=self._tvlist_backend(merged,configured)
+            api.call('System/Configuration/livetv','POST',updated)
+            task=next((row for row in api.call('ScheduledTasks') if row.get('Key')=='RefreshGuide'),None)
+            if not task:raise LocalChannelsError('The local guide refresh is not available.')
+            if task.get('State')!='Running':api.call('ScheduledTasks/Running/'+task['Id'],'POST')
+            self._wait_for_guide(api,task['Id'])
+            if job.get('assets_plan'):apply_assets(DATA,job['assets_plan'])
+            merged['revision']=before.get('revision',0)+1;merged['applied_revision']=merged['revision']
+            with self.lock:
+                if self.values!=before:raise LocalChannelsError('The source configuration changed during import.')
+                self.values=merged
+                try:self._persist()
+                except Exception:self.values=before;raise
+            job['phase']='committed';atomic(self.tvlist_path,job);committed=True
+            self._tvlist_result(job,'complete');self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
+            self._publish('ready',False,'Local Channels source list imported.',100)
+            self._tvlist_reload()
+        except Exception:
+            if committed:
+                # Configuration and engine are already durably committed.
+                # A failed progress-file write must not roll them back; the
+                # committed journal can safely finish on helper recovery.
+                self.tvlist_result=dict(ok=True,pending=False,id=job['id'],state='complete',
+                    streams=len(job['document']['streams']),epg=len(job['document']['epg']))
+                return
+            restored=not prepared
+            if prepared and api is not None:
+                try:self._rollback_tvlist(job,api);restored=True
+                except Exception:restored=False
+            if restored:
+                self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
+                self._tvlist_result(job,'failed','Import failed. The previous Local Channels sources were kept.')
+                self._publish('error',False,'The .TVLIST import failed; previous sources were kept.')
+            else:
+                self._tvlist_result(job,'recovery-needed','Import could not finish restoring the local service. Try again when the service is available.')
+                self._publish('error',False,'Local Channels source recovery is waiting for the local service.')
 
     def _run(self,args,timeout=600,**kwargs):
         # Never expose package names/command lines or user URLs in native UI.
@@ -536,7 +719,9 @@ class Manager:
     def _work(self):
         while True:
             self.changed.wait();self.changed.clear()
-            with self.lock:install=self.install_requested;self.install_requested=False
+            with self.lock:install=self.install_requested;self.install_requested=False;tvlist=self.tvlist_job
+            if tvlist:
+                self._run_tvlist(tvlist);continue
             try:
                 api=None
                 if install:
@@ -577,6 +762,9 @@ class Manager:
         if action=='refresh':return self.refresh()
         if action=='refresh_guide':return self.refresh_guide()
         if action=='share_media':return self.share_media()
+        if action=='export_tvlist':return self.export_tvlist()
+        if action=='import_tvlist':return self.import_tvlist(request.get('document'))
+        if action=='tvlist_status':return self.tvlist_status(request.get('identifier'))
         if action in ('list_streams','list_epg'):return self.list('streams' if action=='list_streams' else 'epg')
         if action in ('remove_stream','remove_epg'):return self.remove('streams' if action=='remove_stream' else 'epg',request.get('identifier'))
         if action in ('save_stream','save_epg'):
@@ -603,8 +791,8 @@ def main():
                 self.connection.settimeout(3)
                 _,uid,_=struct.unpack('3i',self.connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
                 if uid not in (0,account.pw_uid):return
-                line=self.rfile.readline(16385)
-                if len(line)>16384 or not line.endswith(b'\n'):raise LocalChannelsError('Invalid Local Channels request.')
+                line=self.rfile.readline(IPC_BYTES+1)
+                if len(line)>IPC_BYTES or not line.endswith(b'\n'):raise LocalChannelsError('Invalid Local Channels request.')
                 request=json.loads(line)
                 if not isinstance(request,dict):raise LocalChannelsError('Invalid Local Channels request.')
                 response=dict(ok=True,result=manager.dispatch(request))

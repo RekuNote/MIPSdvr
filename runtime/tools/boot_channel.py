@@ -1,6 +1,6 @@
 """Verify a visible startup tune; selection is native, never typed keys.
 
-live_selection publishes the last healthy visible channel before firmware boot.
+live_selection publishes the lowest visible displayed channel before firmware boot.
 The native transport selects it and the gateway independently blocks hidden
 streams. linux_channel_health owns background safety retunes through TvBus.
 """

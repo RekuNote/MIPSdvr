@@ -39,6 +39,7 @@ static void *update_modal,*update_plane;
 static void *modal_base_controller,*modal_model_interface,*modal_view_interface;
 static void *modal_buttons,*modal_empty,*modal_callback,*modal_button,*modal_model,*modal_view,*modal_controller,*modal_klass,*modal_cookie;
 static char update_nonce[33];
+static int wifi_update;
 static time_t update_opened;
 static void (*original_go_back)(void **,void *);
 static void (*original_button_activate)(void **,void *,void **);
@@ -284,11 +285,11 @@ static void central_post_transition(void **out,void *self,void **direction)
 }
 static int release_id(char *out,size_t capacity,char *version,size_t version_capacity)
 {
-    *out=0;*version=0;char text[4096];
+    *out=0;*version=0;wifi_update=0;char text[4096];
     FILE *file=fopen("/etc/opentivo-update/state.json","r");if(!file)return 0;
     size_t n=fread(text,1,sizeof text-1,file);fclose(file);text[n]=0;
     int updating=0;
-    const char *phases[]={"validating","copying","preparing","installing","finalizing","restarting"};
+    const char *phases[]={"downloading","validating","copying","preparing","installing","finalizing","restarting"};
     char *phase=strstr(text,"\"phase\"");
     if(phase && (phase=strchr(phase,':'))){
         while(*++phase==' ' || *phase=='\t');
@@ -297,6 +298,11 @@ static int release_id(char *out,size_t capacity,char *version,size_t version_cap
         }
     }
     if(updating)return 1;
+    char *source=strstr(text,"\"source\"");
+    if(source && (source=strchr(source,':'))){
+        while(*++source==' ' || *source=='\t');
+        wifi_update=!strncmp(source,"\"wifi\"",6);
+    }
     char *field=strstr(text,"\"release_id\"");if(!field)return updating;
     field=strchr(field,':');if(!field)return updating;
     while(*++field==' ' || *field=='\t');
@@ -337,7 +343,7 @@ static void refresh_gold(int updating,const char *release,const char *version)
         if(gold_display)((int(*)(void *,int))0x32e12b4)(gold_display,!gold_hidden);
         if(!gold_hidden && (version[0] || room_label[0])){
             char label[sizeof gold_label];
-            if(version[0])snprintf(label,sizeof label,"USB Update: OpenTiVo %s",version);
+            if(version[0])snprintf(label,sizeof label,"%s Update: OpenTiVo %s",wifi_update?"WiFi":"USB",version);
             else snprintf(label,sizeof label,"%s",room_label);
             if(strcmp(label,gold_label)){
                 ((void(*)(void **,void *))0x2fff670)(&view,button);

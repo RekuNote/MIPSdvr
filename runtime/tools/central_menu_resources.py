@@ -1,4 +1,4 @@
-"""TiVo Central classic menu wording (session copy of ResCentral.val).
+"""Independent original US/UK Central layouts (session locale copies).
 
 native/central_menu.c makes tcdui build its original classic Central menu
 (ResCentral.TIVO_LEFT_MENU). This module gives that menu the item set the user
@@ -7,23 +7,28 @@ chose (the TiVo Central of the 2013 HD UI):
     My Shows / Find TV, Movies, & Videos / Manage Recordings & Downloads /
     Music & Photos / Showcases & Apps / Settings & Messages
 
-Only values in the firmware's own Haxe-serialised locale resource change:
-three titles and the left-menu id list (What to Watch Now, id 1, is not in
-that set). A session copy is bound over the original path; the original file
-is unchanged. Keys are checked so another firmware build is left alone.
+UK Home uses the original unused UK menu IDs and Guide genre/title map.
+The native central_layout adapter supplies local catalog submenus through
+the firmware's own button/list/Browse factories. All files round-trip and
+keys are checked before changing a session copy; original resources stay.
 """
 import urllib.parse
+import os
 from pathlib import Path
 
 LOCALES = ('en_us_720p_domestic', 'en_ca_720p_domestic')
 RELATIVE = 'tvlib/locale/{}/com.tivo.encore.central.ResCentral.val'
+COMMON_RELATIVE = 'tvlib/locale/{}/com.tivo.applib.sharedassets.ResCommon.val'
 VALUE_CLASS = 'com.tivo.core.locale._ValFile.ValFileValue'
 
-# key: (original value, new value)
+# key: (original value or verified locale alternatives, new value)
 CHANGES = {
     'TV_GUIDE_MENU_TITLE': ('-X-', 'TV Guide'),
     'FIND_MENU_TITLE': ('Find TV, Movies  & Videos', 'Find TV, Movies, & Videos'),
     'SHOWCASES_MENU_TITLE': ('Apps & Games', 'Showcases & Apps'),
+    # The retired service has no local catalogue. Keep the original Apps
+    # screen, custom providers and functional HME Add-an-App setup intact.
+    'DISPLAY_SHOWCASES_LAUNCH_POINT': (('true','false'), 'false'),
     'FIND_WISHLIST_TITLE': ('WishList Searches', 'WishList Saved Searches'),
     'TIVO_LEFT_MENU': ('0;1;2;3;4;5;6', '0;2;3;4;5;6'),
     # With OnePass enabled Encore titles Manage with this value instead of
@@ -34,6 +39,38 @@ CHANGES = {
         'To access Music & Photos, make sure DLNA is installed on at least one connected Jellyfin provider.'),
     'MANAGE_ONE_PASS_MENU_TITLE': ('Manage Recordings & %(ResRuntimeFeatures.SEASON_PASS_NAME)',
                                    'Manage Recordings & OnePass'),
+}
+
+# Original TvNpkServiceTheme values, verified against
+# TvPresentationUtil::GetStringForChannelGenre and TvPresentationDocument's
+# field table. The stock Central controller parses alternating id/title pairs
+# into its own TvGuideItem objects; these are channel, not programme, genres.
+UK_GUIDE_CATEGORIES = (
+    (253, 'All Channels'), (254, 'My Favourites'), (15, 'HD'),
+    (7, 'Movies'), (10, 'Sport'), (5, 'Kids'), (8, 'Music'),
+    (9, 'News'), (6, 'Lifestyle'), (18, 'Documentaries'),
+)
+UK_LEFT_MENU = '100;104;101;2;3;5;6'
+UK_CHANGES = {
+    'CENTRAL_TITLE': ('TiVo Central', 'Home'),
+    'CENTRAL_TITLE_WITH_QUICK_MENU': ('Menu', 'Home'),
+    'TIVO_LEFT_MENU': ('0;1;2;3;4;5;6', UK_LEFT_MENU),
+    'DISKLESS_TIVO_LEFT_MENU': ('0;7;1;2;3;4;5;6', UK_LEFT_MENU),
+    'TV_GUIDES_MENU_TITLE': ('-X-', 'TV Guide'),
+    'FIND_MENU_TITLE': ('Find TV, Movies  & Videos', 'Search & Discover'),
+    'SHOWCASES_MENU_TITLE': ('Apps & Games', 'Apps & Games'),
+    'SETTINGS_MENU_TITLE': ('Settings & Messages', 'Help & Settings'),
+    'MANAGE_MENU_TITLE': ('Manage Recordings & Downloads', 'My Shows & Recordings'),
+    'MANAGE_ONE_PASS_MENU_TITLE': ('Manage Recordings & %(ResRuntimeFeatures.SEASON_PASS_NAME)',
+                                   'My Shows & Recordings'),
+    'TIVO_MANAGE_MENU': ('17;18;19;20;21;23;24;25;26', '0;20;21;23;24;25;26'),
+    'TIVO_FIND_MENU': ('10;11;15;13', '10;1;11;13'),
+    'ON_DEMAND_MENU_TITLE': ('-X-', 'On Demand'),
+    'VOD_MENU_TITLE': ('-X-', 'On Demand'),
+    'ENABLE_TV_GUIDES_MENU': ('false', 'true'),
+    'ENABLE_CATCH_UP_AND_ON_DEMAND_MENU': ('false', 'true'),
+    'TV_GUIDE_TITLES_GENRES_MAP': ('', ';'.join(str(value)
+        for category in UK_GUIDE_CATEGORIES for value in category)),
 }
 
 
@@ -138,21 +175,27 @@ def dump(mapping):
     return ''.join(out).encode('latin1')
 
 
-def rewrite(data):
+def rewrite(data, layout=None):
+    layout = layout or os.environ.get('OPENTE3_UI_LAYOUT', 'tivo_central')
+    if layout not in ('tivo_central', 'home_live'):
+        raise ValueError('Unknown original Central layout')
     mapping = load(data)
     if dump(mapping) != data:
         raise ValueError('Locale resource does not round-trip')
-    for key, (original, new) in CHANGES.items():
+    changes = dict(CHANGES)
+    if layout == 'home_live':changes.update(UK_CHANGES)
+    for key, (original, new) in changes.items():
         entry = mapping.get(key)
-        if not isinstance(entry, Value) or entry.value != original:
+        if not isinstance(entry, Value) or entry.value not in (original if isinstance(original,tuple) else (original,)):
             raise ValueError(f'Unexpected original value for {key}')
         entry.value = new
     return dump(mapping)
 
 
-def prepare(session, firmware):
+def prepare(session, firmware, layout=None):
     """Return [(session file, guest path)] for each locale to bind."""
     session, firmware = Path(session), Path(firmware)
+    layout=layout or os.environ.get('OPENTE3_UI_LAYOUT','tivo_central')
     binds = []
     for locale in LOCALES:
         relative = RELATIVE.format(locale)
@@ -160,6 +203,19 @@ def prepare(session, firmware):
         if not source.is_file():
             continue
         target = session / ('central-' + locale + '.val')
-        target.write_bytes(rewrite(source.read_bytes()))
+        target.write_bytes(rewrite(source.read_bytes(), layout))
         binds.append((target, '/' + relative))
+        if layout=='home_live':
+            common_relative=COMMON_RELATIVE.format(locale)
+            common_source=firmware/common_relative
+            if not common_source.is_file():continue
+            data=common_source.read_bytes();mapping=load(data)
+            if dump(mapping)!=data:raise ValueError('Common locale does not round-trip')
+            entry=mapping.get('TIVO_CENTRAL_TITLE')
+            if not isinstance(entry,Value) or entry.value!='TiVo Central':
+                raise ValueError('Unexpected original TIVO_CENTRAL_TITLE')
+            entry.value='Home'
+            common_target=session/('central-common-'+locale+'.val')
+            common_target.write_bytes(dump(mapping))
+            binds.append((common_target,'/'+common_relative))
     return binds

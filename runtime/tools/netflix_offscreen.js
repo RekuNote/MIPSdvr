@@ -8,6 +8,14 @@ const fd=Number(process.env.OPENTIVO_NETFLIX_FRAME_FD);
 if(!Number.isInteger(fd)||fd<3)throw Error('Missing Netflix presentation transport');
 const profile=process.env.OPENTIVO_NETFLIX_PROFILE;
 if(!profile)throw Error('Missing Netflix private profile');
+const keyboardFocus=path.join(profile,'..','keyboard-focus.json');
+function publishKeyboardFocus(editing){
+  const temporary=keyboardFocus+'.new';
+  try{fs.writeFileSync(temporary,JSON.stringify({generation:process.env.OPENTIVO_NETFLIX_INPUT_GENERATION,editing:editing===true}),{mode:0o600});fs.renameSync(temporary,keyboardFocus);}catch{}
+}
+electron.ipcMain.on('opentivo-text-entry',(event,editing)=>{
+  if(typeof editing==='boolean'&&window&&!window.isDestroyed()&&event.sender===window.webContents)publishKeyboardFocus(editing);
+});
 app.setPath('userData',profile);
 app.commandLine.appendSwitch('autoplay-policy','no-user-gesture-required');
 app.commandLine.appendSwitch('force-device-scale-factor','1');
@@ -37,6 +45,7 @@ class NativeWindow extends electron.BrowserWindow{
       blocked=!stream.write(Buffer.concat([header,pixels]));
     });
     contents.setFrameRate(60);contents.startPainting();contents.focus();
+    contents.on('did-start-navigation',(_event,_url,_inPlace,isMainFrame)=>{if(isMainFrame)publishKeyboardFocus(true);});
     contents.on('did-finish-load',()=>console.log('OPENTIVO_NETFLIX_PAGE_READY'));
     contents.on('did-fail-load',(_event,code)=>console.log('OPENTIVO_NETFLIX_LOAD_FAILED code='+code));
     contents.on('render-process-gone',(_event,details)=>console.log('OPENTIVO_NETFLIX_RENDERER_EXIT reason='+details.reason));

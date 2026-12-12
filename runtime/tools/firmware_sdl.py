@@ -459,6 +459,13 @@ class Viewer:
                         if setup_input.active():setup_input.send('text',text)
                     elif kind == 0x300:
                         key = ctypes.c_int32.from_buffer(event, 20).value
+                        # My Shows is an appliance shortcut, including from a
+                        # player/app. Editable fields retain ordinary typing.
+                        if (key==ord('m') and not setup_input.active() and
+                            not (self.youtube and self.youtube.active and self.youtube.text_entry_active())):
+                            if binding_input.capture(key,event.raw[13]!=0):continue
+                            if self.session:self.keys.put('NOWSHOWING',repeated=event.raw[13]!=0)
+                            continue
                         if self.youtube and self.youtube.active and self.youtube.keypress(key):continue
                         if self.youtube and self.youtube.active and key in (27,8):
                             self.youtube.button('BACK');continue

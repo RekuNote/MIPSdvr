@@ -51,6 +51,38 @@ def automatic(data,channels,usable,last=None):
     healthy=[c for c in candidates if health.get(c[2],{}).get('available') is True]
     return next(iter(healthy or candidates),None)
 
+def startup(data,session,channels,usable):
+    """Lowest visible displayed number, using this process's staged view only.
+
+    Saved preferences may describe a pending change. The validated session
+    table is the one the native numeric-input/Guide adapters actually use.
+    This returns the unchanged native number/UUID for the chosen display row.
+    """
+    from channel_numbers import Crosswalk,preferences
+    entries=[{'id':identity,'number':(major,minor)} for major,minor,identity in channels]
+    crosswalk=Crosswalk(entries)
+    path=Path(data)/'linuxfs/sessions'/session/'etc/opente3-channel-numbers.tsv'
+    try:
+        if path.is_symlink() or path.stat().st_size>2*1024*1024:raise ValueError('Invalid session number table')
+        raw=path.read_bytes();lines=raw.decode('ascii').splitlines()
+        if not lines or lines[0]!='OPENTE3_CHANNEL_NUMBERS\t1\tcustom':raise ValueError('Default session numbers')
+        overrides={}
+        for line in lines[1:]:
+            fields=line.split('\t')
+            if len(fields)!=5 or any(not field.isdecimal() for field in fields[:4]):raise ValueError('Invalid session number table')
+            major,minor,display_major,display_minor=map(int,fields[:4]);identity=fields[4]
+            original=crosswalk.by_native.get((major,minor))
+            if original is None or original.id!=identity or identity in overrides:raise ValueError('Session number identity differs')
+            overrides[identity]=(display_major,display_minor)
+        if len(overrides)!=len(entries):raise ValueError('Incomplete session number table')
+        active=Crosswalk(entries,preferences({'version':1,'mode':'custom','overrides':overrides}))
+        if active.wire()!=raw:raise ValueError('Noncanonical session number table')
+        crosswalk=active
+    except (OSError,ValueError,UnicodeError):pass
+    present=_present(data,channels)
+    candidates=[row for row in usable if present is None or row[2] in present]
+    return min(candidates,key=lambda row:(crosswalk.by_id[row[2]].display_number,row[2]),default=None)
+
 def snapshot(data):
     data=Path(data)
     channels=[]
@@ -106,7 +138,7 @@ def following(data,identity=None):
         return automatic(data,channels,usable)
     return next((c for c in usable if current and c[:2]>current[:2]),usable[0])
 
-def publish(data,session):
+def publish(data,session,initial=False):
     """The native adapter sees only opaque channel numbers, never credentials."""
     channels,hidden,unavailable=snapshot(data)
     directory=Path(data)/'linuxfs/sessions'/session/'etc'
@@ -120,11 +152,9 @@ def publish(data,session):
     # no received channels. Do not keep that empty derived selection forever:
     # the regular publisher can seed it once a genuinely visible channel exists.
     # A populated preference and every user-owned visibility bit are untouched.
-    if not preferred.exists() or not preferred.read_text().strip():
+    if initial or not preferred.exists() or not preferred.read_text().strip():
         usable=[c for c in channels if c[:2] not in hidden and c[2] not in unavailable]
-        try:last=json.loads((Path(data)/'jellyfin/last-live-channel.json').read_text()).get('id')
-        except (OSError,ValueError):last=None
-        target=automatic(data,channels,usable,last)
+        target=startup(data,session,channels,usable)
         if target is not None or not preferred.exists():
             pending=preferred.with_suffix(f'.{os.getpid()}.pending')
             pending.write_text(f'{target[0]}\t{target[1]}\n' if target else '')

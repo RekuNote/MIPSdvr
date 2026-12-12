@@ -375,7 +375,8 @@ class LibraryCache:
             state={'scope':scope,'updated':time.time(),'profile':taste,'count':len(picks)}
             db.execute("INSERT OR REPLACE INTO meta VALUES ('browse_profile',?)",(json.dumps(state,separators=(',',':')),))
 
-    def page(self, offset, limit, *, kinds=None, text=None, series_id=None, curation=None):
+    def page(self, offset, limit, *, kinds=None, text=None, series_id=None, curation=None,
+             search_sort='relevance'):
         if series_id:series_id=uuid.UUID(str(series_id)).hex
         kinds = ('Episode',) if series_id else tuple(kinds or ('Movie', 'Series'))
         scopes = ['Episode:' + series_id] if series_id else list(kinds)
@@ -403,6 +404,7 @@ class LibraryCache:
             where += (" AND EXISTS (SELECT 1 FROM json_each(body,'$.ProviderIds') "
                       "WHERE trim(CAST(value AS TEXT))<>'')")
         if text:
+            if search_sort not in ('relevance','title'):raise ValueError('Unknown search ordering')
             # instr treats % and _ literally and handles normalized Unicode.
             for word in normalized(text).split():
                 where += ' AND instr(search,?)>0'; args.append(word)
@@ -455,6 +457,24 @@ class LibraryCache:
             if not available:
                 return None
             order = browse_order or ('season,episode,sort,id' if series_id else 'sort,id')
+            if text and search_sort=='relevance' and not series_id:
+                # Rank the ENTIRE matching local index before LIMIT/OFFSET.
+                # Sorting an alphabetic prefix in Titles hides later matches,
+                # especially article-prefixed names in one-character Search.
+                # Reuse the exact native-search key, including account interest
+                # and ratings; no remote scan or schema migration is needed.
+                from functools import lru_cache
+                from jellyfin_titles import search_order
+                @lru_cache(maxsize=4096)
+                def decoded(value):return tuple(json.loads(value))
+                def compare(left,right):
+                    a,b=decoded(left),decoded(right)
+                    return (a>b)-(a<b)
+                db.create_function('opente3_search_order',1,
+                    lambda body:json.dumps(search_order(json.loads(body),text),separators=(',',':')),
+                    deterministic=True)
+                db.create_collation('opente3_search',compare)
+                order='opente3_search_order(body) COLLATE opente3_search'
             rows = db.execute('SELECT body,'+pick_fields+' FROM items WHERE ' + where + ' ORDER BY ' + order +
                               ' LIMIT ? OFFSET ?', select_values+args+order_values+[limit, offset]).fetchall()
         items=[]

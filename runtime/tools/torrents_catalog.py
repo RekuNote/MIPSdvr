@@ -298,11 +298,11 @@ class Catalog:
               fields=['hashString','percentDone','rateDownload','eta','status','errorString','peersConnected','totalSize','metadataPercentComplete'])['torrents']}
         result=[]
         for key,job in jobs.items():
-            row=live.get(key) or {};part=row.get('percentDone') or 0
-            state=('problem' if job.get('problem') or row.get('errorString') else 'paused' if job.get('paused') or row.get('status')==0 else 'filing' if part>=1 else 'starting' if not row.get('peersConnected') and not part else 'downloading')
+            row=live.get(key) or {};part=row.get('percentDone')
+            state=('problem' if job.get('problem') or row.get('errorString') else 'unknown' if not row else 'paused' if job.get('paused') or row.get('status')==0 else 'filing' if part is not None and part>=1 else 'unknown' if part is None else 'starting' if not row.get('peersConnected') and not part else 'downloading')
             _,_,season,episode=parse(job['name'])
-            result.append(dict(job['detail'],id=key,name=job['name'],indexer=job['indexer'],percent=int(part*100),rate=row.get('rateDownload') or 0,eta=max(0,row.get('eta') or 0),
-                               size=row.get('totalSize') or job['size'],peers=row.get('peersConnected') or 0,state=state,message=job.get('problem') or ('The torrent client reported a problem with this download.' if row.get('errorString') else ''),
+            result.append(dict(job['detail'],id=key,name=job['name'],indexer=job['indexer'],percent=int(part*100) if part is not None else None,rate=row.get('rateDownload'),eta=row.get('eta') if (row.get('eta') or 0)>=0 else None,
+                               size=row.get('totalSize') or job['size'],peers=row.get('peersConnected'),state=state,message=job.get('problem') or ('The torrent client reported a problem with this download.' if row.get('errorString') else ''),
                                season=season,episode=episode,added=job['added']))
         return sorted(result,key=lambda row:row['added'])
 

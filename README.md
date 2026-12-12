@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 56**
+**Latest public release: 0.1.5 · Release 57**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software, a local channel service or your Jellyfin servers for television, guide data and media.
 
@@ -37,6 +37,8 @@ The appliance boots into the original television interface. You can use the buil
 
 Internet access is needed to download Debian and installation packages. Local Channels accepts your playlist or stream URLs and EPG sources. If you use an external Jellyfin server for Live TV, configure its channels and guide data there first.
 
+No personal configuration, channels, playlists or external server accounts are preinstalled. Add your own sources during setup; a software update preserves the existing installation's configuration.
+
 Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Booting the USB installer is a useful first compatibility check.
 
 ## Screenshots
@@ -54,7 +56,9 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 56 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 57 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+
+Build 57 also fixes the USB selector display and checks refreshed partition metadata and drive letters before copying installation files.
 
 1. Open the Media Creation Tool and select your supported Premiere VHD in the opening dialog. The main interface appears after validation and uses the original TiVo assets extracted from that image.
 2. Choose your Debian ISO, or select **Download** beside it. Pick a destination for the ISO; progress and **Cancel** are available during the download. The file is selected only after its SHA-256 matches Debian's published checksum.
@@ -89,6 +93,8 @@ Build 55 adds multi-room viewing between MIPSdvr boxes, plays more film formats 
 
 Build 56 adds configurable torrent search and downloads in the original menus and Desktop companion, a first-boot choice between an external Jellyfin server and Local Channels, a limited preview of custom channel numbers, and saved playback positions for supported On Demand and downloaded items. It corrects paused seeking and rewind landing, clears recovered signal warnings, and uses **Series Link+** and **Series Link** wording when the country is set to United Kingdom.
 
+Build 57 adds independent **Wine Red / Blue** theme and **Home & Live (UK) / TiVo Central (US)** layout preferences, using the original menus, fonts and navigation. The UK Home layout includes separate Catch Up views. Finished torrent downloads refresh into native My Shows automatically, with Resume and Info, improved channel-logo fit and corrected YouTube registration and TiVo-button return to Home. Local Channels gains portable **.TVLIST** import/export, and Desktop **0.2.4** adds **Run in Tray** and **Start on Boot** settings. Search prioritizes title relevance and handles delayed results, series bookmarks retain their native confirmation, and initial Live TV selection uses the lowest visible displayed channel number.
+
 ### USB partition mode
 
 **Options → Use an existing USB partition** targets an eligible empty FAT32 volume or replaces a recognized Linux installer. Other partitions are preserved; this mode does not shrink, repartition or format the drive. Some computers boot only the first USB partition, so hardware support still matters. Whole-drive mode is the straightforward installation path.
@@ -96,6 +102,8 @@ Build 56 adds configurable torrent search and downloads in the original menus an
 ### Software-update support
 
 The MCT can prepare a verified USB software update. The appliance checks the update and asks for confirmation before installation. Update mode preserves settings, recordings and data. Release 48 is the initial public release; this capability is included for maintenance and subsequent compatible software packages.
+
+The appliance also checks the project's latest GitHub release in the background. A newer compatible version appears on Home/TiVo Central as a **WiFi Update**, using the same update entry, confirmation and progress screens as USB updates. Checking does not download the MCT or interrupt playback. After you confirm, it downloads the current release's MCT, verifies the signed software package and installs the update while preserving your settings and recordings. USB updates remain available when an internet connection is unavailable.
 
 ### Generate MIPSdvr Desktop
 
@@ -110,17 +118,25 @@ The MCT also offers a `--verify-bundle` self-check. That verifies bundled files;
 Channels and listings come from Jellyfin Live TV and appear in the original full Guide, mini guide and programme banner.
 
 - Channel numbers stay stable when the imported lineup changes.
+- At startup, the initial live channel and Guide anchor use the lowest visible displayed number, including active custom numbers. Opening the Guide afterwards does not repeatedly retune playback.
 - Programme titles, descriptions, channel logos and supplied episode information populate the original interface. Missing or conflicting provider metadata can still leave gaps.
 - Provider access and current guide information are checked in the background at ten-minute intervals. This does not guarantee that every upstream playlist or missing programme listing can be refreshed successfully.
 - A provider outage retains its last complete guide cache while other providers can continue refreshing.
 - **OK/Select** opens the mini guide during supported playback. For recordings and On Demand, it uses the last selected live channel.
 - The mini guide uses the original recording indicator for a programme that is recording.
+- Guide genre filters show their matching channels; an empty filter displays the native no-matching-channels message.
+
+With the country set to United Kingdom, numeric menu and Guide dates use zero-padded **DD.MM** formatting, such as **09.12** for 9 December.
+
+Local Channels source lists can be exported and imported as **.TVLIST** files. They carry dynamic playlist/stream and EPG sources, authored playlists, channel logos and optional custom channel numbers. Programme listings refresh from their sources rather than travelling as a stale guide snapshot. Existing source identities are preserved when matching imported entries. Custom numbers retain the installation's normal activation checks.
 
 ### Pause, rewind and fast-forward
 
 Native Live TV buffering supports pause/resume, rewind, multiple forward-scan speeds and frame advance. Rewind is limited to material accumulated on that tuner since tuning. Forward scan stops at the live edge; it cannot skip beyond incoming television.
 
 Changing channel starts a new channel buffer. Seeking can briefly expose an incomplete picture until a suitable keyframe arrives. A running buffer is not a substitute for scheduling a recording you want to retain.
+
+Native HLS playback retries a failed segment opening once before moving on. This can recover a transient failure without dropping that segment's pictures; it does not remove pauses caused by an upstream timeout or guarantee uninterrupted playback.
 
 ### Channel selection and availability
 
@@ -132,6 +148,8 @@ Use the original **Channel List** settings to make personal channel selections. 
 
 The original TiVo scheduler and recorder manage local DVR recordings. Supported flows include recording a guide item, creating OnePass selections, creating auto-recording WishLists, viewing recordings in My Shows, and playing saved material with pause, rewind and fast-forward.
 
+The **My Shows** remote button and the default **M** keyboard shortcut open My Shows directly.
+
 Scheduling and matching depend on the guide data supplied by Jellyfin. Missing episode identifiers, incorrect times and ambiguous titles can affect repeat handling and recording results. Native DVR remains experimental: long-running workloads, precise recording endpoints and compatibility across providers are not fully certified.
 
 ### Recording and folder information
@@ -141,12 +159,16 @@ My Shows uses programme metadata from the guide and, where available, your Jelly
 | Selection | Information shown when available |
 | --- | --- |
 | A recording or completed download | Artwork, description, duration, age rating, season/episode information and the recorded or associated channel logo |
-| A series folder | Series artwork, genres, episode count and known HD episode total |
+| A series folder | Series artwork, genres, episode count and known HD episode total; bookmarked On Demand folders show the number available |
 | A folder row | Its title followed by the item count in square brackets, including `[1]` |
 
-Release years are hidden by default and can be enabled in My Shows Options. Artwork uses a text-aware 4:3 presentation: it tries to keep the title visible and uses a full-image fit when it cannot establish a safe crop. Ratings, episode numbers, HD totals and channel logos require the corresponding source information; they are not invented when absent.
+Recording folders and bookmarked series use their available show artwork in the native preview. A bookmarked On Demand folder shows **X available** below its thumbnail. When a folder includes recordings and available On Demand episodes, its summary identifies both counts, with an HD total when known. When no verified count is available, **Availability pending** is shown while the source is incomplete or unavailable; an unfinished request is not reported as zero available.
 
-`Manual:` is the original firmware's label for manual or live-buffer saves. It is not added to ordinary OnePass or WishList titles by the custom code.
+Release years are hidden by default and can be enabled in My Shows Options. Artwork fits the whole image over a cached blurred background, preserving its aspect ratio. **Appearance → Text-aware thumbnail cropping** is an optional setting, off by default. When enabled, it tries to keep detected lettering inside a 4:3 crop and retains the whole image when a safe crop cannot be established. Discovery uses the original portrait layout, with the title beside the artwork, when no wide image or usable crop is available. Ratings, episode numbers, HD totals and channel logos require the corresponding source information; they are not invented when absent.
+
+Filename-derived titles and episode labels are cleaned for display while retaining available season and episode information.
+
+The original firmware's `Manual:` prefix for manual or live-buffer saves is hidden in displayed recording titles. Stored metadata and recording behavior are unchanged.
 
 My Shows includes **All**, **Kids**, **TV Series**, **Sports**, **Movies**, **Suggestions**, **Going Away Soon**, **Video Providers**, **Devices** and **Partially Watched**, with visibility controlled by the original settings and supplied genre information. Going Away Soon and Devices appear when relevant content or devices are present. Supported filters also include completed downloads and explicit bookmarks; provider and device views retain their original inventory.
 
@@ -157,18 +179,23 @@ On Demand browses the movies and shows available to your configured accounts and
 - **Featured** recommends available, unwatched titles using the configured Jellyfin account's actual watch history, genre and director preferences, supplied ratings and some variety. History is refreshed in the background at ten-minute intervals. An account without usable history receives a rating-based selection.
 - **Movies**, **TV Shows** and **Top Rated** use Jellyfin's supplied community rating, with a normalized critic score as the fallback. Ratings are compared across the permitted catalogue and servers before choosing the displayed selection; large rating ties no longer fall back to an alphabetical first page. Unrated entries follow rated titles outside Top Rated.
 - **Recently Added** keeps date order; **Top Rated** remains a rating-focused selection.
-- The original three-column grid has larger titled artwork and a details preview. Title-bearing provider images and 4:3 crops aim to keep lettering legible at television viewing distance.
+- **Search** puts exact title matches and title prefixes ahead of looser keyword matches, then uses the account's viewing history and supplied ratings. Matching cached titles are ranked across selected sources before results are divided into pages. Known results remain available while slow or offline providers are pending; delayed provider pages can continue adding results instead of an unfinished request becoming a final empty result. Matched letters remain readable on the selected Wine Red result.
+- The original three-column grid has larger titled artwork and a details preview. Artwork preserves the whole image unless optional text-aware thumbnail cropping is enabled in Appearance.
 - Known missing, inaccessible, virtual and unsupported entries are omitted. Empty series are excluded using the available episode counts. Availability can change after browsing.
 - Titles without a usable metadata match can be omitted from these browsable selections.
 - A slow episode request keeps known cached episodes available while it retries. An unfinished or failed request does not become a confirmed empty series.
 
 For a series with available episodes, **Get this show → Bookmark in My Shows** appears above **Create a OnePass**. This adds only the series you select; it does not import your whole On Demand catalogue into My Shows.
 
+In **Home & Live (UK)**, the **Catch Up** submenu offers **Search**, **Trending**, **Channels**, **Last 7 Days**, **All**, **Genres** and **Continue Watching**. These use available TV from your media servers. Trending uses supplied ratings and the account's recommendations; Channels and Genres group the actual catalogue metadata. Last 7 Days uses episodes' supplied premiere dates, and Continue Watching uses unfinished episode playback positions. Episode views depend on the episodes currently indexed in the catalogue and can be empty. This does not add a past-broadcast archive to a live channel that has none.
+
 Series with available episodes also offer **Watch now** directly. Supported films, episodes and finished downloads retain their playback position and offer **Resume playing** or **From beginning** when reopened.
 
 ### Playback, information and tracks
 
 Supported On Demand playback uses the original player and programme banner. **Info** opens programme information during supported playback. Audio and subtitle selections are routed to the active renderer where supported by the source.
+
+Fullscreen playback controls reveal the original progress bar. While playing, **Play** dismisses a visible bar. When paused, **Play** resumes playback and keeps the bar visible. Normal auto-hide remains available.
 
 Playback continues when opening HD menus or the Guide, using the mini player where the original screen provides one.
 
@@ -198,7 +225,8 @@ These services install when you enable Torrents on a fresh system. Updates prese
 
 - **Search** finds releases through your configured indexers. Choose a version under **Download**, with size, seeders, leechers and source details available when supplied. Titles and artwork use matched film or series metadata; the original release name remains available in the details.
 - **In progress** lists active and queued downloads, with a maximum of four ongoing downloads. **Finished** lists completed items with their available artwork, description, length and size.
-- Completed playable items offer **Watch now → From Downloads** before remote Jellyfin sources. You can bookmark them in My Shows.
+- Verified finished films and downloaded episodes managed by Torrents appear automatically in native My Shows, with artwork, metadata, folders, Info and saved Resume position. New completions appear without restarting the interface. This does not add the rest of a Jellyfin library.
+- Completed playable items also offer **Watch now → From Downloads** before remote Jellyfin sources. Existing copies and bookmarks are deduplicated in the displayed inventory.
 - On Demand Search includes torrents by default. Change **Include Torrents** in its search options to limit results to your media servers. An available torrent is a download option; it is not presented as an already playable stream.
 
 Results and download speeds depend on the configured indexers and available peers. A metadata match or search result does not guarantee that a release can finish downloading or that every file it contains can play.
@@ -225,10 +253,10 @@ Other MIPSdvr boxes on the same home network appear there too, without any setup
 
 | Application or menu | Availability |
 | --- | --- |
-| YouTube | Custom full-screen integration with remote navigation and working playback. Occasional display-frame loss remains. |
-| Original Netflix client | Not operational with the supplied image; valid device provisioning is absent. |
-| Vudu / Opera TV Store | Original launchers may appear when their client files exist; provider playback is unverified. |
-| Showcases | The original screen can open, but the bundled catalogue is empty. |
+| YouTube | Custom full-screen integration with remote playback, thumbs, captions, description and comments controls. Occasional display-frame loss remains. |
+| Original TiVo apps | Retired app entries are hidden; the custom YouTube app remains visible. |
+| Vudu / Opera TV Store | Retired launchers are hidden, even when their original client files exist. |
+| Showcases | Hidden because its original catalogue is empty. Local Home Network Apps can still be added through Add an App. |
 
 The presence of an original app's files or launcher does not establish that its online service accepts the device. Working third-party service accounts and retired-client compatibility are not included with this release.
 
@@ -238,7 +266,7 @@ The presence of an original app's files or launcher does not establish that its 
 
 **Remote Control Setup** includes **IR Remote Setup** for learning a supported USB receiver's buttons and **Keyboard Binding Setup** for assigning keys. IR and keyboard bindings are kept separately. Repeat handling is included for supported receivers, but receiver compatibility and wake support vary.
 
-The paired Desktop app supplies an on-screen remote as another input method. A theme picker and an authentic Virgin Media UK remote-buttontip selector are not included in this release.
+The paired Desktop app supplies an on-screen remote as another input method. An authentic Virgin Media UK remote-buttontip selector is not included in this release.
 
 ### Server, display, sound and storage options
 
@@ -252,12 +280,19 @@ The paired Desktop app supplies an on-screen remote as another input method. A t
 | Autoplay Next Episode | Enable the optional On Demand continuation behavior; default off. |
 | Show Battery Percentage | Show battery percentage and level on supported portable PCs, including HD menus and the Guide. The indicator follows modal dimming. |
 | 4K Support (Experimental) | Raise the decoder's resolution limit; default off. It does not promise a 4K interface, 4K source compatibility or 60 fps playback. |
+| Text-aware thumbnail cropping | Optionally crop artwork around detected lettering; default off. Whole-image fitting remains the fallback. |
 | External Storage | Choose storage for **new My Shows downloads**. Existing files stay where they are; this does not migrate all DVR recordings. |
 | Reboot to Linux Desktop | Leave appliance use and reboot into the Linux desktop mode. |
+
+Appearance preferences select **Wine Red** or **Blue** independently from **Home & Live (UK)** or **TiVo Central (US)**. An unset preference follows the appliance country; United Kingdom defaults to Wine Red and Home & Live. The original screen widgets, firmware fonts and navigation are retained. Wine Red also covers native playback panels, inactive highlights, functional icons, loading indicators and Please Wait backgrounds. In Wine Red, native popups use opaque black panels with thin plum borders and readable headings, retaining the original background dimming. Signal-retry notifications have a dark plum background with white text. Menu arrows and checkmarks are white, retaining their original shapes and meaningful status colours.
+
+Wine Red inactive highlights shorten only at their right edge to meet the adjacent active bar, preserving native layout and text positions. Original SD Settings and video-format menus use a smooth Wine background, thin plum panel border, red selection and light text, retaining the TiVo logo. Discovery cards use dark backgrounds, grey outlines and light grey labels; focused cards and their expanded preview follow the red theme without the old shine. Miniplayer video stays rectangular, with a separate subtly rounded outline and a faint shadow. These paint changes leave Blue unchanged.
 
 Available menu entries depend on the hardware and configuration. Network and Discovery bar settings are also provided.
 
 Successful settings and subtitle selections use the normal selection sound; genuine failures retain error feedback.
+
+Settings labels display literal ampersands correctly, including **Restart & Refresh Channels**.
 
 Connected, available HDMI/DisplayPort audio takes priority at startup and when outputs change. Other working audio is the fallback. Route changes preserve the existing volume and mute state.
 
@@ -265,7 +300,7 @@ Native standby can request host suspend when power management is supported and s
 
 If internet connectivity is absent for ten minutes, the appliance can open its Connect to the Internet page. This helps reconnect the PC; it cannot fix an unavailable Jellyfin server or upstream channel provider.
 
-## MIPSdvr Desktop 0.2.3
+## MIPSdvr Desktop 0.2.4
 
 Generate the .exe from the MCT's Desktop companion page, open it on a Windows PC on the same network, select your DVR and pair using the code shown by the appliance. Saved pairing credentials are protected for your Windows account.
 
@@ -289,6 +324,8 @@ For live programmes without their own artwork, Desktop can fall back to a pictur
 
 Desktop also contains discovery, network remote control and supported TiVoConnect recording operations for compatible original TiVo devices. Recording access requires the device's Media Access Key and certificate trust where applicable. Protected recordings can be unavailable, and transferred `.TiVo` files retain their encryption. This does not install MIPSdvr on those devices or establish compatibility with every TiVo model.
 
+**Run in Tray** keeps Desktop available in the Windows notification area when its window is minimized or closed. Open it again from the tray icon, or choose **Exit** there to stop it. **Start on Boot** launches Desktop when you sign in to Windows; with Run in Tray enabled, that startup stays in the tray. Both preferences are saved for your Windows account. Desktop and its notification cards follow the selected appliance's Blue or Wine Red appearance. Recording-start cards use an actual decoded channel frame when available; saved-recording and download cards use available artwork. **Notifications** can report newly observed recording starts, saved recordings and completed downloads, without replaying the existing history when Desktop connects.
+
 ### Remote Display
 
 Choose **Remote Control → Remote Display...** to open the DVR's actual screen in a separate window. Menus, overlays and the currently presented video are captured together.
@@ -310,7 +347,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 56. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 57. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
@@ -322,7 +359,7 @@ This is a user-test release. The current installer is build 56. The following ob
 | YouTube | A 60 fps sample decoded and transferred all 1,200 frames over about 20 seconds; the display path averaged about 59.2 fps and still replaced occasional frames. |
 | Remote Display | Actual appliance picture at about 30 fps, with the shorter client buffer described above. |
 
-Some live feeds still return upstream timeouts or HTTP 503 errors. Slow additional servers can fail to start media, and provider metadata may be incomplete or incorrect. The full Debian ISO was not downloaded during the downloader's validation; metadata checks and controlled offline transfer/checksum tests were used.
+Some live feeds still return upstream timeouts or HTTP 503 errors, causing pauses or gaps despite the bounded segment retry. The measured samples above do not certify sustained playback on every channel. Slow additional servers can fail to start media, and provider metadata may be incomplete or incorrect. The full Debian ISO was not downloaded during the downloader's validation; metadata checks and controlled offline transfer/checksum tests were used.
 
 Other open limits include long-running DVR reliability and recording endpoints, subtitle compatibility across providers, complete autoplay validation, sustained disc-image playback, Desktop's native recording inventory/transfer coverage, and legacy app provisioning.
 
@@ -333,7 +370,7 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 These are planned work, not features included in this release. There is no fixed delivery date.
 
 - Broader Plex and Emby compatibility beyond the initial experimental video-library adapters.
-- **Native Android TV app support**, including integration for apps such as Netflix, Disney+ and BBC iPlayer, with television remote control and a consistent launch experience. This does not make the retired original TiVo clients operational.
+- **Release 58: Android TV app support**, including integration for compatible apps, television remote control and a consistent launch experience. Runtime, architecture and DRM compatibility still require validation.
 - Smoother first-speed rewind and faster recovery after seeking.
 - Wider availability of custom channel numbering while preserving channel identity, recording schedules and OnePass matches.
 - More consistent artwork and programme details across Guide exploration, downloads and My Shows, plus clearer availability and bookmark labels.
@@ -342,4 +379,6 @@ These are planned work, not features included in this release. There is no fixed
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **56**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **57**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+
+Native error footers direct you to [GitHub issues](https://github.com/RekuNote/MIPSdvr/issues) and retain the actual error code. Include that code when reporting the problem.

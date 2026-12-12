@@ -50,4 +50,28 @@ class SavedVodMetadata(unittest.TestCase):
     def test_other_native_recording_sources_do_not_gain_an_unrequested_ip_metadata_file(self):
         self.item.pop('_local_download');self.publish()
         self.assertFalse((self.etc/'opente3-jellyfin-vod').exists())
+    def test_saved_copy_native_recording_carries_same_permitted_resume_as_vod(self):
+        self.mind.on_demand.playback_position=lambda item,native=False:871234
+        record=self.publish()
+        self.assertEqual(record['vBookmark'],[{'.type':'TvDbBookmark','objectName':'',
+            'time':{'.type':'TvBusDuration','nanoseconds':871234000000}}])
+        showing=(self.etc/'opente3-jellyfin-vod-map.tsv').read_text().split()
+        self.assertEqual(showing[-1],'871234')
+    def test_absent_zero_invalid_or_out_of_duration_position_has_no_native_bookmark(self):
+        duration=self.item['RunTimeTicks']//10000
+        for position in (None,0,-1,True,duration,duration+1,2**31):
+            with self.subTest(position=position):
+                self.mind.on_demand.playback_position=lambda item,native=False:position
+                self.assertEqual(self.publish()['vBookmark'],[])
+    def test_saved_native_bookmark_round_trips_original_idl_schema(self):
+        firmware=Path(os.environ.get('OPENTE3_TEST_FIRMWARE',TOOLS.parent/'research/extracted/root'))
+        registry=firmware/'tvlib/idl/all.tvbin'
+        if not registry.is_file():self.skipTest('original firmware fixture not supplied')
+        from idl_wire import Codec as WireCodec
+        codec=WireCodec(registry);type(self.mind)._codec=codec
+        self.mind.on_demand.playback_position=lambda item,native=False:871234
+        value=codec.decode(self.mind.native_recording(self.number,self.item,1448))
+        self.assertEqual(value['vBookmark'][0]['time']['nanoseconds'],871234000000)
+        self.assertEqual(value['vBookmark'][0]['.type'],'TvDbBookmark')
+        self.assertEqual(value['objectName'],f'{self.number}/-1')
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -329,14 +329,14 @@ class Media:
             return body,kind
         # Same picture as the TiVo: its 4:3 tile from the artwork service when
         # the TiVo has prepared one, else the same 4:3 framing of the image.
-        from art_crop import crop_4x3,VERSION
+        from art_crop import crop_4x3,profile_version
         import hashlib
         title=item.get('SeriesName') or item.get('Name')
         for candidate in (item.get('_downloaded_from') or item['Id'],item.get('SeriesId')):
             if not candidate:continue
             hexid=uuid.UUID(candidate).hex
             for provider in (True,False):
-                key=hashlib.md5((VERSION+(':verified-provider-v2:' if provider else ':')+hexid).encode()).hexdigest()
+                key=hashlib.md5((profile_version(title)+(':verified-provider-v2:' if provider else ':')+hexid).encode()).hexdigest()
                 try:
                     with urlopen('http://127.0.0.1:11405/art/'+key+'.jpg',timeout=4) as response:
                         kind=response.headers.get_content_type();data=response.read(4*1024*1024+1)

@@ -1,5 +1,6 @@
 """One active application within the firmware SDL viewer."""
 from pathlib import Path
+import json
 import time
 
 
@@ -43,6 +44,14 @@ class Surfaces:
         return changed
 
     def button(self,key):return self.selected.button(key) if self.selected else False
+
+    def text_entry_active(self):
+        selected=self.selected
+        if not selected or selected.application!='netflix':return False
+        try:
+            state=json.loads((selected.folder/'keyboard-focus.json').read_text())
+            return state.get('generation')!=str(selected.generation) or state.get('editing') is not False
+        except (OSError,ValueError,AttributeError):return True
 
     def keypress(self,key):
         """Let SDL text input type into Netflix without firing TiVo shortcuts."""

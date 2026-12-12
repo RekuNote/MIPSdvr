@@ -12,6 +12,7 @@ namespace MIPSdvr.Desktop;
 
 public sealed class TorrentsPage : UserControl, IDisposable
 {
+ public event Action<TorrentTitle,Device>? DownloadStarted;
  readonly Action<string> status;
  readonly TextBox query=new(){MaxLength=120,MinWidth=150,ToolTip="Search the selected DVR's configured indexers"};
  readonly TextBlock notice=new(){TextWrapping=TextWrapping.Wrap,Margin=new(0,7,0,9),FontSize=12};
@@ -36,7 +37,7 @@ public sealed class TorrentsPage : UserControl, IDisposable
   var searchGrid=new Grid();searchGrid.ColumnDefinitions.Add(new());searchGrid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});searchGrid.Children.Add(query);Grid.SetColumn(search,1);searchGrid.Children.Add(search);searchRow.Children.Add(searchGrid);searchGrid.Width=420;header.Children.Add(searchRow);header.Children.Add(notice);header.Children.Add(indexersText);root.Children.Add(header);
   var body=new Grid();body.ColumnDefinitions.Add(new(){Width=new(1,GridUnitType.Star)});body.ColumnDefinitions.Add(new(){Width=new(250)});
   secondary.RowDefinitions.Add(new(){Height=GridLength.Auto});secondary.RowDefinitions.Add(new(){Height=new(1,GridUnitType.Star)});Grid.SetRow(versions,1);Grid.SetRow(files,1);listArea.RowDefinitions.Add(new(){Height=new(1,GridUnitType.Star)});listArea.RowDefinitions.Add(new(){Height=new(1,GridUnitType.Star)});listArea.Children.Add(titles);Grid.SetRow(secondary,1);listArea.Children.Add(secondary);body.Children.Add(listArea);
-  var details=new StackPanel();details.Children.Add(new Border{Height=180,Background=new SolidColorBrush(Color.FromRgb(8,30,49)),CornerRadius=new(7),Child=art});details.Children.Add(title);details.Children.Add(facts);details.Children.Add(description);details.Children.Add(releaseInfo);details.Children.Add(actions);var scroll=new ScrollViewer{Content=details,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new(14,0,0,0)};Grid.SetColumn(scroll,1);body.Children.Add(scroll);root.Children.Add(body);Content=root;
+  var details=new StackPanel();details.Children.Add(new Border{Height=180,Background=DesktopTheme.Brush(Color.FromRgb(8,30,49)),CornerRadius=new(7),Child=art});details.Children.Add(title);details.Children.Add(facts);details.Children.Add(description);details.Children.Add(releaseInfo);details.Children.Add(actions);var scroll=new ScrollViewer{Content=details,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new(14,0,0,0)};Grid.SetColumn(scroll,1);body.Children.Add(scroll);root.Children.Add(body);Content=root;
   Column(versions,"Version","Name",2);Column(versions,"Size","SizeText",.65);Column(versions,"Seeds","Seeders",.5);Column(versions,"Leeches","LeechersText",.5);Column(versions,"Indexer","Indexer",.9);
   Column(files,"Video","Title",2);Column(files,"Episode","SeasonEpisode",1);Column(files,"Length","DurationText",.6);Column(files,"Size","SizeText",.6);
   searchTab.Click+=async(_,_)=>await Switch("Search");progressTab.Click+=async(_,_)=>await Switch("In progress");finishedTab.Click+=async(_,_)=>await Switch("Finished");search.Click+=async(_,_)=>await Reload();refresh.Click+=async(_,_)=>await Reload();cancel.Click+=(_,_)=>request?.Cancel();query.KeyDown+=async(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;await Reload();}};
@@ -53,7 +54,7 @@ public sealed class TorrentsPage : UserControl, IDisposable
   if(tab=="Search"){secondary.Children.Add(new TextBlock{Text="Available versions · choose one to download",Margin=new(0,0,0,6),FontSize=12});secondary.Children.Add(versions);actions.Children.Add(download);}
   if(tab=="Finished"){secondary.Children.Add(new TextBlock{Text="Downloaded videos",Margin=new(0,0,0,6),FontSize=12});secondary.Children.Add(files);actions.Children.Add(play);actions.Children.Add(remove);}
   secondary.Visibility=tab=="In progress"?Visibility.Collapsed:Visibility.Visible;listArea.RowDefinitions[1].Height=tab=="In progress"?new(0):new(1,GridUnitType.Star);
-  foreach(var button in new[]{searchTab,progressTab,finishedTab}){button.BorderBrush=new SolidColorBrush(button.Content?.ToString()==tab?Color.FromRgb(53,190,255):Color.FromRgb(68,96,124));button.FontWeight=button.Content?.ToString()==tab?FontWeights.SemiBold:FontWeights.Normal;}
+  foreach(var button in new[]{searchTab,progressTab,finishedTab}){button.BorderBrush=DesktopTheme.Brush(button.Content?.ToString()==tab?Color.FromRgb(53,190,255):Color.FromRgb(68,96,124));button.FontWeight=button.Content?.ToString()==tab?FontWeights.SemiBold:FontWeights.Normal;}
   UpdateActions();
  }
  public async Task Activate(Device? target,bool fixture=false)
@@ -124,17 +125,17 @@ public sealed class TorrentsPage : UserControl, IDisposable
   download.IsEnabled=allowed&&tab=="Search"&&chosen!=null&&version?.Selection.Length==64;pause.IsEnabled=stop.IsEnabled=allowed&&tab=="In progress"&&chosen?.Id.Length>0&&chosen.State!="filing";pause.Content=chosen?.State=="paused"?"Resume":"Pause";
   remove.IsEnabled=allowed&&tab=="Finished"&&chosen!=null;play.IsEnabled=allowed&&tab=="Finished"&&file?.StreamUrl is{Length:>0};
  }
- async Task Download(){var item=chosen;var selectedVersion=version;if(item==null||selectedVersion==null)return;await Command(api=>api.Download(item.Key,selectedVersion.Id,selectedVersion.Selection,request!.Token),"Download started on the DVR.");}
+ async Task Download(){var item=chosen;var selectedVersion=version;var target=device;if(item==null||selectedVersion==null||target==null)return;await Command(api=>api.Download(item.Key,selectedVersion.Id,selectedVersion.Selection,request!.Token),"Download started on the DVR.",()=>DownloadStarted?.Invoke(item,target));}
  async Task Job(string action)
  {
   var item=chosen;if(item==null)return;if(action=="cancel"&&MessageBox.Show(Window.GetWindow(this),$"Cancel downloading {item.Title} and delete its partial files from the DVR?","Cancel download",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
   await Command(api=>api.Job(action,item.Id,request!.Token),action=="pause"?"Download paused.":action=="resume"?"Download resumed.":"Download cancelled.");
  }
  async Task Remove(){var item=chosen;if(item==null)return;if(MessageBox.Show(Window.GetWindow(this),$"Permanently delete {item.Title} and all of its downloaded video files from the DVR?","Delete download",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;await Command(api=>api.Remove(item.Key,request!.Token),"Downloaded title deleted from the DVR.");}
- async Task Command(Func<TorrentApi,Task<JsonElement>> run,string success)
+ async Task Command(Func<TorrentApi,Task<JsonElement>> run,string success,Action? succeeded=null)
  {
   if(commandBusy||device==null)return;var target=device;int mine=++generation;request?.Cancel();request?.Dispose();request=new();request.CancelAfter(TimeSpan.FromMinutes(3));commandBusy=true;UpdateActions();
-  try{using var api=new TorrentApi(target);await run(api);if(Current(mine,target)){Note(success);await Reload();}}
+  try{using var api=new TorrentApi(target);await run(api);succeeded?.Invoke();if(Current(mine,target)){Note(success);await Reload();}}
   catch(OperationCanceledException){if(Current(mine,target))Note("Request cancelled. Refresh to check the DVR's current download state.");}
   catch(Exception error){if(Current(mine,target))Note(error.Message);}
   finally{commandBusy=false;UpdateActions();}

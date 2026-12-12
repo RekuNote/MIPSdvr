@@ -5,6 +5,7 @@ kept separate from media IDs, so a search result can never invent a stream.
 """
 import concurrent.futures
 import json
+import math
 import re
 import time
 import unicodedata
@@ -18,6 +19,31 @@ def query_text(value):
 def title_key(item):
     text=unicodedata.normalize('NFKC',item.get('Name') or '').casefold()
     return item.get('Type'),re.sub(r'\s+',' ',text).strip(),item.get('ProductionYear')
+
+
+def search_order(item,query):
+    """Text relevance first, then the account's interest and source ratings."""
+    words=lambda value:' '.join(re.findall(r'\w+',query_text(value)))
+    wanted=words(query);name=words(item.get('Name') or '')
+    alternatives=[name]
+    if name.startswith(('the ','an ','a ')):alternatives.append(name.split(' ',1)[1])
+    suffix=re.match(r'^(.*),\s*(the|an|a)$',query_text(item.get('Name') or ''))
+    if suffix:alternatives.append(words(suffix[1]))
+    def match(value):
+        if value==wanted:return 0
+        if value.startswith(wanted):return 1
+        tokens=value.split();terms=wanted.split()
+        if terms and all(any(token.startswith(term) for token in tokens) for term in terms):return 2
+        return 3 if wanted in value else 4
+    user=item.get('UserData') or {}
+    if not isinstance(user,dict):user={}
+    interested=bool(user.get('Played') or user.get('PlayCount') or user.get('PlaybackPositionTicks'))
+    try:rating=float(item.get('CommunityRating') or 0)
+    except (TypeError,ValueError):rating=0
+    if not math.isfinite(rating):rating=0
+    return (min(map(match,alternatives)),bool(item.get('_metadata_only')),-int(interested),
+            -max(0,min(10,rating)),(item.get('SortName') or name).casefold(),
+            item.get('ProductionYear') or 0,item['Id'])
 
 
 def provider_ids(item):
@@ -39,6 +65,7 @@ class Titles:
         self.source,self.path=source,path
         self.items={};self.groups={};self.parents={};self.pages={};self.lookup={}
         self.remote={}
+        self.active_search=None
         if path:
             try:
                 self.remote=json.loads(path.read_text())
@@ -92,35 +119,55 @@ class Titles:
             pending=self.path.with_suffix('.tmp');pending.write_text(json.dumps(self.remote),encoding='utf-8')
             pending.chmod(0o600);pending.replace(self.path)
 
-    def page(self,kind,offset,count,query=None,kinds=None):
-        key=kind,query,tuple(kinds or ())
+    def page(self,kind,offset,count,query=None,kinds=None,search_sort='relevance'):
+        if search_sort not in ('relevance','title'):raise ValueError('Unknown search ordering')
+        key=kind,query,tuple(kinds or ()),search_sort
+        if kind=='search' and (offset==0 or self.active_search is None):
+            self.active_search=key
+            for old_key,old in list(self.pages.items()):
+                if old_key!=key and old_key[0]=='search':
+                    cancelled=[future.cancel() for future in old.get('pending',())]
+                    if any(cancelled):old['created']=0
         state=self.pages.get(key);now=time.monotonic()
-        deadline=now+3.2
+        # Native search has a twenty-second request deadline. Give delayed
+        # providers one bounded loading response instead of an empty result
+        # that only improves after the user changes the query again.
+        deadline=now+(6.5 if kind=='search' and offset==0 else 3.2)
         if state is None or now-state['created']>300:
-            pending=([self.workers.submit(self._remote_search,k,query) for k in ('Movie','Series')]
+            pending=([self.workers.submit(self._remote_search,k,query) for k in ('Movie','Series') if not kinds or k in kinds]
                      if kind=='search' and len(query or '')>=2 else [])
             state=dict(created=now,raw=0,total=None,parents=set(),exhausted=False,pending=pending,library_pending=False,stable_order=None,cached=False)
             self.pages[key]=state
             while len(self.pages)>32:self.pages.pop(next(iter(self.pages)))
         # Lists stay bounded and lazy. Read enough of the sorted prefix to
         # finish the requested title, including editions crossing a page edge.
-        while not state['exhausted'] and (len(state['parents'])<offset+count or state['library_pending']):
+        while (not state['exhausted'] and (len(state['parents'])<offset+count or state['library_pending'])
+               and (kind!='search' or self.active_search==key)):
             size=min(200,max(25,2*(offset+count-len(state['parents']))))
-            page=(self.source.search_page(query,state['raw'],size) if kind=='search' else
+            page=(self.source.search_page(query,state['raw'],size,**({'search_sort':'title'} if search_sort=='title' else {})) if kind=='search' else
                   self.source.library_page(state['raw'],size,kinds=kinds))
-            rows=page.get('Items') or []
+            raw_rows=page.get('Items') or []
+            rows=[row for row in raw_rows if not kinds or row.get('Type') in kinds]
             partial=bool(page.get('Pending'))
             state['cached']=bool(page.get('Cached'))
             state['library_pending']=partial
-            if not partial or state['cached']:state['raw']+=len(rows)
+            if not partial or state['cached']:state['raw']+=len(raw_rows)
             state['total']=int(page.get('TotalRecordCount') or state['raw'])
             if partial and state['cached'] and state['raw']>=state['total']:
                 # Revisit the local snapshot as an initial index fills, while
                 # stable_order keeps already displayed titles from shifting.
                 state['raw']=0
             state['parents'].update(self.add(i) for i in rows)
-            state['exhausted']=not partial and (not rows or state['raw']>=state['total'])
-            if partial or time.monotonic()>=deadline:break
+            state['exhausted']=not partial and (not raw_rows or state['raw']>=state['total'])
+            # A ranked account-cache page is already useful. An unrelated
+            # offline provider must not hold every typed letter for 6.5s.
+            if partial and state['cached'] and len(state['parents'])>offset:break
+            if time.monotonic()>=deadline:break
+            if partial:
+                if kind=='search' and offset==0:
+                    time.sleep(min(.05,max(0,deadline-time.monotonic())))
+                    continue
+                break
             if len(state['parents'])>offset+count:break
         # Metadata requests run while the library is loading, and get a small
         # remaining budget; a slow provider cannot freeze the firmware search.
@@ -128,17 +175,17 @@ class Titles:
         for future in state['pending']:
             # Known library matches are already on disk. Online searches for
             # titles outside the library continue without delaying those rows.
-            wait=0 if state['cached'] and state['parents'] else max(0,deadline-time.monotonic())
+            wait=0 if (state['cached'] and state['parents'] or kind=='search' and self.active_search!=key) else max(0,deadline-time.monotonic())
             try:rows=future.result(timeout=wait)
             except concurrent.futures.TimeoutError:pending.append(future);continue
-            self._save_remote(rows);state['parents'].update(self.add(i) for i in rows)
+            except concurrent.futures.CancelledError:continue
+            self._save_remote(rows);state['parents'].update(self.add(i) for i in rows if not kinds or i.get('Type') in kinds)
         state['pending']=pending
         parents=list(state['parents'])
         def order(item):
+            if kind=='search' and search_sort=='relevance':return search_order(item,query or '')
             name=(item.get('SortName') or item.get('Name') or '').casefold()
-            relevance=((query_text(item.get('Name') or '')!=query_text(query),
-                        not query_text(item.get('Name') or '').startswith(query_text(query))) if kind=='search' else ())
-            return relevance+(name,item.get('ProductionYear') or 0,item['Id'])
+            return (name,item.get('ProductionYear') or 0,item['Id'])
         parents.sort(key=lambda i:order(self.representative(i)))
         # A delayed provider can insert titles before an already displayed
         # offset. Keep this query's emitted order stable and append arrivals;

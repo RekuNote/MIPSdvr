@@ -1,11 +1,13 @@
 /* Original preview model binding; no recording/folder identity or navigation
  * changes. Included after the existing thumbnail presentation adapters. */
+#include "myshows_summary.h"
 static int (*nmd_start)(void *,void **);
 static void (*nmd_completed)(void **,void *);
 static void (*nmd_group_populate)(void **,void *);
 static struct PreviewText *(*nmd_caption_set)(struct PreviewText *,void *,struct PreviewText *);
 static __thread const char *nmd_genre_caption;
 static int nmd_read_folder_facts(void *,unsigned *,int *,char [2048]);
+static void nmd_folder_text(void *,void *);
 static struct PreviewText *nmd_set_genre_caption(struct PreviewText *out,void *self,struct PreviewText *value)
 {
     if(nmd_genre_caption){
@@ -124,6 +126,9 @@ static void nmd_populate_group_with_metadata(void **out,void *self)
     nmd_genre_caption=nmd_read_folder_facts(model,&count,&hd,genres) && genres[0]?genres:NULL;
     nmd_group_populate(out,self);
     nmd_genre_caption=previous;
+    /* Reused native preview models populate directly when returning from
+     * episodes; they do not always emit a new completion callback. */
+    nmd_folder_text(self,model);
 }
 static int nmd_read_folder_facts(void *model,unsigned *count,int *hd,char genres[2048])
 {
@@ -146,27 +151,43 @@ static int nmd_read_folder_facts(void *model,unsigned *count,int *hd,char genres
 }
 static void nmd_folder_text(void *self,void *model)
 {
-    unsigned count;int hd;char genres[2048];
-    if(!nmd_read_folder_facts(model,&count,&hd,genres))return;
+    unsigned count=0;int hd=-1;char genres[2048]={0};
+    int facts=nmd_read_folder_facts(model,&count,&hd,genres);
+    struct NmdCounts counts={0,0,-1};int split=0;
+    void *msi=model?((void **)model)[39]:NULL,*identity=nmd_field(msi,484);
+    struct PreviewText name={0};
+    if(identity)((void (*)(struct PreviewText *,void **))0x3385c54)(&name,&identity);
+    unsigned number=0;
+    if(name.length>0 && nmd_summary_identity(name.data,(size_t)name.length,&number)){
+        void *flag=nmd_field(msi,1422);
+        int folder=flag && ((int (*)(void **))0x6a48d4)(&flag);
+        char path[128];snprintf(path,sizeof path,"/.opente3/myshows-previews/%u.counts",number);
+        FILE *file=fopen(path,"r");split=nmd_select_counts(file,&counts,time(NULL),number,folder);
+        if(file)fclose(file);
+    }
+    if(!facts && !split)return;
     void *raw=NULL;
     ((void (*)(void **,void *))0x2d74864)(&raw,self);
     void *view=preview_cast(preview_real(raw),"_ZTIN3com4tivo6applib11previewpane23PreviewPaneViewBase_objE");
     if(!view)return;
     static const uintptr_t setters[]={0x2e457d4,0x2e456f8};
     const char *kind="_ZTIN3com4tivo4iris9framework17TextComponent_objE";
-    char total[64];
-    if(hd<0)snprintf(total,sizeof total,"%u episode%s",count,count==1?"":"s");
+    char total[128];
+    if(split)nmd_format_counts(total,sizeof total,&counts);
+    else if(hd<0)snprintf(total,sizeof total,"%u episode%s",count,count==1?"":"s");
     else snprintf(total,sizeof total,"%u episode%s (%d HD)",count,count==1?"":"s",hd);
     /* Genres use the original inside-image caption1Text setter, scoped to
      * the SeriesGroup populator. Only the count belongs in the body below. */
-    const char *values[]={"",total};
     for(unsigned i=0;i<2;i++){
         void *component=preview_cast(preview_real(((void **)view)[45+i]),kind);
         if(component){
-            struct PreviewText text={0},unused={0};make_text(&text,values[i]);
+            struct PreviewText text={0},unused={0};make_text(&text,nmd_summary_body(i,total));
             ((void (*)(struct PreviewText *,void *,struct PreviewText *))setters[i])(&unused,view,&text);
         }
     }
+    static unsigned vod_seen;
+    if(number>=0x20000000u && number<0x40000000u && split && vod_seen++<32)
+        fprintf(stderr,"OPENTE3_NATIVE_VOD_SUMMARY item=%u available=%d\n",number,counts.available);
     static unsigned seen;
     if(seen++<8)fprintf(stderr,"OPENTE3_NATIVE_FOLDER_FACTS count=%u hd=%d genres=%u\n",count,hd,(unsigned)strlen(genres));
 }

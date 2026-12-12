@@ -1,6 +1,7 @@
 """Local Channels and desktop pairing on original TiVo Settings screens."""
 import json
 import math
+import os
 import socket
 import threading
 import time
@@ -276,8 +277,111 @@ class ApplianceMenu(ServerMenu):
         else:self.write('Unable to Open Keyboard',[('Try Again',lambda:self.edit_source(kind,item,page)),('Back',lambda:self.sources(kind,page))])
 
 
+class AppearanceMenu(ServerMenu):
+    """Appearance choices stay inside the original native list widget."""
+    def __init__(self,data,firmware,restart):
+        super().__init__(data,firmware,restart)
+        from appearance import resolve
+        values=resolve()
+        self.applied={key:os.environ.get('OPENTE3_UI_'+key.upper(),value) for key,value in values.items()}
+        self.page='appearance';self.problem='';self.appearance_rows=[];self.restart_requested=False
+        self.appearance()
+
+    def show_appearance_page(self,title,rows,back):
+        self.preview_heading(True,'Settings')
+        self.native_mode='wifi';self.appearance_title=title
+        self.appearance_rows=rows;self.appearance_back=back
+
+    def appearance(self):
+        from appearance import resolve,THEMES,LAYOUTS
+        from uhd import enabled
+        from art_crop_ocr import enabled as text_crops_enabled
+        values=resolve();self.page='appearance'
+        rows=[('Themes: '+dict(THEMES)[values['theme']],self.themes),
+              ('Layout: '+dict(LAYOUTS)[values['layout']],self.layouts),
+              ('4K Support (Experimental): '+('On' if enabled() else 'Off'),self.toggle_uhd),
+              ('Text-aware thumbnail cropping: '+('On' if text_crops_enabled() else 'Off'),self.toggle_text_crops)]
+        if self.problem:rows.append((self.problem,None))
+        if values!=self.applied:
+            rows.append(('Apply and Restart',self.apply_appearance))
+            rows.append(('Theme and layout changes apply after restarting.',None))
+        rows.append(('Back to OpenTiVo',self.close_appearance))
+        self.show_appearance_page('Appearance',rows,self.close_appearance)
+
+    def appearance_choices(self,key,title,choices):
+        from appearance import resolve
+        current=resolve()[key];self.page=key
+        rows=[(label+(' (selected)' if value==current else ''),
+               lambda value=value:self.choose_appearance(key,value)) for value,label in choices]
+        if self.problem:rows.append((self.problem,None))
+        rows.append(('Back to Appearance',self.appearance))
+        self.show_appearance_page(title,rows,self.appearance)
+
+    def themes(self):
+        from appearance import THEMES
+        self.appearance_choices('theme','Themes',THEMES)
+
+    def layouts(self):
+        from appearance import LAYOUTS
+        self.appearance_choices('layout','Layout',LAYOUTS)
+
+    def choose_appearance(self,key,value):
+        from appearance import set_choice
+        from debian_config import read_settings,save_settings
+        try:
+            config=read_settings();set_choice(config,key,value);save_settings(config)
+            self.problem=''
+        except (OSError,ValueError):self.problem='Unable to save appearance. Please try again.'
+        (self.themes if key=='theme' else self.layouts)()
+
+    def toggle_uhd(self):
+        from uhd import enabled,set_enabled
+        try:set_enabled(not enabled());self.problem=''
+        except (OSError,ValueError):self.problem='Unable to save 4K support. Please try again.'
+        self.appearance()
+
+    def toggle_text_crops(self):
+        from art_crop_ocr import enabled,set_enabled
+        try:set_enabled(not enabled());self.problem=''
+        except (OSError,ValueError):self.problem='Unable to save thumbnail cropping. Please try again.'
+        self.appearance()
+
+    def apply_appearance(self):
+        if self.restart_requested:return
+        self.restart_requested=True
+        try:self.restart()
+        except (OSError,ValueError,RuntimeError):
+            self.restart_requested=False;self.problem='Unable to restart. Please try again.'
+            self.appearance();return
+        self.show_appearance_page('Appearance',[('Restarting OpenTiVo...',None)],lambda:None)
+
+    def close_appearance(self):
+        self.preview_heading(False);self.native_mode=None;self.main()
+
+    def native_snapshot(self):
+        if self.native_mode!='wifi':return super().native_snapshot()
+        rows=[dict(id=str(index),text=text,checked=False,kind='action' if callback else 'status',action=callback)
+              for index,(text,callback) in enumerate(self.appearance_rows)]
+        signature=('appearance',self.page,self.appearance_title,tuple(row['text'] for row in rows))
+        if signature!=self.native_signature:self.native_revision+=1;self.native_signature=signature
+        self.native_rows=rows
+        return self.native_revision,'wifi',self.appearance_title,rows
+
+    def native_action(self,mode,revision,index,action):
+        if self.native_mode!='wifi':return super().native_action(mode,revision,index,action)
+        if mode!=2:return 'stay'
+        if action=='back':self.appearance_back()
+        elif action=='select' and revision==self.native_revision and 0<=index<len(self.native_rows):
+            callback=self.native_rows[index].get('action')
+            if callback:callback()
+        return 'stay' if self.native_mode=='wifi' else 'back'
+
+
 def open_menu(kind,data,firmware,restart):
     import jellyfin_server_menu
+    if kind=='appearance':
+        jellyfin_server_menu._menu=AppearanceMenu(data,firmware,restart)
+        return True
     menu=ApplianceMenu(data,firmware,restart);jellyfin_server_menu._menu=menu
     if kind=='desktop-pairing':menu.pairing()
     elif kind=='check-connection':menu.network()

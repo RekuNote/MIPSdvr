@@ -6,7 +6,9 @@ or DVR requests. A release is a DOD offer, never an IP-VOD playback offer.
 Finished files resolve back to the selected user's local Jellyfin inventory.
 """
 import json
+import math
 import threading
+import uuid
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -376,22 +378,31 @@ class Torrents:
     @classmethod
     def job_status(cls, row):
         """Use the client's measured values, without guessing downloaded bytes."""
-        percent = max(0, min(100, int(row.get('percent') or 0)))
+        def measured(field):
+            value = row.get(field)
+            try:
+                return int(value) if value is not None and math.isfinite(float(value)) else None
+            except (TypeError, ValueError, OverflowError):
+                return None
+        percent = measured('percent')
         state = dict(starting='Starting', downloading='Downloading', filing='Importing',
-                     problem='Needs attention').get(row.get('state'), 'Starting')
-        status = f'{percent}% - {state}'
+                     paused='Paused', problem='Needs attention', unknown='Status unavailable').get(
+                         row.get('state'), 'Status unavailable')
+        status = (f'{max(0, min(100, percent))}% - ' if percent is not None else '') + state
 
         transfer = []
         if row.get('state') == 'downloading':
-            transfer.append(cls.preview_size(row.get('rate')) + '/s')
-            seconds = max(0, int(row.get('eta') or 0))
-            if seconds:
+            rate = measured('rate')
+            if rate is not None and rate >= 0:
+                transfer.append(cls.preview_size(rate) + '/s')
+            seconds = measured('eta')
+            if seconds is not None and seconds > 0:
                 minutes = (seconds + 59) // 60
                 hours, minutes = divmod(minutes, 60)
                 eta = f'{hours}h {minutes}m' if hours else f'{minutes}m'
                 transfer.append(eta + ' remaining')
-        if row.get('peers') is not None and row.get('state') in ('starting', 'downloading'):
-            peers = max(0, int(row['peers']))
+        peers = measured('peers')
+        if peers is not None and peers >= 0 and row.get('state') in ('starting', 'downloading'):
             transfer.append(f'{peers} peer' + ('' if peers == 1 else 's'))
         lines = [status]
         if transfer:
@@ -513,13 +524,71 @@ class Torrents:
         marker = getattr(source, '_mark', None)
         if marker:
             rows = marker('jellyfin.local', owner, rows)
+        matches = []
         for item in rows:
             providers = {str(k).lower(): str(v) for k, v in (item.get('ProviderIds') or {}).items()}
             if (item.get('Type') == row['type'] and providers.get(field.lower()) == provider_id and
                     not item.get('_metadata_only') and item.get('CanPlay') is not False and
                     item.get('PlayAccess') not in ('None', 'Denied')):
-                return {**item,'_server':'jellyfin.local','_torrent_download':True}
-        return None
+                matches.append({**item,'_server':'jellyfin.local','_torrent_download':True})
+        from torrent_media import managed_path
+        return next((item for item in matches if managed_path(item, exclusive=True)),
+                    matches[0] if matches else None)
+
+    def finished_items(self):
+        """Fresh, completed managed files for the native recording inventory.
+
+        The selected user's general library cache may predate the completion.
+        Query the local owner directly, and never claim another local edition
+        merely because its provider ID matches a completed torrent title.
+        """
+        from torrent_media import local_owner, owned
+        source = self.on_demand.source
+        owner = local_owner(source)
+        if owner is None:
+            return []
+        marker = getattr(source, '_mark', None)
+        result, seen = [], set()
+        def pages(item):
+            if item.get('Type') == 'Movie':
+                yield [item]
+            elif item.get('Type') == 'Series' and getattr(owner, 'client', None) is not None:
+                from jellyfin_source import LIBRARY_FIELDS
+                for offset in range(0, 512, 100):
+                    limit = min(100, 512 - offset)
+                    page = owner.client.get('Items', userId=owner.client.user_id,
+                        parentId=item['Id'], recursive='true', includeItemTypes='Episode',
+                        fields=LIBRARY_FIELDS, enableUserData='true',
+                        startIndex=offset, limit=limit)
+                    rows = page.get('Items') or []
+                    yield rows
+                    if len(rows) < limit:
+                        break
+        for row in self.call('finished')[:512]:
+            try:
+                item = self.finished_resolver(row)
+                if not item:
+                    continue
+                for page in pages(item):
+                    rows = marker('jellyfin.local', owner, page) if marker else page
+                    for media in rows:
+                        media = {**media, '_server': 'jellyfin.local', '_torrent_download': True}
+                        if not owned(media):
+                            continue
+                        try:
+                            identity = uuid.UUID(str(media.get('Id'))).hex
+                        except (ValueError, TypeError, AttributeError):
+                            continue
+                        if identity not in seen:
+                            seen.add(identity)
+                            result.append(dict(media, Id=identity))
+                            if len(result) == 512:
+                                return result
+            except (OSError, ValueError, KeyError):
+                # An indexing/outage race for one title must not erase other
+                # already verified local completions. Retry it next request.
+                continue
+        return result
 
     def mappings(self, parent, request):
         rows = []

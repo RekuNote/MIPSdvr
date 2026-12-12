@@ -1,4 +1,4 @@
-"""Read-only USB discovery and transactional background MIPSdvr updates.
+"""USB/WiFi discovery and transactional background MIPSdvr updates.
 
 This installed service never executes a script directly from removable media.
 It authenticates a release, copies it locally and verifies the local copy again.
@@ -471,6 +471,8 @@ class Monitor:
     def __init__(self):
         self.state={'phase':'idle','percent':0,'message':'','available':None}
         self.lock=threading.Lock();self.last_report=0;self.candidates={};self.cache={};self.owned_mounts={};self.worker=None
+        from online_updates import Checker
+        self.online=Checker(WORK)
 
     def report(self,phase,percent,message):
         with self.lock:
@@ -530,9 +532,13 @@ class Monitor:
                     self.cache[key]=(time.monotonic(),release)
                 found[release['release_id']]=(media,release)
             except (OSError,ValueError,KeyError,subprocess.SubprocessError):continue
+        self.online.poll()
+        online=self.online.candidate(current)
+        if online:found[online['release_id']]=(None,online)
         self.candidates=found
         candidate=max((r for _,r in found.values()),key=version_key,default=None)
         public={k:candidate[k] for k in ('version','release_sequence','release_id')} if candidate else None
+        if public and candidate.get('source')=='wifi':public['source']='wifi'
         with self.lock:
             self.state['available']=public
             if self.state['phase']=='complete':self.state['phase']='idle'
@@ -547,19 +553,26 @@ class Monitor:
         candidate=self.candidates.get(identity)
         if not candidate:return
         def work():
-            try:Installer(self.report).run(*candidate)
+            try:
+                if candidate[1].get('source')=='wifi':
+                    from online_updates import prepare
+                    with prepare(candidate[1],installed(),firmware(),self.report,work=WORK) as verified:
+                        Installer(self.report).run(*verified)
+                else:Installer(self.report).run(*candidate)
             except Exception as error:
                 message=('Update failed and automatic recovery could not finish. Use the installer USB to recover.'
                          if isinstance(error,RollbackIncomplete) else
                          'Update failed. Your previous OpenTiVo installation has been kept.')
                 self.report('failed',0,message)
                 print('OPENTIVO_USB_UPDATE_FAILED '+type(error).__name__,flush=True)
-        self.worker=threading.Thread(target=work,name='USB software update',daemon=False);self.worker.start()
+        self.worker=threading.Thread(target=work,name='Verified software update',daemon=False);self.worker.start()
 
     def run(self):
         ROOT.mkdir(mode=0o755,exist_ok=True);ROOT.chmod(0o755);WORK.mkdir(mode=0o700,parents=True,exist_ok=True)
         with (WORK/'update.lock').open('w') as handle:
             fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            from online_updates import cleanup_downloads
+            cleanup_downloads(WORK)
             recover_transactions()
             notify=os.environ.get('NOTIFY_SOCKET')
             if notify:

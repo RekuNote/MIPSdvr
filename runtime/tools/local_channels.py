@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import socket
+from local_channels_tvlist import IPC_BYTES
 
 ROOT=Path('/run/opentivo-local-channels')
 SOCKET=ROOT/'control.sock'
@@ -9,15 +10,16 @@ SOCKET=ROOT/'control.sock'
 
 def _request(action,**values):
     request=json.dumps(dict(action=action,**values),ensure_ascii=False).encode()+b'\n'
-    if len(request)>16384:raise ValueError('Local Channels request is too large')
+    if len(request)>IPC_BYTES:raise ValueError('Local Channels request is too large')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
-        connection.settimeout(3);connection.connect(str(SOCKET));connection.sendall(request)
+        connection.settimeout(60 if action in ('export_tvlist','import_tvlist') else 3)
+        connection.connect(str(SOCKET));connection.sendall(request)
         response=bytearray()
         while b'\n' not in response:
             block=connection.recv(8192)
             if not block:break
             response.extend(block)
-            if len(response)>262144:raise ValueError('Local Channels response is too large')
+            if len(response)>IPC_BYTES:raise ValueError('Local Channels response is too large')
     result=json.loads(response)
     if not result.get('ok'):raise ValueError(result.get('error') or 'Local Channels could not be changed')
     return result.get('result')
@@ -43,6 +45,10 @@ def remove_stream(identifier):return _request('remove_stream',identifier=identif
 def list_epg():return _request('list_epg')
 def save_epg(name,url,identifier=None):return _request('save_epg',name=name,url=url,identifier=identifier)
 def remove_epg(identifier):return _request('remove_epg',identifier=identifier)
+
+def export_tvlist():return _request('export_tvlist')
+def import_tvlist(document):return _request('import_tvlist',document=document)
+def tvlist_status(identifier):return _request('tvlist_status',identifier=identifier)
 
 
 def helper_unit():

@@ -7,10 +7,6 @@ using System.Windows;
 using System.Windows.Threading;
 using System.Windows.Controls;
 namespace MIPSdvrMedia;
-public record UsbTarget(int DiskNumber, int PartitionNumber, string UniqueId, string Serial, string Model, long Size, string Letter, string VolumeId)
-{
-    public string Display => PartitionNumber > 0 ? $"{Letter}:  ·  {Model} / partition {PartitionNumber}  ·  {Size / 1073741824.0:F1} GB" : $"Disk {DiskNumber}  ·  {Model}  ·  {Size / 1073741824.0:F1} GB";
-}
 public partial class MainWindow : Window
 {
     bool partitionMode;
@@ -75,7 +71,7 @@ public partial class MainWindow : Window
     }
     void TargetChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) => UpdateReady();
     void UpdateReady() {
-        if (CreateButton != null) CreateButton.IsEnabled = !busy && !refreshing && File.Exists(iso) && File.Exists(image) && Targets.SelectedItem is UsbTarget && EmbeddedFiles.Available;
+        if (CreateButton != null) CreateButton.IsEnabled = !busy && !refreshing && File.Exists(iso) && File.Exists(image) && Targets.SelectedItem is UsbTarget t && t.IsValid(partitionMode) && EmbeddedFiles.Available;
         if (PartitionTargetOption != null) PartitionTargetOption.IsEnabled = !busy && !refreshing;
         if (DesktopButton != null) DesktopButton.IsEnabled = !busy && File.Exists(image) && DesktopGenerator.Available;
         if(PickIsoButton!=null)PickIsoButton.IsEnabled=!busy&&!refreshing;
@@ -107,12 +103,13 @@ public partial class MainWindow : Window
         refreshing = true;
         UpdateReady();
         var previous = Targets.SelectedItem as UsbTarget;
+        Targets.SelectedItem = null; Targets.ItemsSource = null;
         try
         {
             var code = "$ErrorActionPreference='Stop'; $out=@(); foreach($d in @(Get-Disk | Where-Object {$_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem -and -not $_.IsOffline -and -not $_.IsReadOnly})) {" +
-                (partitionMode ? "foreach($p in @(Get-Partition -DiskNumber $d.Number | Where-Object {$_.DriveLetter -and -not $_.IsBoot -and -not $_.IsSystem})) {try{$v=[IO.DriveInfo]::new([string]$p.DriveLetter+':\\'); if($v.IsReady -and $v.DriveFormat -eq 'FAT32' -and $v.VolumeLabel -ne 'HomeworkForProbation') {$out+=[pscustomobject]@{DiskNumber=[int]$d.Number;PartitionNumber=[int]$p.PartitionNumber;UniqueId=[string]$d.UniqueId;Serial=[string]$d.SerialNumber;Model=[string]$d.FriendlyName;Size=[long]$p.Size;Letter=[string]$p.DriveLetter;VolumeId=[string]$p.Guid}}}catch{}}" : "$protected=$false;foreach($p in @(Get-Partition -DiskNumber $d.Number)){if($p.DriveLetter){try{if(([IO.DriveInfo]::new([string]$p.DriveLetter+':\\')).VolumeLabel -eq 'HomeworkForProbation'){$protected=$true}}catch{}}};if(-not $protected){$out+=[pscustomobject]@{DiskNumber=[int]$d.Number;PartitionNumber=0;UniqueId=[string]$d.UniqueId;Serial=[string]$d.SerialNumber;Model=[string]$d.FriendlyName;Size=[long]$d.Size;Letter='';VolumeId=''}}") + "}; ConvertTo-Json -InputObject @($out) -Compress";
-            var json = await ReadPowerShell(code); Targets.ItemsSource = JsonSerializer.Deserialize<UsbTarget[]>(json) ?? [];
-            if(previous != null) Targets.SelectedItem = Targets.Items.Cast<UsbTarget>().FirstOrDefault(x => x.UniqueId == previous.UniqueId && x.PartitionNumber == previous.PartitionNumber && x.VolumeId == previous.VolumeId);
+                (partitionMode ? "foreach($p in @(Get-Partition -DiskNumber $d.Number | Where-Object {$_.DriveLetter -and -not $_.IsBoot -and -not $_.IsSystem})) {try{$v=[IO.DriveInfo]::new([string]$p.DriveLetter+':\\'); if($v.IsReady -and $v.DriveFormat -eq 'FAT32') {$volume=@($p | Get-Volume);if($volume.Count -ne 1 -or -not $volume[0].UniqueId){continue};$out+=[pscustomobject]@{DiskNumber=[int]$d.Number;PartitionNumber=[int]$p.PartitionNumber;UniqueId=[string]$d.UniqueId;Serial=[string]$d.SerialNumber;Model=[string]$d.FriendlyName;Size=[long]$p.Size;Letter=[string]$p.DriveLetter;VolumeId=[string]$volume[0].UniqueId}}}catch{}}" : "$protected=$false;if($d.PartitionStyle -ne 'RAW'){$protected=@(Get-Partition -DiskNumber $d.Number | Where-Object {$_.IsBoot -or $_.IsSystem}).Count -gt 0};if(-not $protected){$out+=[pscustomobject]@{DiskNumber=[int]$d.Number;PartitionNumber=0;UniqueId=[string]$d.UniqueId;Serial=[string]$d.SerialNumber;Model=[string]$d.FriendlyName;Size=[long]$d.Size;Letter='';VolumeId=''}}") + "}; ConvertTo-Json -InputObject @($out) -Compress";
+            var json = await ReadPowerShell(code); Targets.ItemsSource = (JsonSerializer.Deserialize<UsbTarget[]>(json) ?? []).Where(t => t.IsValid(partitionMode)).ToArray();
+            if(previous != null) Targets.SelectedItem = Targets.Items.Cast<UsbTarget>().FirstOrDefault(x => x.SameIdentity(previous));
             Status.Text = Targets.Items.Count == 0 ? "No eligible USB target found. Connect a USB drive." : "Choose the Debian ISO and a USB destination.";
         }
         catch (Exception ex) { Status.Text = "Unable to read USB drives. Reconnect the drive and try again."; Status.ToolTip = ex.Message; }
@@ -121,7 +118,7 @@ public partial class MainWindow : Window
     }
     async void CreateUsb(object sender, RoutedEventArgs e)
     {
-        if (busy||refreshing||Targets.SelectedItem is not UsbTarget t || iso == null || image == null) return;
+        if (busy||refreshing||Targets.SelectedItem is not UsbTarget t || !t.IsValid(partitionMode) || iso == null || image == null) return;
         try { selectedImage.RequireCurrentSource(); }
         catch (Exception error) { Status.Text = "The selected VHD is no longer available: " + error.Message; return; }
         var warning = partitionMode ? $"Create the installer in {t.Display}?\n\nAn existing Linux installer on this partition will be replaced. Other partitions will not be resized, formatted or written to." : $"ERASE ALL DATA on {t.Display}?\n\nEvery partition on this USB drive will be removed.\nSerial: {t.Serial}\n\nThis action cannot be undone.";
@@ -169,5 +166,5 @@ public partial class MainWindow : Window
     void Info(string title, string body) { CreatePanel.Visibility = Visibility.Collapsed; InfoPanel.Visibility = Visibility.Visible; MetadataCredits.Visibility = Visibility.Collapsed; InfoTitle.Text = title; InfoBody.Text = body; }
     void AboutPage(object sender, RoutedEventArgs e) { SelectNav(AboutNav); Info("About MIPSdvr", "The original TiVo Premiere TE3 firmware, resources and navigation, running on Linux through a MIPS process translation layer.\n\nJellyfin supplies your On Demand library, DVR recordings, live channels and TV guide. Search can also find titles outside your libraries using your server's metadata provider.\n\nBuild details: payload/build.json."); MetadataCredits.Visibility = Visibility.Visible; }
     void RequirementsPage(object sender, RoutedEventArgs e) { SelectNav(RequirementsNav); Info("Requirements", "Windows 10 or 11, x64, with administrator access for writing USB media.\n\nDebian Live 13 LXDE amd64 ISO (Python 3.13) and the Premiere 20.7.4d.RC15 VHD.\n\nA USB drive of at least 8 GB, or a FAT32 installer partition with enough free space when partition mode is enabled.\n\nTarget: x86/64 UEFI computer, at least 8 GB RAM and 32 GB storage. Internet is required during installation to download Debian packages.\n\nA Jellyfin server for your library, channels and guide."); }
-    void HelpPage(object sender, RoutedEventArgs e) { SelectNav(HelpNav); Info("Help", "Your Premiere VHD is selected when the tool starts. Choose the Debian Live ISO and USB destination. Confirm the displayed drive identity, then choose Create Installer USB.\n\nTo preserve other partitions, open Options and enable Use an existing USB partition. The --allow-partition-target startup flag still enables this option.\n\nPartition mode uses an empty FAT32 volume or replaces a recognized Linux installer. It never shrinks, repartitions or formats the USB drive. Some firmware only boots the first USB partition. Select its explicit UEFI entry.\n\nAfter installing, unplug and reconnect the USB when prompted, then restart. The installed account is tivo; set its password through your private installer configuration. MIPSdvr starts fullscreen automatically."); }
+    void HelpPage(object sender, RoutedEventArgs e) { SelectNav(HelpNav); Info("Help", "Your Premiere VHD is selected when the tool starts. Choose the Debian Live ISO and USB destination. Confirm the displayed drive identity, then choose Create Installer USB.\n\nTo preserve other partitions, open Options and enable Use an existing USB partition. The --allow-partition-target startup flag still enables this option.\n\nPartition mode uses an empty FAT32 volume or replaces a recognized Linux installer. It never shrinks, repartitions or formats the USB drive. Some firmware only boots the first USB partition. Select its explicit UEFI entry.\n\nAfter installing, unplug and reconnect the USB when prompted, then restart. The installed account is tivo / alpine. MIPSdvr starts fullscreen automatically."); }
 }

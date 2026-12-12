@@ -1,12 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF>
+    <OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>OpenTiVo Desktop</AssemblyName><RootNamespace>MIPSdvr.Desktop</RootNamespace>
-    <Version>0.2.3</Version><ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.2.4</Version><ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- WPF needs its native DLLs beside the runtime after a single-file publish. -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
+    <!-- WPF owns the existing PerMonitorV2 manifest. Forms is used only for NotifyIcon. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
   <ItemGroup><Resource Include="assets\icons\*.svg" /><Compile Remove="tests\**\*.cs" /></ItemGroup>
+  <ItemGroup><Using Remove="System.Windows.Forms"/><Using Remove="System.Drawing"/></ItemGroup>
   <ItemGroup Condition="Exists('assets/fonts/HelveticaNeue-Roman.otf') And Exists('assets/fonts/HelveticaNeueBold.ttf')"><Resource Include="assets\fonts\HelveticaNeue-Roman.otf;assets\fonts\HelveticaNeueBold.ttf" /></ItemGroup>
 </Project>

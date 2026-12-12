@@ -20,7 +20,7 @@ from jellyfin_catalog import Jellyfin, load_local_config
 
 
 FIELDS = 'Overview,DateCreated,ChildCount,RecursiveItemCount,UserData,ProviderIds,Genres'
-LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount,PlayAccess,Path'
+LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,Studios,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount,PlayAccess,Path'
 TYPES = {
     'Movie': 'MediaBrowser.Controller.Entities.Movies.Movie',
     'Series': 'MediaBrowser.Controller.Entities.TV.Series',
@@ -136,7 +136,8 @@ class ApiSource:
                                         int(page.get('TotalRecordCount') or 0),series_id,library_id)
         except (OSError, sqlite3.Error):pass
 
-    def _scoped_page(self,operation,offset,limit,*,text=None,kinds=None,_timeout=120):
+    def _scoped_page(self,operation,offset,limit,*,text=None,kinds=None,_timeout=120,
+                     search_sort='relevance'):
         from jellyfin_libraries import relevant
         rows=self.selected_libraries()
         if rows is None:raise ValueError('Library list is loading')
@@ -146,7 +147,7 @@ class ApiSource:
             try:
                 while position<wanted:
                     size=min(200,wanted-position)
-                    page=(self.search_page(text,position,size,_timeout=_timeout,_library_id=library['Id'])
+                    page=(self.search_page(text,position,size,_timeout=_timeout,_library_id=library['Id'],search_sort=search_sort)
                           if operation=='search' else self.library_page(position,size,kinds=kinds,
                               _timeout=_timeout,_library_id=library['Id']))
                     chunk=page.get('Items') or [];gathered.extend(chunk);position+=len(chunk)
@@ -159,7 +160,11 @@ class ApiSource:
                 pending=True
             total+=count
             values.update((i['Id'],i) for i in gathered)
-        values=sorted(values.values(),key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
+        values=list(values.values())
+        if operation=='search' and search_sort=='relevance':
+            from jellyfin_titles import search_order
+            values.sort(key=lambda item:search_order(item,text or ''))
+        else:values.sort(key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
         return dict(Items=values[offset:offset+limit],TotalRecordCount=max(total,len(values)+(1 if pending else 0)),
                     StartIndex=offset,Pending=pending)
 
@@ -332,16 +337,17 @@ class ApiSource:
                 return item['ChannelId']
         return None
 
-    def search_page(self, text, offset=0, limit=100, _timeout=None, _library_id=None):
+    def search_page(self, text, offset=0, limit=100, _timeout=None, _library_id=None,
+                    search_sort='relevance'):
         """Movies and series whose title matches text (TiVo Search)."""
         bounded(limit)
         if offset < 0:
             raise ValueError('Negative page offset')
         if _timeout is None:
-            cached=self.cached_page(offset,limit,text=text)
+            cached=self.cached_page(offset,limit,text=text,search_sort=search_sort)
             if cached is not None:return cached
         if self.libraries is not None and _library_id is None:
-            return self._scoped_page('search',offset,limit,text=text,_timeout=_timeout or 120)
+            return self._scoped_page('search',offset,limit,text=text,_timeout=_timeout or 120,search_sort=search_sort)
         params = dict(userId=self.client.user_id, recursive='true', searchTerm=text,
                       includeItemTypes='Movie,Series', startIndex=offset, limit=limit,
                       fields=LIBRARY_FIELDS, enableUserData='true', sortBy='SortName',
@@ -359,7 +365,7 @@ class ApiSource:
     def channels(self, offset=0, limit=100):
         try:
             page=self.client.get('LiveTv/Channels',userId=self.client.user_id,
-                                 startIndex=offset,limit=bounded(limit),enableTotalRecordCount='true')
+                                 startIndex=offset,limit=bounded(limit),enableTotalRecordCount='true',fields='Genres,Tags')
         except (OSError,ValueError):
             self.channels_incomplete=True
             raise
@@ -489,6 +495,7 @@ def extra_servers():
         source=ApiSource(Jellyfin(server['url'],server['token'],server['user_id'],
                          **({'server_type':server['type']} if server.get('type') in ('emby','plex') else {})))
         source.provider_section,source.provider_name=server['section'],server['name']
+        source.client.provider_section=server['section']
         source.enable_library_cache()
         result.append((server['section'],source))
     return result
@@ -560,7 +567,8 @@ class MultiSource:
                     self._catalog_queries[(section,query)]=dict(rows=rows,total=state['total'],
                         updated=state['updated'],retry=0,future=None)
 
-    def _catalog_page(self, operation, offset, limit, *, text=None, kinds=None, series_id=None):
+    def _catalog_page(self, operation, offset, limit, *, text=None, kinds=None, series_id=None,
+                      search_sort='relevance'):
         bounded(limit)
         if offset<0:raise ValueError('Negative page offset')
         sources=self.sources
@@ -574,7 +582,8 @@ class MultiSource:
             # SQL has no public page-size cap; the outward page stays bounded.
             read=getattr(source,'cached_page',None)
             cached=read(0,offset+limit,text=text if operation=='search' else None,
-                        kinds=kinds,series_id=series_id) if read else None
+                        kinds=kinds,series_id=series_id,
+                        **({'search_sort':search_sort} if operation=='search' and search_sort!='relevance' else {})) if read else None
             if cached is None:
                 missing.append((section,source));continue
             used=True;pending|=cached['Pending'];total+=cached['TotalRecordCount']
@@ -582,23 +591,26 @@ class MultiSource:
             if series_id and cached['Pending']:
                 missing.append((section,source))
         if not used:
-            return self._network_catalog_page(operation,offset,limit,text=text,kinds=kinds,series_id=series_id)
+            return self._network_catalog_page(operation,offset,limit,text=text,kinds=kinds,series_id=series_id,search_sort=search_sort)
         if missing:
             # No network wait is charged to a request with usable disk data.
             network=self._network_catalog_page(operation,0,offset+limit,text=text,kinds=kinds,
-                                               series_id=series_id,sources=missing,wait_budget=0)
+                                               series_id=series_id,sources=missing,wait_budget=0,search_sort=search_sort)
             values.extend(network['Items'])
             total=max(total,network['TotalRecordCount']) if series_id else total+network['TotalRecordCount']
             pending|=network['Pending']
         unique={(i.get('_server'),i['Id']):i for i in values}
         values=list(unique.values())
         if not series_id:
-            values.sort(key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
+            if operation=='search' and search_sort=='relevance':
+                from jellyfin_titles import search_order
+                values.sort(key=lambda item:search_order(item,text or ''))
+            else:values.sort(key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
         return dict(Items=values[offset:offset+limit],TotalRecordCount=max(total,len(values)),
                     StartIndex=offset,Pending=pending,Cached=True)
 
     def _network_catalog_page(self, operation, offset, limit, *, text=None, kinds=None,
-                              series_id=None, sources=None, wait_budget=None):
+                              series_id=None, sources=None, wait_budget=None,search_sort='relevance'):
         """Single-flight provider prefixes, with a shared UI wait budget.
 
         Network work keeps running after that budget. An incomplete or failed
@@ -606,6 +618,7 @@ class MultiSource:
         the complete catalog. Later requests consume the same finished work.
         """
         query=operation,text,tuple(kinds or ()),series_id
+        if search_sort!='relevance':query=(*query,search_sort)
         wanted=offset+limit;now=time.monotonic();states=[];started=[]
         sources=sources if sources is not None else self.sources
         if series_id:
@@ -621,7 +634,8 @@ class MultiSource:
             library={'kinds':kinds,**({'series_id':series_id} if series_id else {})}
             while len(rows)<wanted:
                 size=min(25,wanted-len(rows))
-                page=(source.search_page(text,len(rows),size,**network) if operation=='search' else
+                page=(source.search_page(text,len(rows),size,**network,
+                         **({'search_sort':search_sort} if search_sort!='relevance' else {})) if operation=='search' else
                       source.library_page(len(rows),size,**library,**network))
                 chunk=page.get('Items') or []
                 total=int(page.get('TotalRecordCount') or 0)
@@ -701,7 +715,10 @@ class MultiSource:
                 values.extend(self._mark(section,source,[dict(i) for i in state['rows']]))
                 total+=state['total'] if state['total'] is not None else 1
         if not series_id:
-            values.sort(key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
+            if operation=='search' and search_sort=='relevance':
+                from jellyfin_titles import search_order
+                values.sort(key=lambda item:search_order(item,text or ''))
+            else:values.sort(key=lambda i:((i.get('SortName') or i.get('Name') or '').casefold(),i['Id']))
         return {'Items':values[offset:offset+limit],
                 'TotalRecordCount':max(total,len(values)+(1 if pending else 0)),
                 'StartIndex':offset,'Pending':pending}
@@ -802,8 +819,8 @@ class MultiSource:
     def library_page(self, offset=0, limit=100, series_id=None, kinds=None):
         return self._catalog_page('library',offset,limit,kinds=kinds,series_id=series_id)
 
-    def search_page(self, text, offset=0, limit=100):
-        return self._catalog_page('search',offset,limit,text=text)
+    def search_page(self, text, offset=0, limit=100,*,search_sort='relevance'):
+        return self._catalog_page('search',offset,limit,text=text,search_sort=search_sort)
 
     def recordings_page(self, offset=0, limit=100, series_id=None):
         bounded(limit)
@@ -947,7 +964,7 @@ class MultiSource:
                     if len(rows)>=total:break
                 else:raise ValueError('Live channel inventory exceeds bound')
                 if len(rows)!=expected:raise ValueError('Incomplete channel inventory')
-                rows=[{key:item[key] for key in ('Id','Name','ChannelNumber','Type','IsHD','ImageTags','PrimaryImageTag') if key in item} for item in rows]
+                rows=[{key:item[key] for key in ('Id','Name','ChannelNumber','Type','IsHD','Genres','Tags','ImageTags','PrimaryImageTag') if key in item} for item in rows]
                 if len({uuid.UUID(row['Id']).hex for row in rows})!=len(rows):
                     raise ValueError('Repeated channel inventory rows')
                 unavailable.pop(section,None)
@@ -1094,6 +1111,7 @@ def configured_source(mode=None):
             source=ApiSource(Jellyfin(address,server['token'],server['user_id'],
                              **({'server_type':server['type']} if server.get('type') in ('emby','plex') else {})))
             source.provider_section,source.provider_name=server['section'],server['name']
+            source.client.provider_section=server['section']
             source.enable_library_cache();sources.append((server['section'],source))
         if len(sources)>1:
             from debian_config import live_tv_servers
@@ -1102,6 +1120,7 @@ def configured_source(mode=None):
     if mode == 'local-db':
         client=Jellyfin(os.environ['OPENTE3_JELLYFIN_URL'],os.environ['OPENTE3_JELLYFIN_TOKEN'],
                        os.environ.get('OPENTE3_JELLYFIN_USER_ID'))
+        client.provider_section=preferred
         return LocalDatabaseSource(client, os.environ.get('OPENTE3_JELLYFIN_DB',
                                    'C:/ProgramData/Jellyfin/Server/data/jellyfin.db'))
     raise ValueError('Jellyfin mode must be api or local-db')

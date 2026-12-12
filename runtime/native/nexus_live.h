@@ -309,6 +309,10 @@ static int opente3_live_decoder_started(unsigned owner, unsigned pid, unsigned c
     pthread_mutex_lock(&opente3_live_lifecycle);
     struct Opente3Live *live = opente3_live_owner[owner];
     int result = 2;
+    int trace_route = 0;
+    uint32_t source_handle = 0;
+    unsigned source_band = 0, source_tuner = 0;
+    uint64_t source_generation = 0;
     if (live) {
         pthread_mutex_lock(&live->lock);
         struct Opente3LiveOwner *state = &live->owners[owner];
@@ -317,11 +321,25 @@ static int opente3_live_decoder_started(unsigned owner, unsigned pid, unsigned c
         if (!live->stop && !live->finished && state->used && state->pid == pid
             && opente3_tuner_pid_info(state->channel, &band, &actual_pid, &generation)
             && band == live->band && actual_pid == pid && generation == state->generation) {
+            trace_route = !state->ready || state->codec != codec;
             state->codec = codec; state->ready = 1; result = 0;
+            if (trace_route) {
+                source_handle = decoder_token(live->pump);
+                source_band = live->band; source_tuner = live->tuner;
+                source_generation = state->generation;
+            }
         }
         pthread_mutex_unlock(&live->lock);
     }
     pthread_mutex_unlock(&opente3_live_lifecycle);
+    if (trace_route) {
+        /* Snapshot under the existing locks; diagnostics neither hold those
+         * locks during I/O nor change the caller's errno. */
+        int saved_errno = errno;
+        fprintf(stderr, "OPENTE3_LIVE_SOURCE_ROUTE decoder_handle=%u owner=%u band=%u tuner=%u pid=%u generation=%llu\n",
+            source_handle, owner, source_band, source_tuner, pid, (unsigned long long)source_generation);
+        errno = saved_errno;
+    }
     return result;
 }
 __attribute__((destructor)) static void opente3_live_shutdown(void)

@@ -12,6 +12,7 @@ import importlib
 import os
 from pathlib import Path
 import re
+from native_browse_scope import NativeBrowseScope
 
 
 def redact(value):
@@ -134,6 +135,7 @@ async def run(args):
         injected = {}
         updates = {}
         native_updates = set()
+        browse_scope = NativeBrowseScope()
         try:
             remote_reader, upstream = await asyncio.open_connection('127.0.0.1', args.upstream_port)
             client_lock = asyncio.Lock()
@@ -232,7 +234,8 @@ async def run(args):
                                     # Keep serving with the working provider: an
                                     # error here closes the HD menus.
                                     print(f'OPENTE3_JELLYFIN_PROVIDER_RELOAD_FAILED {type(exc).__name__}', flush=True)
-                        if direction == 'request' and adapter.handles(headers.get('RequestType'), frame['_body']):
+                        scoped_request=(browse_scope.request(frame['_body']) if direction=='request' else frame['_body'])
+                        if direction == 'request' and adapter.handles(headers.get('RequestType'), scoped_request):
                             if headers.get('Type') == 'cancel':
                                 update = updates.pop(headers.get('RpcId'), None)
                                 if update:
@@ -240,7 +243,10 @@ async def run(args):
                                 continue
                             native_refresh = False
                             try:
-                                request = frame['_body']
+                                request = scoped_request
+                                if request is not frame['_body']:
+                                    trace.write(json.dumps({'connection':number,'direction':'adapter-request',
+                                        'headers':headers,'body':redact(request)})+'\n')
                                 catalog = getattr(adapter, 'on_demand', adapter)
                                 native_refresh = (headers.get('RequestType') == 'candyBarGet'
                                     and getattr(catalog, 'native_discovery_updates', lambda: False)())
@@ -248,6 +254,7 @@ async def run(args):
                                         and (native_refresh or headers.get('ResponseCount') == 'multiple')):
                                     request = {**request, '_opentivoArtworkUpdates': True}
                                 body = await asyncio.to_thread(adapter.reply, request, headers.get('BodyId', 'tsn:*UNSET*'))
+                                browse_scope.observe(request,body)
                             except Exception as exc:
                                 # Any escape here closes the HD menus' connection, and they exit.
                                 print(f'OPENTE3_JELLYFIN_QUERY_ERROR {type(exc).__name__}', flush=True)

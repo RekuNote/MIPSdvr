@@ -24,6 +24,7 @@ DEFAULTS={103:'UP',108:'DOWN',105:'LEFT',106:'RIGHT',28:'SELECT',352:'SELECT',10
           402:'CHANNELUP',403:'CHANNELDOWN',398:'RED',399:'GREEN',400:'YELLOW',401:'BLUE',355:'CLEAR'}
 DEFAULTS.update({2+n:'NUM'+str(n+1) for n in range(9)});DEFAULTS[11]='NUM0'
 DEFAULTS.update({512+n:'NUM'+str(n) for n in range(10)})
+DEFAULTS.update({370:'SUBTITLE',388:'TEXT',409:'SLOW'})
 
 # Built-in receiver of Mac mini, iMac and MacBook. Linux's hid-appleir turns
 # only Apple Remote codes into keys: Menu, the ring (volume, forward, back),

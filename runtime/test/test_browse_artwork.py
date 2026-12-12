@@ -32,7 +32,7 @@ class BrowseArtwork(unittest.TestCase):
         image=Image.new('RGB',(1600,1200),'navy')
         ImageDraw.Draw(image).rectangle((600,850,1000,940),fill='yellow')
         raw=io.BytesIO();image.save(raw,'PNG')
-        with patch.object(art_crop,'text_boxes',return_value=[(600,850,1000,940)]):
+        with patch.object(art_crop,'enabled',return_value=True),patch.object(art_crop,'text_boxes',return_value=[(600,850,1000,940)]):
             normal=Image.open(io.BytesIO(art_crop.crop_4x3(raw.getvalue(),'Fixture')))
             focused=Image.open(io.BytesIO(art_crop.crop_4x3(raw.getvalue(),'Fixture',focus_title=True)))
         def yellow(picture):return sum(r>180 and g>180 and b<80 for r,g,b in picture.getdata())

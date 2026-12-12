@@ -11,18 +11,30 @@ import json
 import os
 import uuid
 import zlib
-from pathlib import PurePosixPath
 from datetime import datetime,timedelta,timezone
 from jellyfin_artwork import shared_artwork
 import jellyfin_artwork
 from jellyfin_titles import Titles
+from episode_display import episode_title
 from jellyfin_browse import CATEGORIES as BROWSE_CATEGORIES
+import catchup_catalog
 
 ROOT_ID = 'tivo:mx.2147482999'
 # Central > Find > Browse TV & Movies categories (children of "browseRoot").
 PARTNER_ID = 'tivo:pt.2147483000'
 DESTINATION_ID = 'tivo:ud.2147483000'
 NATIVE_VOD_URI = 'x-tivo:flash:tivo_hdui?screenName=vod'
+# Explicit native UK Home menu routes. The URI is consumed by the same stock
+# Browse controller used by the existing Torrents UiElement; aliases resolve
+# only to this adapter's existing catalog mixes, never a retired partner app.
+HOME_ENTRY_POINTS = {
+    **catchup_catalog.ENTRY_POINTS,
+    'opente3OnDemand': ROOT_ID,
+    'opente3Movies': 'tivo:mx.2147482998',
+    'opente3TVShows': 'tivo:mx.2147482997',
+    'opente3RecentlyAdded': 'tivo:mx.2147482995',
+    'opente3TopRated': 'tivo:mx.2147482994',
+}
 TORRENT_PLAYBACK_PARTNER_ID = 'tivo:pt.1610613248'  # 0x60000200, beyond torrent delivery slots.
 
 
@@ -43,11 +55,8 @@ def torrent_download(item,section=None):
     """Brand only verified finished items or the local managed torrent media."""
     if (section or item.get('_server'))!='jellyfin.local':return False
     if item.get('_torrent_download') is True:return True
-    paths=[item.get('Path')]+[media.get('Path') for media in item.get('MediaSources') or []]
-    roots=('/var/lib/opentivo-torrents/media/movies','/var/lib/opentivo-torrents/media/shows')
-    return any(value and '..' not in (path:=PurePosixPath(str(value))).parts and
-               any(path.is_relative_to(root) and path!=PurePosixPath(root) for root in roots)
-               for value in paths)
+    from torrent_media import managed_path
+    return managed_path(item)
 
 
 class EpisodeList(list):
@@ -182,8 +191,8 @@ class OnDemand:
                         logging.warning('Could not save discovery item identities')
         return number
 
-    def title_page(self,kind,offset,count,query=None,kinds=None):
-        return self.titles.page(kind,offset,count,query,kinds)
+    def title_page(self,kind,offset,count,query=None,kinds=None,search_sort='relevance'):
+        return self.titles.page(kind,offset,count,query,kinds,search_sort=search_sort)
 
     def title_variants(self,number):
         self.ensure_item(number)
@@ -418,7 +427,14 @@ class OnDemand:
             return ''
         return keyword.strip().strip('"').rstrip('*').strip()
 
+    @staticmethod
+    def search_sort(request):
+        order=request.get('orderBy') or []
+        if isinstance(order,str):order=[order]
+        return 'title' if 'relevance' not in order and any(key in order for key in ('title','strippedTitle','sortTitle')) else 'relevance'
+
     def handles(self, request):
+        if catchup_catalog.handles(request):return True
         if request.get('type') in ('episodeGuide1InfoGet','episodeGuide1ContentSearch'):
             return self.episode_guide_handles(request)
         if request.get('type')=='subscribe':return self.download_subscribe_number(request) is not None
@@ -488,6 +504,7 @@ class OnDemand:
                     bool(ids) and all(v in self.category_mappings() or self.knows(v,'tivo:mm.') for v in ids) or
                     bool(objects) and all(self.category_object(v) or self.mapping_number(v) is not None for v in objects))
         if request.get('type') == 'mixSearch':
+            if request.get('entryPoint') in HOME_ENTRY_POINTS:return True
             values = request.get('mixId', [])
             if isinstance(values, str):
                 values = [values]
@@ -542,6 +559,8 @@ class OnDemand:
             return {'type':'candyBar','candy':[],'screenIdentifier':request['screenIdentifier'],
                     'cacheInterval':2,'cacheKey':'opentivo-update-progress'}
         import hashlib
+        from discovery_cards import capable as native_cards_capable,publish as publish_card,scope as card_scope
+        native_cards=native_cards_capable()
         now=time.monotonic()
         count=max(1,min(4,int(request.get('numberOfCandy',4))))
         screen=(request.get('screenIdentifier') or {}).get('screenName','')
@@ -577,12 +596,22 @@ class OnDemand:
                          # ...) is filled from a collectionSearch on this id.
                          'flyout': {'type': 'collectionUiFlyout', 'collectionId': f'tivo:cl.{number}',
                                     'collectionType': 'series' if item.get('Type') != 'Movie' else 'movie'}}
-                images = self.images(item).get('image')
+                card_profile=native_cards and card_scope(self.source,item) is not None
+                images = (self.images(item,discovery=True) if card_profile else self.images(item)).get('image')
                 status='unavailable'
                 if images:
                     status=getattr(self.artwork,'status',lambda url:'unavailable')(images[0]['imageUrl'])
                     pending |= status=='loading'
                     if status=='ready':
+                        if card_profile:
+                            layout=getattr(self.artwork,'discovery_layout',lambda url:None)(images[0]['imageUrl'])
+                            if not layout or not publish_card(number,images[0]['imageUrl'],layout['mode'],self.source,item):continue
+                            # Real collection type is retained. The private
+                            # receipt selects only the original card view.
+                            identifier['collectionType']='movie' if item.get('Type')=='Movie' else 'series'
+                            year=item.get('ProductionYear')
+                            if item.get('Type')=='Movie' and type(year) is int and 1000<=year<=2999:identifier['movieYear']=year
+                            images=[dict(picture,width=layout['width'],height=layout['height']) for picture in images]
                         images=[{**picture,'imageUrl':picture['imageUrl']+'?ready=1'} for picture in images]
                         candy['image'] = images
                         candy['authoredImage'] = images
@@ -733,7 +762,7 @@ class OnDemand:
             titles[title] = find(title) if find else None
         return titles[title] or item['Id']
 
-    def images(self, item, landscape=True, *, focus_title=False):
+    def images(self, item, landscape=True, *, focus_title=False, discovery=False):
         """Cover art for every TiVo slot: real 4:3 where a provider has it,
         else a text-protected 4:3 crop or a complete fitted image. Listed
         under each image type Encore asks for."""
@@ -742,10 +771,12 @@ class OnDemand:
         if item.get('_metadata_only'):
             url=item.get('ImageUrl') or ''
             if not url.startswith('https://'):return {}
-            url=self.artwork.register_url(url,crop=True,title=item.get('Name'))
+            url=(self.artwork.register_url(url,crop=True,title=item.get('Name'),discovery=True) if discovery else
+                 self.artwork.register_url(url,crop=True,title=item.get('Name')))
         else:
             # Slow provider image searches belong to the artwork workers.
-            url = (self.artwork.register(item, provider=True,focus_title=True) if focus_title
+            url = (self.artwork.register(item,provider=True,discovery=True) if discovery else
+                   self.artwork.register(item, provider=True,focus_title=True) if focus_title
                    else self.artwork.register(item, provider=True))
         return {'image': [{'type': 'image', 'imageUrl': url, 'imageType': kind,
                            'width': 480, 'height': 360}
@@ -817,7 +848,7 @@ class OnDemand:
                  'description':(item.get('Overview') or '')[:4000],'isEpisode':episode,
                  **{k:[] for k in ('vActor','vAdvisory','vChoreographer','vDirector','vExecProducer',
                      'vProgramGenre','vGuestStar','vHost','vProducer','vWriter')}}
-        if episode:program['episodeTitle']=item['Name']
+        if episode:program['episodeTitle']=episode_title(item)
         elif item.get('ProductionYear'):program['movieYear']=int(item['ProductionYear'])
         showing={'.type':'TvDbShowing','objectName':'','program':program,
                  'time':{'.type':'TvBusDateTime','nanoseconds':int(time.time())*1_000_000_000},
@@ -968,7 +999,7 @@ class OnDemand:
         if position is not None:result['bookmarkPosition']=position
         if item.get('ProductionYear'): result['movieYear'] = item['ProductionYear']
         if episode:
-            result['episodeTitle'] = item['Name']
+            result['episodeTitle'] = episode_title(item)
             if item.get('IndexNumber') is not None: result['episodeNum'] = [item['IndexNumber']]
             if item.get('ParentIndexNumber') is not None: result['seasonNumber'] = item['ParentIndexNumber']
             premiere = str(item.get('PremiereDate') or '')[:10]
@@ -1108,9 +1139,16 @@ class OnDemand:
         return dict(type='contentList', content=contents, **bounds)
 
     def reply(self, request):
+        if catchup_catalog.handles(request):return catchup_catalog.reply(self,request)
         if request.get('type')=='candyBarGet':return self.discovery(request)
         if not self.handles(request):
             raise ValueError('Query does not belong to the Jellyfin On Demand provider')
+        if request.get('type')=='unifiedItemSearch' and (not request.get('offset') or self.titles.active_search is None):
+            # Mark the newest text before entering the catalogue lock, so a
+            # superseded slow search stops waiting rather than queues every
+            # letter behind the previous provider response.
+            scope=('Series','Episode') if request.get('entryPoint')=='opente3CatchUpSearch' else ()
+            self.titles.active_search=('search',self.search_text(request),scope,self.search_sort(request))
         if request['type'] in ('episodeGuide1InfoGet','episodeGuide1ContentSearch'):
             return self.episode_guide_reply(request)
         if request['type'] == 'uiDestinationSearch':
@@ -1158,7 +1196,11 @@ class OnDemand:
             offset = max(0, int(request.get('offset', 0)))
             count = min(200, max(1, int(request.get('count', 50))))
             if request['type'] == 'unifiedItemSearch':
-                page = self.title_page('search',offset,count,query=self.search_text(request))
+                scope=('Series','Episode') if request.get('entryPoint')=='opente3CatchUpSearch' else ()
+                if self.titles.active_search!=('search',self.search_text(request),scope,self.search_sort(request)):
+                    return {'type':'unifiedItemList','unifiedItem':[],
+                            'isTop':offset==0,'isBottom':False}
+                page = self.title_page('search',offset,count,query=self.search_text(request),kinds=scope or None,search_sort=self.search_sort(request))
                 numbers = [self.remember(item) for item in page['Items']]
                 total = page.get('TotalRecordCount', offset + len(numbers))
                 result = {'type': 'unifiedItemList',
@@ -1166,7 +1208,7 @@ class OnDemand:
                         # opened. Expanding every series blocks typed searches
                         # past the firmware's 20-second query deadline.
                         'unifiedItem': [self.collection(n, offers=False) for n in numbers],
-                        'isTop': offset == 0, 'isBottom': offset + len(numbers) >= total}
+                        'isTop': offset == 0, 'isBottom': offset + len(numbers) >= total and not page.get('Pending')}
                 return self.torrent_vod.search(request,result) if getattr(self,'torrent_vod',None) else result
             if request['type'] in ('offerSearch','assetSearch'):
                 values=[]
@@ -1217,6 +1259,10 @@ class OnDemand:
                         else request.get('mixMappingId') or []))):
                 return self.category_reply(request, offset, count)
             if request['type'] == 'mixSearch':
+                home_mix=HOME_ENTRY_POINTS.get(request.get('entryPoint'))
+                if home_mix:
+                    value=self.root_mix(count) if home_mix==ROOT_ID else self.category_mix(home_mix)
+                    return {'type':'mixList','mix':[value]}
                 values = request.get('mixId', [])
                 if isinstance(values, str):
                     values = [values]
@@ -1392,7 +1438,7 @@ class OnDemand:
             for n in selected:
                 item=self.items[n]
                 row=dict(type='episodeGuide1Content',contentId=f'tivo:ct.{n}',
-                         title=item.get('SeriesName') or item['Name'],episodeTitle=item['Name'],myShowsItem=[],
+                         title=item.get('SeriesName') or item['Name'],episodeTitle=episode_title(item),myShowsItem=[],
                          onDemandAvailability=self.episode_guide_availability(item))
                 if item.get('IndexNumber') is not None:row['episodeNumber']=item['IndexNumber']
                 if item.get('ParentIndexNumber') is not None:row['seasonOrYear']=item['ParentIndexNumber']

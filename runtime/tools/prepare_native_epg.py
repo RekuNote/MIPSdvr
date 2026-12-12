@@ -12,6 +12,7 @@ from jellyfin_guide import allocate_numbers
 from prepare_epg_probe import text
 from native_genres import TCL as GENRE_PROCEDURES,programme_labels
 from native_display_text import display_text
+from epg_titles import programme_title,showing_bits as programme_bits
 
 
 def movie_year(item):
@@ -30,7 +31,7 @@ def series_identity(item,provider):
     if item.get('IsMovie'):return None
     raw_title=item.get('SeriesName') or item['Name']
     identity=('id:'+str(item['SeriesId'])) if item.get('SeriesId') else 'title:'+' '.join(raw_title.split()).casefold()
-    title=display_text(raw_title)
+    title=programme_title(raw_title)
     key=uuid.uuid5(uuid.NAMESPACE_URL,'OpenTE3/Jellyfin/Series/'+provider+'/'+identity).hex
     # Original TvProgramFormatUtil::IndexTitle (0x23d0660) moves English
     # leading articles to a comma suffix, retaining the title's spelling.
@@ -139,6 +140,7 @@ proc importStation {identity major minor callsign programmes} {
    dbobj $showing set Date $day
    dbobj $showing set Time [expr {$begin%86400}]
    dbobj $showing set Reason 1
+   dbobj $showing set Bits $showingBits
    dbobj $showing set Duration [expr {$end-$begin}]
    set scheduleId [dbobj $stationDay fsid]
   }
@@ -304,13 +306,16 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
             year=movie_year(item)
             observed=quality.get(entry['id'])
             high_definition=bool(observed['bits']&HD) if observed else bool(item.get('IsHD'))
-            showing_bits=4096 if high_definition else 0
+            showing_bits=programme_bits(item,high_definition)
+            title=programme_title(item['Name'])
+            if not title:continue
             series=series_identity(item,providers[entry['id']])
             series_fields=' '.join(text(value) for value in series) if series else '{} {} {}'
-            programmes.append((begin,end,f'lappend programmes [list {key} {begin} {end} '+text(display_text(item['Name']))+' '+
+            programmes.append((begin,end,f'lappend programmes [list {key} {begin} {end} '+text(title)+' '+
                 text(display_text(item.get('EpisodeTitle')))+' '+text(display_text(item.get('Overview')))+
                 f' {int(not item.get("IsMovie",False))} {int(bool(item.get("IsLive")))} {int(year)} {showing_bits} {series_fields} '+
                 '[list '+' '.join(map(str,programme_labels(item)))+']]'))
+        if not programmes:continue
         major,minor=entry['number']
         # (begin, end, exact import line): the refresher compares these.
         if skip is not None and skip(major,programmes):continue

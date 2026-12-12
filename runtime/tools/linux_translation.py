@@ -25,6 +25,18 @@ def prepare_native_genres(session,data):
     else:target.unlink(missing_ok=True)
     return enabled
 
+
+def prepare_channel_categories(session,data):
+    """Stage UK channel filtering without changing NPK/UCL or tuning IDs."""
+    from appearance import resolve
+    if resolve()['layout']!='home_live':return False
+    source=Path(data)/'jellyfin/import-channels.json'
+    if not source.is_file():return False  # Fresh first-run setup has no lineup yet.
+    if source.stat().st_size>4*1024*1024:raise ValueError('Category lineup exceeds its bound')
+    from channel_categories import prepare
+    prepare(session,json.loads(source.read_text()))
+    return True
+
 def prepare_native_live_buffer(session,data):
     """Use the original live cache whenever the native DVR is authorized."""
     marker=session/'run/opente3-native-live-experiment'
@@ -69,6 +81,16 @@ def find_torrent_arguments(data):
         print(f'OPENTE3_FIND_TORRENTS_DISABLED {type(error).__name__}',flush=True)
         return []
 
+
+def appearance_arguments(session,firmware,overlays=()):
+    """Decorate original resources independently of US/UK navigation."""
+    from appearance import environment
+    from appearance_resources import prepare
+    arguments=[]
+    for key,value in environment().items():arguments+=['--setenv',key,value]
+    for path,guest in prepare(session,firmware,overlays):arguments+=['--ro-bind',str(path),guest]
+    return arguments
+
 def build_command(session,tool,trace=False,adapter=False,clock=False,linux_adapter=False,arguments=(),private_dispatch=True,storage=False,script=None,mfs_session=False,graphics=False,splash_session=False,ui_session=False,probe_library=None):
     folder=data_root()/'toolchain'/platform.machine()
     translator=folder/'qemu-mips';sandbox=folder/'bwrap'
@@ -98,7 +120,7 @@ def build_command(session,tool,trace=False,adapter=False,clock=False,linux_adapt
         command+=['--setenv','OPENTE3_NATIVE_TUNERS','1']
     command+=['--proc','/proc','--dev','/dev','--dir','/sys','--dir','/.opente3',
               '--ro-bind',str(translator),'/.opente3/qemu-mips',
-              '--setenv','PATH','/tvbin:/bin:/sbin','--setenv','TZ','Europe/London',
+              '--setenv','PATH','/tvbin:/bin:/sbin',
               '--setenv','TIVO_ROOT','/','--setenv','TV_LOCALE','enUS',
               '--setenv','locale_cache','/var/locale-cache','--setenv','hpk_implementation','Gen07',
               '--setenv','TCL_LIBRARY','/lib/tcl','--setenv','OPENTE3_LINUX_USER','1',
@@ -107,6 +129,8 @@ def build_command(session,tool,trace=False,adapter=False,clock=False,linux_adapt
               '--setenv','primary_drive','sda','--setenv','internal_drive','sda',
               '--setenv','TIVO_HWCAP_NUM_CABLE_CARD_SLOTS','1',
               '--chdir','/tmp']
+    from firmware_timezone import arguments as timezone_arguments
+    command+=timezone_arguments(session)
     if native_tuners_active(data_root()):
         # Placeholder /dev/nimN, answered by native/linux_user_disk.c.
         nim=session/'nim-device';nim.touch();nim.chmod(0o666)
@@ -230,14 +254,16 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             copy_file(data_root()/'jellyfin'/name,session/('etc/opente3-'+name))
         epg=data_root()/'jellyfin/native-epg-startup.tcl'
         if (session/'etc/opente3-jellyfin-channel-map.tsv').exists():
-            from live_selection import publish
-            publish(data_root(),session.name)
+            # Default selection is staged below, after this session's actual
+            # channel-number view has been validated and prepared.
             # The virtual board exposes one primary video resource (1).
             # Initial URI playback precedes the first TuneCommand; later
             # native tunes replace this with the resource they actually use.
             (session/'run/opente3-live-resource').write_text('1\n')
         if epg.is_file():shutil.copyfile(epg,session/'etc/opente3-native-epg-startup.tcl')
         prepare_native_genres(session,data_root())
+        if prepare_channel_categories(session,data_root()):
+            command+=['--setenv','OPENTE3_CHANNEL_CATEGORY_ADAPTER','1']
         if os.environ.get('OPENTE3_JELLYFIN_LIVE_TV_VERIFIED')=='1':
             shutil.copyfile(ROOT/'native/configure_jellyfin_service.tcl',session/'etc/opente3-local-service.tcl')
             (session/'run/opente3-jellyfin-live-tv-authorized').touch()
@@ -285,6 +311,9 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
         from host_settings_resources import prepare as prepare_host_settings
         for path,guest in prepare_host_settings(session,FIRMWARE):command+=['--ro-bind',str(path),guest]
         command+=channel_number_arguments(session,data_root(),FIRMWARE)
+        if (session/'etc/opente3-jellyfin-channel-map.tsv').is_file():
+            from live_selection import publish
+            publish(data_root(),session.name,initial=True)
         # Jellyfin channel logos (tools/channel_logos.py, native/channel_logos.c).
         logos=data_root()/'jellyfin/logos'
         logos.mkdir(parents=True,exist_ok=True)
@@ -354,6 +383,26 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             for path,guest in prepare_uk_series(session,FIRMWARE,overlays):command+=['--ro-bind',str(path),guest]
         except (OSError,ValueError) as error:
             print(f'OPENTE3_UK_SERIES_LABELS_SKIPPED {type(error).__name__}',flush=True)
+        try:
+            from error_support_copy import prepare as prepare_error_support
+            overlays=[(command[n+1],command[n+2]) for n in range(len(command)-2) if command[n]=='--ro-bind']
+            for path,guest in prepare_error_support(session,FIRMWARE,overlays):command+=['--ro-bind',str(path),guest]
+        except (OSError,ValueError) as error:
+            print(f'OPENTE3_ERROR_SUPPORT_COPY_SKIPPED {type(error).__name__}',flush=True)
+        try:
+            from uk_date_resources import prepare as prepare_uk_dates
+            overlays=[(command[n+1],command[n+2]) for n in range(len(command)-2) if command[n]=='--ro-bind']
+            for path,guest in prepare_uk_dates(session,FIRMWARE,overlays):command+=['--ro-bind',str(path),guest]
+        except (OSError,ValueError) as error:
+            print(f'OPENTE3_UK_DATES_SKIPPED {type(error).__name__}',flush=True)
+        try:
+            from episode_display import prepare_resources as prepare_episode_labels
+            overlays=[(command[n+1],command[n+2]) for n in range(len(command)-2) if command[n]=='--ro-bind']
+            for path,guest in prepare_episode_labels(session,FIRMWARE,overlays):command+=['--ro-bind',str(path),guest]
+        except (OSError,ValueError) as error:
+            print(f'OPENTE3_EPISODE_LABELS_SKIPPED {type(error).__name__}',flush=True)
+        overlays=[(command[n+1],command[n+2]) for n in range(len(command)-2) if command[n]=='--ro-bind']
+        command+=appearance_arguments(session,FIRMWARE,overlays)
         for name in ('pod-socket','tvbus-switcher'):
             transport=data_root()/'adapters'/name
             if not transport.is_file():raise ValueError('Build the current Linux session transport adapter: '+name)

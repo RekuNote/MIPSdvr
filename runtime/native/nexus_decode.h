@@ -260,12 +260,18 @@ int NEXUS_Playpump_Start(uintptr_t handle)
 int NEXUS_Playpump_GetBuffer(uintptr_t handle,void **buffer,unsigned *size)
 {
  struct Playpump *pump=get_playpump(handle);if(!pump || !buffer || !size)return invalid_parameter;
+ *buffer=NULL;*size=0;
+ /* HPK completes and pads whole transport packets within each writable span.
+    Keep its final packet together rather than splitting it at a 64 KiB edge. */
+ unsigned available=pump->capacity>65536?65536:pump->capacity;
+ available-=available%188u;
+ if(!available)return invalid_parameter;
  unsigned queued;uint64_t played;
  if(decoder_queue(pump,&queued,&played))return unsupported;
  unsigned threshold=playpump_ready_threshold(pump->capacity);
  if(queued>=threshold){
    *buffer=NULL;*size=0;playpump_wait_for_space(pump);return 0;}
- *buffer=pump->buffer;*size=pump->capacity>65536?65536:pump->capacity;
+ *buffer=pump->buffer;*size=available;
  return 0;
 }
 int NEXUS_Playpump_ReadComplete(uintptr_t handle,unsigned skip,unsigned size)

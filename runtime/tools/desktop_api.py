@@ -88,6 +88,8 @@ class Service:
         self.identity=uuid.uuid5(uuid.NAMESPACE_DNS,'opentivo:'+machine).hex
         from multiroom import Rooms
         self.rooms=Rooms(state,self.data,self.pc_libraries,self.identity,self.info)
+        from desktop_recording_art import RecordingArt
+        self.recording_art=RecordingArt(self)
     def version(self):
         if self.version_fn:return self.version_fn()
         from usb_updates import installed
@@ -95,11 +97,64 @@ class Service:
     def firmware(self):
         if self.firmware_fn:return self.firmware_fn()
         return json.loads((self.data/'firmware-manifest.json').read_text())['tivoapp_sha256']
+    def ui_theme(self):
+        from appearance import resolve
+        try:theme=resolve().get('theme')
+        except Exception:return 'blue'
+        return theme if theme in ('blue','wine_red') else 'blue'
+    def recording_status(self):
+        """Explicit native states; never infer completion from disappearance."""
+        from multiroom import clean
+        unavailable={'available':False,'items':[]}
+        try:
+            activity=self.activity.status()
+            if activity.get('recording_available') is not True:return unavailable
+            native=self.rooms.recordings
+            path=self.data/native.DATABASE
+            if not path.is_file() or path.stat().st_size>256*1024*1024:return unavailable
+            # database() reads only a private SQLite/WAL copy and never scans
+            # recording files or asks MFS to locate them.
+            saved=native.database()
+            if not isinstance(saved,list) or len(saved)>1000:return unavailable
+            metadata={};path=self.data/native.DETAILS
+            try:
+                if path.stat().st_size<=16*1024*1024:
+                    metadata=json.loads(path.read_text(encoding='utf-8'))
+                    if not isinstance(metadata,dict):metadata={}
+            except (OSError,ValueError):pass
+            rows={};private={}
+            for row in saved:
+                if len(row)!=6 or type(row[0]) is not int or not 0<row[0]<=2147483647:return unavailable
+                identity='tivo:rc.'+str(row[0]);detail=metadata.get(str(row[5])) or {}
+                title=clean(detail.get('title'),300) if isinstance(detail,dict) else ''
+                rows[identity]={'id':identity,'title':title,'state':'saved'}
+                private[identity]={'state':'saved','detail':detail if isinstance(detail,dict) else {}}
+            active=activity.get('recordings')
+            if not isinstance(active,list) or len(active)>8:return unavailable
+            for row in active:
+                identity=row.get('id') if isinstance(row,dict) else None
+                if (not isinstance(identity,str) or not re.fullmatch(r'tivo:rc\.[1-9][0-9]{0,9}',identity)
+                        or int(identity.split('.')[-1])>2147483647):return unavailable
+                if row.get('active') is True:
+                    rows[identity]={'id':identity,'title':clean(row.get('title'),300),'state':'recording'}
+                    private[identity]={'state':'recording','title':clean(row.get('title'),300),
+                        'channel_number':row.get('channel_number'),'start_time':row.get('start_time')}
+            value={'available':True,'items':list(rows.values())}
+            artwork=getattr(self,'recording_art',None)
+            if artwork is not None:
+                try:return artwork.decorate(value,private)
+                except Exception:
+                    # Optional image failures cannot invalidate native states
+                    # or leave a partially decorated/stale image route behind.
+                    for row in value['items']:
+                        row.pop('art_url',None);row.pop('screenshot_url',None)
+            return value
+        except Exception:return unavailable
     def info(self):
         from app_identity import dvr_name
         return dict(schema=1,id=self.identity,name=dvr_name(),version=self.version()['version'],
             api_port=PORT,pairing_required=True,platform='OpenTiVo',
-            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents'])
+            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents','local_channels_tvlist'])
     def query(self,key,action,empty):
         category=key[0]
         if hasattr(self.media,'generation'):key=(self.media.generation(),key)
@@ -187,6 +242,28 @@ class Service:
                         if not self.local():return self.reply(403,{'error':'Open pairing on your OpenTiVo'},head)
                         return self.reply(200,service.pairing.status(),head)
                     if not self.access():return self.reply(401,{'error':'Pair this desktop with your OpenTiVo'},head)
+                    if path=='/v1/status':return self.reply(200,{'ui_theme':service.ui_theme(),'recordings':service.recording_status()},head)
+                    if path.startswith('/v1/notification-recordings/'):
+                        match=re.fullmatch(r'/v1/notification-recordings/(tivo:rc\.[1-9][0-9]{0,9})/(art|frame)',path)
+                        if not match:raise KeyError('Unknown recording image')
+                        body,kind=service.recording_art.image(*match.groups(),authorization=self.headers.get('Authorization',''),port=self.server.server_port)
+                        self.send_response(200);self.send_header('Content-Type',kind)
+                        self.send_header('Cache-Control','private, no-store');self.send_header('Content-Length',str(len(body)));self.end_headers()
+                        if not head:self.wfile.write(body)
+                        return
+                    if path=='/v1/local-channels/tvlist':
+                        from local_channels import export_tvlist
+                        from local_channels_tvlist import dumps,FILENAME
+                        body=dumps(export_tvlist())
+                        self.send_response(200);self.send_header('Content-Type','application/json; charset=utf-8')
+                        self.send_header('Content-Disposition','attachment; filename="'+FILENAME+'"')
+                        self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(body)))
+                        self.end_headers()
+                        if not head:self.wfile.write(body)
+                        return
+                    if path=='/v1/local-channels/tvlist/status':
+                        from local_channels import tvlist_status
+                        return self.reply(200,tvlist_status(query.get('id',[''])[0]),head)
                     number=lambda name,default,maximum:max(0,min(maximum,int(query.get(name,[str(default)])[0])))
                     if path.startswith('/v1/torrents/'):
                         action=path.removeprefix('/v1/torrents/');key=query.get('key',[''])[0];text=query.get('q',[''])[0]
@@ -290,6 +367,17 @@ class Service:
                         return self.reply(200,{'token':token,'device_id':service.identity})
                     if not self.access():return self.reply(401,{'error':'Pair this desktop with your OpenTiVo'})
                     if path=='/v1/updates':return self.upload_update()
+                    if path=='/v1/local-channels/tvlist':
+                        from local_channels import import_tvlist
+                        from local_channels_tvlist import loads,MAX_FILE_BYTES,TvListError
+                        if self.headers.get_content_type()!='application/json':
+                            return self.reply(400,{'error':'Choose a JSON .TVLIST source-list file.'})
+                        size=int(self.headers.get('Content-Length','0'))
+                        if not 0<size<=MAX_FILE_BYTES:return self.reply(400,{'error':'Choose a .TVLIST file of at most 32 MiB.'})
+                        try:result=import_tvlist(loads(self.rfile.read(size)))
+                        except TvListError as error:return self.reply(400,{'error':str(error)})
+                        except ValueError:return self.reply(409,{'error':'Local Channels cannot import yet. Finish installing or applying its current settings, then try again.'})
+                        return self.reply(202 if result.get('pending') else 200,result)
                     row=self.body()
                     if path.startswith('/v1/torrents/'):
                         result=service.torrents.post(path.removeprefix('/v1/torrents/'),row)

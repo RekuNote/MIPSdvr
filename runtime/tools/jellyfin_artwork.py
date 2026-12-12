@@ -11,11 +11,13 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from art_crop import crop_4x3,ranked_browse_crop,VERSION,LOW_END
+from art_crop import crop_4x3,ranked_browse_crop,VERSION,PREVIOUS_VERSION,LOW_END,profile_version
 from urllib.error import HTTPError
 from urllib.parse import urljoin,urlsplit
 from urllib.request import Request, urlopen,build_opener,HTTPRedirectHandler
 from app_identity import user_agent
+
+DISCOVERY_PROFILE=':discovery-native-v2'
 
 
 def _public_logo_url(base,value):
@@ -173,10 +175,11 @@ class Artwork:
         path=self.local_logo_root/(str(major)+'.png');data=None
         try:
             if path.is_symlink() or not path.is_file() or path.stat().st_size>262144:raise FileNotFoundError
-            from PIL import Image,ImageOps
+            from PIL import Image
+            from channel_logos import fit_image
             with Image.open(path) as opened:
                 if opened.format!='PNG' or max(opened.size)>4096:raise ValueError('Invalid channel logo')
-                opened.load();small=ImageOps.contain(opened.convert('RGBA'),(32,32),Image.Resampling.LANCZOS)
+                opened.load();small=fit_image(opened,(32,32))
             canvas=Image.new('RGBA',(32,32));canvas.paste(small,((32-small.width)//2,(32-small.height)//2))
             output=io.BytesIO();canvas.save(output,format='PNG');data=output.getvalue()
         except (OSError,ValueError):data=None
@@ -292,40 +295,95 @@ class Artwork:
             except OSError:
                 pass
 
-    def register(self, item, provider=False, *, focus_title=False):
+    def register(self, item, provider=False, *, focus_title=False, discovery=False):
         identity = item['Id'].replace('-', '').lower()
         if not re.fullmatch('[0-9a-f]{32}', identity):
             raise ValueError('Invalid artwork item ID')
-        profile=':browse-title43-v2' if focus_title else ''
-        key = hashlib.md5((VERSION+profile+(':verified-provider-v2:' if provider else ':')+identity).encode()).hexdigest()
+        profile=DISCOVERY_PROFILE if discovery else ':browse-title43-v2' if focus_title else ''
+        version=profile_version(item.get('SeriesName') or item.get('Name'))
+        key = hashlib.md5((version+profile+(':verified-provider-v2:' if provider else ':')+identity).encode()).hexdigest()
         # Only items returned by the selected user's catalog are exposed.
         self.allowed.add(key)
+        for legacy in (PREVIOUS_VERSION,'text43-v3','middle43-v1'):
+            for prior_profile in ((profile,':discovery-native-v1') if discovery else (profile,)):
+                old=hashlib.md5((legacy+prior_profile+(':verified-provider-v2:' if provider else ':')+identity).encode()).hexdigest()
+                self.allowed.add(old);self.__dict__.setdefault('aliases',{})[old]=key
         if focus_title:
             # The native client retains authorized Mix artwork URLs across a
             # helper reload. Route its previous focused URL to this new crop,
             # only after the same current account item is registered again.
-            old=hashlib.md5((VERSION+':browse-title43-v1'+(':verified-provider-v2:' if provider else ':')+identity).encode()).hexdigest()
-            self.allowed.add(old)
-            self.__dict__.setdefault('aliases',{})[old]=key
+            for legacy in (VERSION,PREVIOUS_VERSION,'text43-v3','middle43-v1'):
+                old=hashlib.md5((legacy+':browse-title43-v1'+(':verified-provider-v2:' if provider else ':')+identity).encode()).hexdigest()
+                self.allowed.add(old)
+                self.__dict__.setdefault('aliases',{})[old]=key
         if key not in self.items:
-            self.items[key] = dict(item, Id=identity, _providerArt=provider, _focusTitle=bool(focus_title))
+            self.items[key] = dict(item, Id=identity, _providerArt=provider, _focusTitle=bool(focus_title),_discoveryCard=bool(discovery))
         self.queue_image(key)
         return f'http://10.0.2.2:{self.port}/art/{key}.jpg'
 
-    def register_url(self, url, crop=False, title=None):
+    def current_key(self,key):
+        """A retained native URL follows the current presentation preference."""
+        if not re.fullmatch('[0-9a-f]{32}',key):return key
+        key=self.__dict__.get('aliases',{}).get(key,key)
+        item=self.items.get(key)
+        if item:
+            profile=DISCOVERY_PROFILE if item.get('_discoveryCard') else ':browse-title43-v2' if item.get('_focusTitle') else ''
+            version=profile_version(item.get('SeriesName') or item.get('Name'))
+            current=hashlib.md5((version+profile+(':verified-provider-v2:' if item.get('_providerArt') else ':')+item['Id']).encode()).hexdigest()
+            if current!=key:self.items.setdefault(current,dict(item));self.allowed.add(current)
+            return current
+        remote=self.remote.get(key)
+        if remote:
+            url,crop,title=remote;discovery=key in self.__dict__.get('discovery_remote',set())
+            current=hashlib.md5((profile_version(title)+(DISCOVERY_PROFILE+':' if discovery else '')+('crop43:' if crop else '')+url+(title or '')).encode()).hexdigest()
+            if current!=key:
+                self.remote.setdefault(current,remote);self.allowed.add(current)
+                if discovery:self.discovery_remote.add(current)
+            return current
+        spec=self.__dict__.get('future_profiles',{}).get(key)
+        if spec:
+            identity,title=spec
+            current=hashlib.md5((profile_version(title)+':native-provider:'+identity).encode()).hexdigest()
+            pending=self.__dict__.get('metadata_futures',{}).get(key)
+            if current!=key and pending is not None:
+                self.metadata_futures.setdefault(current,pending);self.allowed.add(current)
+                self.future_profiles[current]=spec
+                while len(self.future_profiles)>512:self.future_profiles.pop(next(iter(self.future_profiles)))
+            return current
+        return key
+
+    def register_url(self, url, crop=False, title=None, *, discovery=False):
         """Expose a metadata provider's image (Jellyfin RemoteImages).
 
         crop: frame a wide image at 4:3, protecting the detected title."""
         if not url.startswith('https://'):
             raise ValueError('Provider artwork must use HTTPS')
-        key = hashlib.md5((VERSION+('crop43:' if crop else '') + url+(title or '')).encode()).hexdigest()
+        key = hashlib.md5((profile_version(title)+(DISCOVERY_PROFILE+':' if discovery else '')+('crop43:' if crop else '') + url+(title or '')).encode()).hexdigest()
         self.allowed.add(key)
+        if discovery:
+            for version in (PREVIOUS_VERSION,VERSION):
+                old=hashlib.md5((version+':discovery-native-v1:'+('crop43:' if crop else '')+url+(title or '')).encode()).hexdigest()
+                self.allowed.add(old);self.__dict__.setdefault('aliases',{})[old]=key
         if key not in self.remote:
             self.remote[key] = (url, crop, title)
             # Fetch now, so the TiVo's 10 s image timeout is never spent
             # waiting on the provider the first time a tile is shown.
+        if discovery:self.__dict__.setdefault('discovery_remote',set()).add(key)
         self.queue_image(key)
         return f'http://10.0.2.2:{self.port}/art/{key}.jpg'
+
+    def discovery_layout(self,url):
+        match=re.fullmatch(r'http://10\.0\.2\.2:\d+/art/([0-9a-f]{32})\.jpg',url)
+        if not match:return None
+        key=self.current_key(match[1])
+        if key not in self.allowed or not (self.items.get(key,{}).get('_discoveryCard') or key in self.__dict__.get('discovery_remote',set())):return None
+        with self.lock:data=self.cache.get(key)
+        if not data:return None
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(data)) as picture:
+                return dict(mode='P' if picture.width<picture.height else 'W',width=picture.width,height=picture.height)
+        except (OSError,ValueError):return None
 
     def queue_image(self,key):
         with self.lock:
@@ -337,8 +395,16 @@ class Artwork:
 
     def register_future(self, identity, future, title=None):
         """A native DVR cover can finish loading after its menu reply."""
-        key=hashlib.md5((VERSION+':native-provider:'+identity).encode()).hexdigest()
+        key=hashlib.md5((profile_version(title)+':native-provider:'+identity).encode()).hexdigest()
         self.allowed.add(key)
+        for legacy in (PREVIOUS_VERSION,'text43-v3','middle43-v1'):
+            old=hashlib.md5((legacy+':native-provider:'+identity).encode()).hexdigest()
+            self.allowed.add(old);self.__dict__.setdefault('aliases',{})[old]=key
+        specs=self.__dict__.setdefault('future_profiles',{})
+        for old,(prior,_) in list(specs.items()):
+            if prior==identity:self.__dict__.setdefault('aliases',{})[old]=key
+        specs[key]=(identity,title)
+        while len(specs)>512:specs.pop(next(iter(specs)))
         pending=self.__dict__.setdefault('metadata_futures',{})
         pending.pop(key,None);pending[key]=(future,title)
         while len(pending)>512:pending.pop(next(iter(pending)))
@@ -359,7 +425,7 @@ class Artwork:
         match=re.fullmatch(r'http://10\.0\.2\.2:\d+/art/([0-9a-f]{32})\.jpg',url)
         if not match:return 'unavailable'
         key=match[1]
-        key=self.__dict__.get('aliases',{}).get(key,key)
+        key=self.current_key(key)
         if key in self.allowed and key not in self.cache:self.queue_image(key)
         with self.lock:
             data=self.cache.get(key)
@@ -382,7 +448,7 @@ class Artwork:
         return 'ready' if valid else 'unavailable'
 
     def image(self, key):
-        key=self.__dict__.get('aliases',{}).get(key,key)
+        key=self.current_key(key)
         with self.lock:
             lock=self.image_locks.setdefault(key,threading.Lock())
         with lock:
@@ -414,6 +480,8 @@ class Artwork:
                 return cached
         item=self.items.get(key,{})
         focus_title=bool(item.get('_focusTitle'))
+        discovery=bool(item.get('_discoveryCard') or key in self.__dict__.get('discovery_remote',set()))
+        if discovery:from discovery_cards import image as discovery_image
         if item.get('_pc_device'):
             from desktop_libraries import Bridge
             if item.get('_pc_has_art'):
@@ -423,7 +491,8 @@ class Artwork:
             else:
                 from media_thumbnail import thumbnail
                 data=thumbnail({'source':Bridge().media_url(item['Id'],'file')})
-            data=crop_4x3(data,item.get('SeriesName') or item.get('Name'),focus_title=focus_title)
+            data=(discovery_image(data,item.get('SeriesName') or item.get('Name')) if discovery else
+                  crop_4x3(data,item.get('SeriesName') or item.get('Name'),focus_title=focus_title))
             with self.lock:
                 self.cache[key]=data
                 while len(self.cache)>256:self.cache.popitem(last=False)
@@ -437,6 +506,8 @@ class Artwork:
                 data=cover.read_bytes()
             else:
                 data=self.recording_frame(item)
+            data=(discovery_image(data,item.get('SeriesName') or item.get('Name')) if discovery else
+                  crop_4x3(data,item.get('SeriesName') or item.get('Name'),focus_title=focus_title))
             with self.lock:self.cache[key]=data
             return data
         if item.get('_providerArt') and self.source is not None:
@@ -462,7 +533,9 @@ class Artwork:
                             with urlopen(request,timeout=min(6,max(.1,deadline-time.monotonic()))) as response:
                                 candidate=response.read(2*1024*1024+1)
                                 if not response.headers.get_content_type().startswith('image/') or len(candidate)>2*1024*1024:continue
-                            if focus_title and candidates:
+                            if discovery:
+                                candidate=discovery_image(candidate,title);rank=(False,-1.0,0.0)
+                            elif focus_title and candidates:
                                 candidate,rank=ranked_browse_crop(candidate,title)
                             else:
                                 candidate=crop_4x3(candidate,title,focus_title=focus_title);rank=(False,-1.0,0.0)
@@ -509,7 +582,8 @@ class Artwork:
             data = self.recording_frame(self.items[key])
         if key in self.items:crop=True
         if key in self.items:title=self.items[key].get('SeriesName') or self.items[key].get('Name')
-        if crop or key in self.remote:
+        if discovery:data=discovery_image(data,title)
+        elif crop or key in self.remote:
             data = crop_4x3(data,title,focus_title=focus_title)
         with self.lock:
             self.cache[key] = data

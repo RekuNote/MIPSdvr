@@ -82,7 +82,10 @@ def apply(proc=Path('/proc')):
         except OSError:continue
         for thread in threads:
             try:
-                if os.sched_getscheduler(thread)&~os.SCHED_RESET_ON_FORK in (os.SCHED_RR,os.SCHED_FIFO):
+                current=os.sched_getscheduler(thread)&~os.SCHED_RESET_ON_FORK
+                # An explicit idle worker (thumbnail OCR) must stay background.
+                if current in (os.SCHED_IDLE,os.SCHED_BATCH) and os.getpriority(os.PRIO_PROCESS,thread)>=19:continue
+                if current in (os.SCHED_RR,os.SCHED_FIFO):
                     # Leave threads that asked for more themselves (PipeWire's 20).
                     if os.sched_getparam(thread).sched_priority==LEVELS[name] or os.sched_getparam(thread).sched_priority>max(LEVELS.values()):continue
                 os.sched_setscheduler(thread,policy,os.sched_param(LEVELS[name]));changed+=1

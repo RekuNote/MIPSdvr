@@ -18,11 +18,38 @@ MAX_AGE = 7 * 24 * 3600
 GUIDE_BOX = (120, 30)
 
 
+def fit_image(original,box=GUIDE_BOX):
+    """Trim only blank outer padding, then fit the complete channel mark."""
+    from PIL import Image,ImageChops,ImageOps
+    if (not 0<original.width<=4096 or not 0<original.height<=4096 or
+            original.width*original.height>4194304):raise ValueError('Channel logo exceeds image bounds')
+    image=original.convert('RGBA');alpha=image.getchannel('A')
+    bounds=alpha.getbbox()
+    if bounds:image=image.crop(bounds)
+    # Some providers put a small mark in an opaque white/black canvas.
+    # Trim that matte only when the entire border agrees on one colour.
+    if image.getchannel('A').getextrema()==(255,255):
+        width,height=image.size;rgb=image.convert('RGB');background=rgb.getpixel((0,0))
+        edges=([rgb.getpixel((x,0)) for x in range(width)]+
+               [rgb.getpixel((x,height-1)) for x in range(width)]+
+               [rgb.getpixel((0,y)) for y in range(height)]+
+               [rgb.getpixel((width-1,y)) for y in range(height)])
+        if all(max(abs(a-b) for a,b in zip(pixel,background))<=6 for pixel in edges):
+            difference=ImageChops.difference(rgb,Image.new('RGB',image.size,background))
+            channels=difference.split()
+            mask=ImageChops.lighter(ImageChops.lighter(channels[0],channels[1]),channels[2])
+            bounds=mask.point(lambda value:255 if value>12 else 0).getbbox()
+            if bounds:
+                # Keep a source pixel around low-contrast antialiasing.
+                left,top,right,bottom=bounds
+                image=image.crop((max(0,left-1),max(0,top-1),min(width,right+1),min(height,bottom+1)))
+    return ImageOps.contain(image,box,Image.Resampling.LANCZOS)
+
+
 def fit(original, target):
     """Scale a logo to fit GUIDE_BOX, keeping its shape and transparency."""
     from PIL import Image
-    image = Image.open(original).convert('RGBA')
-    image.thumbnail(GUIDE_BOX, Image.LANCZOS)
+    with Image.open(original) as source:image=fit_image(source)
     temporary = target.with_suffix('.tmp')
     image.save(temporary, 'PNG')
     temporary.replace(target)

@@ -14,6 +14,7 @@ Items (each a firmware FSM event handled by native/settings_autoboot.c):
   Reboot to Linux Desktop             one boot, saved autoboot unchanged
 """
 import json
+from html import escape
 from pathlib import Path
 
 from parse_brf import MAGIC, Reader, parse
@@ -41,6 +42,7 @@ EVENTS = {
     'battery': 'TvSettings:OpenTE3Battery',
     'autoplay': 'TvSettings:OpenTE3Autoplay',
     'uhd': 'TvSettings:OpenTE3Uhd',
+    'appearance':'TvSettings:OpenTE3Appearance',
     'local':'TvSettings:OpenTE3LocalChannels',
     'desktop_pair':'TvSettings:OpenTE3DesktopPairing',
     'torrents':'TvSettings:OpenTE3Torrents',
@@ -89,7 +91,9 @@ def build(original, items, title='OpenTiVo'):
     for (event_index, label_index), (event, label) in zip(ITEMS, items):
         out[event_index] = record(248, bytes([0x01, 0x00, 0x40]) + string(event))
         contract, type_id, payload = _fields(chunks[label_index])
-        out[label_index] = record(type_id, payload[:9] + string(label) + payload[-1:], contract)
+        # Only the generated menu-button label is TVML text. Keep event names
+        # and the screen's ordinary native title string unchanged.
+        out[label_index] = record(type_id, payload[:9] + string(escape(label,quote=False)) + payload[-1:], contract)
         labels.append(label_index)
     inserted = []
     for n, (event, label) in enumerate(items[len(ITEMS):]):
@@ -97,7 +101,7 @@ def build(original, items, title='OpenTiVo'):
         inserted += [record(248, bytes([0x01, 0x00, 0x40]) + string(event)),
                      record(75, bytes([0x01, 0x00, 0x04]) + natural(event_id)),
                      record(198, bytes([0x07, 0x05, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x60]) +
-                            string(label) + natural(event_id + 1))]
+                            string(escape(label,quote=False)) + natural(event_id + 1))]
         labels.append(event_id + 2)
     tail = []
     for index in range(INSERT_AT, len(chunks)):
@@ -155,8 +159,9 @@ def items():
     from battery_info import snapshot,enabled
     if snapshot()['available']:
         result.append((EVENTS['battery'],'Show Battery Percentage: '+('On' if enabled(config) else 'Off')))
-    from uhd import enabled as uhd_enabled
-    result.append((EVENTS['uhd'],'4K Support (Experimental): '+('On' if uhd_enabled(config) else 'Off')))
+    # The native carrier has ten safe label slots. Appearance contains its
+    # independent Themes/Layout choices and the existing 4K preference.
+    result.append((EVENTS['appearance'],'Appearance'))
     result.append((EVENTS['autoboot'], 'Reboot to Linux Desktop'))
     return result
 

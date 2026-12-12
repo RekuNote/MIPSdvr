@@ -13,9 +13,8 @@
 typedef void (*ChangeScreen)(void *,void *,void **,int,void **);
 typedef void (*Callback)(void **,void *);
 static ChangeScreen original_change;
-/* Keep the original discovery background and shadow visible when Central
- * asks the shared layer to use its stripped-down background. The firmware
- * still creates, positions and draws every original decoration image. */
+/* The tile-background container must stay visible in either theme. Wine's
+ * native shadow flag independently suppresses only the obsolete shadow. */
 static void (*original_layer_construct)(void *);
 static void *update_layer;
 static int update_layer_rooted,update_hidden,previous_visible[2];
@@ -78,17 +77,24 @@ static void discovery_layer_construct(void *self)
 }
 static void (*original_background)(void *,void *,void *,int);
 static int (*original_shadow)(void *,int);
+static int discovery_shadow_visible(int visible)
+{
+    const char *theme=getenv("OPENTE3_UI_THEME");
+    return theme && !strcmp(theme,"wine_red") ? visible : 1;
+}
 static void discovery_background(void *out,void *self,void *color,int visible)
 {
     static unsigned seen;
-    if(seen++<4)fprintf(stderr,"OPENTE3_DISCOVERY_BACKGROUND requested=%d restored=1\n",visible);
-    original_background(out,self,color,1);
+    int applied=1;
+    if(seen++<4)fprintf(stderr,"OPENTE3_DISCOVERY_BACKGROUND requested=%d restored=%d\n",visible,applied);
+    original_background(out,self,color,applied);
 }
 static int discovery_shadow(void *self,int visible)
 {
     static unsigned seen;
-    if(seen++<4)fprintf(stderr,"OPENTE3_DISCOVERY_SHADOW requested=%d restored=1\n",visible);
-    return original_shadow(self,1);
+    int applied=discovery_shadow_visible(visible);
+    if(seen++<4)fprintf(stderr,"OPENTE3_DISCOVERY_SHADOW requested=%d restored=%d\n",visible,applied);
+    return original_shadow(self,applied);
 }
 struct Refresh {void *model,*timer,*screen;int height;unsigned revision,idle;};
 static struct Refresh active[16];

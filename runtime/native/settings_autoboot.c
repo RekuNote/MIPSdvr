@@ -74,6 +74,7 @@ static const struct { const char *event, *path, *then; } opente3_events[] = {
     {"TvSettings:OpenTE3Battery", "/control/opente3/battery", "global:back"},
     {"TvSettings:OpenTE3Autoplay", "/control/opente3/autoplay-next", "global:back"},
     {"TvSettings:OpenTE3Uhd", "/control/opente3/uhd", "global:back"},
+    {"TvSettings:OpenTE3Appearance", "/control/opente3/appearance", "opente3:reload"},
     {"TvSettings:OpenTE3LocalChannels", "/control/opente3/local-channels", "opente3:reload"},
     {"TvSettings:OpenTE3DesktopPairing", "/control/opente3/desktop-pairing", "opente3:reload"},
     /* Jellyfin servers (tools/opente3_menu.py); each restarts the software. */
@@ -149,6 +150,7 @@ static int handle_autoboot_item(void *command,void *action)
         if(arm){arm();then="TvSettingsRecordingMenu:recordingQuality";}
     } else if(done && (!strncmp(opente3_events[match].event,"TvSettings:OpenTE3Menu",21) ||
               !strcmp(opente3_events[match].event,"TvSettings:OpenTE3LocalChannels") ||
+              !strcmp(opente3_events[match].event,"TvSettings:OpenTE3Appearance") ||
               !strcmp(opente3_events[match].event,"TvSettings:OpenTE3Torrents") ||
               !strcmp(opente3_events[match].event,"TvSettings:OpenTE3DesktopPairing"))){
         int (*library_arm)(void)=(int(*)(void))dlsym(RTLD_DEFAULT,"opentivo_library_list_arm");

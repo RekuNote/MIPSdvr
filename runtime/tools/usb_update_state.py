@@ -3,7 +3,7 @@ import json,secrets,time,threading
 from pathlib import Path
 
 ROOT=Path('/run/opentivo-update')
-ACTIVE={'validating','copying','preparing','installing','finalizing','restarting'}
+ACTIVE={'downloading','validating','copying','preparing','installing','finalizing','restarting'}
 UPDATE_MIX='tivo:mx.2147482990'
 _confirmation_lock=threading.Lock()
 _room_tickets={}
@@ -45,7 +45,7 @@ def gold_star():
         return [{'type':'uiElement','uiElementId':'tivo:ue.2147482990','displayName':asked[1],'displayRank':0,
             'displayArea':'tivoCentralGoldStar','buttonType':'simpleRotatingAd','action':{'type':'mixUiAction','mixId':UPDATE_MIX}}]
     return [{'type':'uiElement','uiElementId':'tivo:ue.2147482990',
-        'displayName':'USB Update: OpenTiVo '+candidate['version'],'displayRank':0,
+        'displayName':('WiFi' if candidate.get('source')=='wifi' else 'USB')+' Update: OpenTiVo '+candidate['version'],'displayRank':0,
         'displayArea':'tivoCentralGoldStar','buttonType':'simpleRotatingAd',
         'action':{'type':'mixUiAction','mixId':UPDATE_MIX}}]
 
@@ -86,6 +86,8 @@ def prepare_confirmation(data):
              'to finish. Live TV will pause. Local downloads may pause and resume. '
              'Any recording relying on this device may be interrupted; recordings '
              'on a separate Jellyfin server normally continue.')
+    wifi=candidate.get('source')=='wifi'
+    if wifi:message='The update will download over your network connection and be verified before installation. '+message
     folder=Path(data)/'system-info';folder.mkdir(parents=True,exist_ok=True)
     with _confirmation_lock:
         pending=Path(data)/'usb-update-confirmation.json'
@@ -93,7 +95,9 @@ def prepare_confirmation(data):
         temporary.write_text(json.dumps({'release_id':identity,'nonce':nonce,'expires':time.time()+300}))
         temporary.chmod(0o600);temporary.replace(pending)
         prompt=folder/'update-confirmation.tsv';temporary=prompt.with_suffix('.new')
-        temporary.write_text('\n'.join((nonce,'Update OpenTiVo '+str(candidate['version'])+'?',message))+'\n',encoding='utf-8')
+        title=('WiFi update OpenTiVo ' if wifi else 'Update OpenTiVo ')+str(candidate['version'])+'?'
+        lines=(nonce,title,message,'Install using WiFi','Cancel') if wifi else (nonce,title,message)
+        temporary.write_text('\n'.join(lines)+'\n',encoding='utf-8')
         temporary.replace(prompt)
     return True
 

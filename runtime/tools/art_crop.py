@@ -1,24 +1,46 @@
-"""Local, cached-by-caller 4:3 artwork framing that protects detected text."""
+"""Whole-image framing with soft backfill; optional cached text crops."""
 import csv,difflib,io,os,re,shutil,subprocess,statistics,time
 from PIL import Image,ImageChops,ImageFilter,ImageOps
+from art_crop_ocr import enabled,boxes as cached_boxes,version as crop_version
 
-# Reading the lettering in every picture takes seconds each on two cores and
-# slows the menus, so those machines use the middle 4:3 part instead. The
-# separate version keeps each method's cached thumbnails apart.
+# Retained for provider candidate limits; no machine opts into cropping.
 LOW_END=(os.cpu_count() or 1)<=2
-VERSION='middle43-v1' if LOW_END else 'text43-v3'
+VERSION='whole43-v5'
+PREVIOUS_VERSION='whole43-v4'
 
-def text_boxes(image,title=None,*,focus_title=False):
+def profile_version(title=None):return crop_version(VERSION,title)
+
+def fit_with_blur(image,size=(480,360)):
+    """Keep the complete foreground; blur only a small background sample.
+
+    This runs inside the existing cached artwork fetch, without OCR or a new
+    worker. At most120x90 pixels are blurred for a normal480x360 thumbnail.
+    """
+    foreground=ImageOps.contain(image,size,method=Image.Resampling.LANCZOS)
+    if foreground.size==size:return foreground
+    small=(max(1,(size[0]+3)//4),max(1,(size[1]+3)//4))
+    backdrop=ImageOps.fit(image,small,method=Image.Resampling.BILINEAR)
+    backdrop=backdrop.filter(ImageFilter.GaussianBlur(4.5))
+    result=backdrop.resize(size,Image.Resampling.BILINEAR)
+    result.paste(foreground,((size[0]-foreground.width)//2,(size[1]-foreground.height)//2))
+    return result
+
+def text_boxes(image,title=None,*,focus_title=False,content=None):
+    """Return ready coordinates immediately; OCR only runs in its worker."""
+    return cached_boxes(image,title,content=content,recognize=_recognize_text_boxes)
+
+def _recognize_text_boxes(image,title=None,*,focus_title=False,run=None,deadline=None,cancelled=None):
     """OCR coordinates in source pixels; no images leave this computer."""
     if not shutil.which('tesseract'):return []
     sample=image.copy();sample.thumbnail((1000,1000))
     sx=image.width/sample.width;sy=image.height/sample.height
     expected=re.findall(r'[a-z0-9]+',(title or '').casefold())
-    deadline=time.monotonic()+3 if focus_title else None
+    deadline=min(deadline,time.monotonic()+2) if deadline is not None else time.monotonic()+2
+    cancelled=cancelled or (lambda:False)
     def recognize(pixels,psm=11):
         blob=io.BytesIO();pixels.save(blob,'PNG')
         timeout=min(2.5,max(.01,deadline-time.monotonic())) if deadline else 2.5
-        process=subprocess.run(['tesseract','stdin','stdout','--psm',str(psm),'-l','eng','tsv'],
+        process=(run or subprocess.run)(['tesseract','stdin','stdout','--psm',str(psm),'-l','eng','tsv'],
             input=blob.getvalue(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             timeout=timeout,env={**os.environ,'OMP_THREAD_LIMIT':'1'},check=True)
         words=[]
@@ -68,13 +90,13 @@ def text_boxes(image,title=None,*,focus_title=False):
     # Isolate light/dark lettering before giving up and fitting the original.
     gray=ImageOps.grayscale(sample)
     def opened(pixels):return pixels.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(3))
-    variants=(sample,opened(gray.point(lambda value:0 if value>=200 else 255)),
-              opened(gray.point(lambda value:0 if value<=60 else 255)))
-    for pixels in variants:
+    for variant in range(3):
+        if cancelled() or time.monotonic()>=deadline:return []
+        pixels=sample if variant==0 else opened(gray.point(lambda value:0 if (value>=200 if variant==1 else value<=60) else 255))
         # A two-line logo can be a single block (Breaking Bad's chemical
         # symbols, for example). Sparse OCR alone misses its first line.
         for psm in ((11,6) if focus_title else (11,)):
-            if deadline and time.monotonic()>=deadline:return []
+            if cancelled() or time.monotonic()>=deadline:return []
             try:
                 boxes=recognize(pixels,psm)
                 if boxes:return boxes
@@ -136,12 +158,12 @@ def framing(size,boxes,*,focus_title=False):
 def _crop_4x3(data,title=None,*,focus_title=False):
     image=ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB')
     quality=(False,-1.0,0.0)
-    if image.width*3==image.height*4 and not focus_title:
+    if not enabled():
+        result=fit_with_blur(image)
+    elif image.width*3==image.height*4 and not focus_title:
         result=image.resize((480,360),Image.Resampling.LANCZOS)
-    elif LOW_END:
-        result=ImageOps.fit(image,(480,360),method=Image.Resampling.BILINEAR)
     else:
-        boxes=text_boxes(image,title,focus_title=True) if focus_title else text_boxes(image,title)
+        boxes=text_boxes(image,title,focus_title=focus_title,content=data)
         title_boxes=boxes
         if not boxes and focus_title:
             bounds=quiet_border_bounds(image)
@@ -157,9 +179,7 @@ def _crop_4x3(data,title=None,*,focus_title=False):
         else:
             # Fitting the original is preferable to removing an unrecognised
             # stylised logo or a title wider than the 4:3 crop can contain.
-            result=ImageOps.fit(image,(480,360),method=Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(18))
-            foreground=ImageOps.contain(image,(480,360),method=Image.Resampling.LANCZOS)
-            result.paste(foreground,((480-foreground.width)//2,(360-foreground.height)//2))
+            result=fit_with_blur(image)
     out=io.BytesIO();result.save(out,'JPEG',quality=90);return out.getvalue(),quality
 
 def crop_4x3(data,title=None,*,focus_title=False):

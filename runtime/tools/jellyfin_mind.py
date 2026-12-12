@@ -14,10 +14,12 @@ import jellyfin_catalog
 import jellyfin_ondemand
 import jellyfin_versions
 import jellyfin_source
+import jellyfin_library_cache
 import jellyfin_titles
 import native_recording_metadata
 import native_genres
 import native_download_inventory
+import native_preview_counts
 import recording_channels
 import art_crop
 import jellyfin_torrents
@@ -37,6 +39,7 @@ from jellyfin_myshows_display import title_year, recording_item, bookmark_row
 from myshows_metadata import metadata as preview_metadata
 
 importlib.reload(jellyfin_catalog)
+importlib.reload(jellyfin_library_cache)
 configured_source = importlib.reload(jellyfin_source).configured_source
 importlib.reload(jellyfin_titles)
 importlib.reload(art_crop)
@@ -44,6 +47,7 @@ importlib.reload(jellyfin_artwork)
 importlib.reload(native_recording_metadata)
 importlib.reload(native_genres)
 importlib.reload(native_download_inventory)
+importlib.reload(native_preview_counts)
 importlib.reload(recording_channels)
 importlib.reload(jellyfin_versions)
 # Provider revision: include local library playback offer entitlements.
@@ -270,7 +274,8 @@ class JellyfinMind:
                 native = getattr(self, '_native_recording_metadata', None)
                 if native is None:
                     self._native_recording_metadata = native = NativeRecordingMetadata(self.source,self.on_demand.artwork,
-                        native_reader=getattr(self,'native_reader',None))
+                        native_reader=getattr(self,'native_reader',None),
+                        preview_counts=lambda item,metadata,owner,hd:self.native_downloads().native_preview_counts(item,metadata,owner,hd))
                 return native.adapt(response)
         # The board has no physical RF input. Its authorized local IPTV adapter
         # nevertheless supplies live video. Advertising "tunerless" makes the
@@ -349,7 +354,7 @@ class JellyfinMind:
     def remember(self, item):
         item = {**item, '_opentivo_dvr': True}
         enrich = getattr(self.source,'enrich_metadata',None)
-        if enrich and not item.get('_local_download') and not item.get('_pc_device'):item = enrich(item)
+        if enrich and not item.get('_local_download') and not item.get('_torrent_download') and not item.get('_pc_device'):item = enrich(item)
         key = uuid.UUID(item['Id']).hex
         number = self.ids.get(key)
         if number is None:
@@ -394,7 +399,7 @@ class JellyfinMind:
             native_id = (18 << 32) | number
             duration = int(source.get('RunTimeTicks', 0) // 10_000_000)
             rows.append(f'{number} {native_id} {identity} {duration}\n')
-            if source.get('_local_download'):
+            if source.get('_local_download') or source.get('_torrent_download'):
                 # The same original IP player displays saved VOD. Publish
                 # its native showing as well as the My Shows recording so
                 # Info, duration and track menus receive the same metadata.
@@ -434,7 +439,7 @@ class JellyfinMind:
             if not value:
                 return None
             return int(datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp())
-        start = stamp(source.get('DateCreated') if source.get('_local_download') else
+        start = stamp(source.get('DateCreated') if source.get('_local_download') or source.get('_torrent_download') else
                       source.get('StartDate') or source.get('PremiereDate') or source.get('DateCreated')) or int(time.time())
         seconds = max(1, duration)
         span = {'.type': 'TvBusDuration', 'nanoseconds': seconds * 1_000_000_000}
@@ -453,8 +458,17 @@ class JellyfinMind:
         if display_year and not episode:
             program['movieYear'] = display_year
         name = f'{number}/-1'
+        bookmarks=[]
+        if source.get('_local_download') or source.get('_torrent_download'):
+            # The classic recording segue discovers Resume through this
+            # native relation, independently of Trio Content.bookmarkPosition.
+            # Use the same account/item proof as the working VOD transport.
+            position=self.on_demand.playback_position(source,native=True)
+            if type(position) is int and 0<position<=0x7fffffff and position<seconds*1000:
+                bookmarks=[{'.type':'TvDbBookmark','objectName':'',
+                    'time':{'.type':'TvBusDuration','nanoseconds':position*1_000_000}}]
         value = {'.type': 'TvDbRecording', 'objectName': name, 'recordedDuration': span,
-                 'vActualShowing': [], 'vBookmark': [], 'allocationPlan': [],
+                 'vActualShowing': [], 'vBookmark': bookmarks, 'allocationPlan': [],
                  'vConflictsWithRecording': [], 'vPart': [],
                  'showing': {'.type': 'TvDbShowing', 'objectName': '', 'time': when, 'duration': span, 'program': program},
                  'startTime': when, 'stopTime': until,
@@ -480,12 +494,11 @@ class JellyfinMind:
                 break
         if failed and cached:
             previous=[self.records[n] for n in cached[1] if n in self.records and
-                      not self.records[n].get('_local_download')]
+                      not self.records[n].get('_local_download') and not self.records[n].get('_torrent_download')]
             by_id={item['Id']:item for item in previous};by_id.update((item['Id'],item) for item in result)
             result=list(by_id.values())
-        from jellyfin_downloads import Downloads
-        result.extend(Downloads().items())
-        numbers = [self.remember(item) for item in result]
+        result.extend(self.native_downloads().items())
+        numbers = list(dict.fromkeys(self.remember(item) for item in result))
         self.inventory_pending=pending
         self.cache['inventory'] = time.monotonic(), numbers
         return numbers
@@ -685,7 +698,7 @@ class JellyfinMind:
             result['image'] = [{'type': 'image', 'imageUrl': url, 'imageType': kind_,
                                 'width': 480, 'height': 360}
                                for kind_ in ('tvShowSeriesLogo', 'showcaseBanner', 'moviePoster')]
-        start = tivo_time(source.get('DateCreated') if source.get('_local_download') else
+        start = tivo_time(source.get('DateCreated') if source.get('_local_download') or source.get('_torrent_download') else
                          source.get('StartDate') or source.get('PremiereDate') or source.get('DateCreated'))
         end = tivo_time(source.get('EndDate'))
         if start:
@@ -758,8 +771,11 @@ class JellyfinMind:
     def resolve_recording(self, number):
         if number not in self.records:
             if number in self.restore:
-                from jellyfin_downloads import Downloads
-                item=Downloads().item(self.restore[number])
+                # Restore local completion provenance before an old recording
+                # ID can enter playback or a destructive DVR update branch.
+                identity=uuid.UUID(self.restore[number]).hex
+                item=next((row for row in self.native_downloads().items()
+                           if uuid.UUID(row['Id']).hex==identity),None)
                 if item is None:
                     from desktop_libraries import Bridge,native_item
                     if Bridge.known(self.restore[number]):
@@ -784,7 +800,7 @@ class JellyfinMind:
             value.update(contentId=f'tivo:ct.{number}',contentType='video',isEpisode=episode)
             value['recordingForContentId']=[self.recording(number,'tsn:*UNSET*')]
             position=int(item.get('UserData',{}).get('PlaybackPositionTicks',0)//10000)
-            if item.get('_local_download'):
+            if item.get('_local_download') or item.get('_torrent_download'):
                 from setup_linux_translation import data_root
                 from vod_resume import catalog_position
                 position=catalog_position(data_root(),item,self.source,fallback=position)
@@ -929,6 +945,7 @@ class JellyfinMind:
                 'isTop':offset==0,'isBottom':offset+len(numbers)>=total}
 
     def recording_update(self, request):
+        from torrent_media import owned as torrent_owned,local_owner,managed_path
         numbers=self._numbers(request.get('recordingId'))
         if not numbers:raise ValueError('Missing recording identity')
         state=request.get('state')
@@ -945,6 +962,25 @@ class JellyfinMind:
                 elif state not in (None,'complete','cancelled'):
                     raise ValueError('Unsupported local download update')
                 continue
+            if item.get('_torrent_download'):
+                # A torrent is a library movie/episode on the managed local
+                # server, never a LiveTv recording. Recheck the exact owner
+                # and file provenance before deleting this one media item.
+                if not torrent_owned(item):raise ValueError('Invalid managed download')
+                owner=local_owner(self.source)
+                if owner is None:raise ValueError('Local download owner is unavailable')
+                current=owner.item(item['Id'])
+                current={**current,'_server':'jellyfin.local','_torrent_download':True}
+                if uuid.UUID(current['Id']).hex!=item['Id'] or not torrent_owned(current):
+                    raise ValueError('Managed download identity changed')
+                if state=='deleted':
+                    if current.get('CanDelete') is False:raise ValueError('Download deletion is unavailable')
+                    owner.client.delete('Items/'+item['Id'])
+                    self.records.pop(number,None)
+                elif state not in (None,'complete','cancelled') or request.get('bookmarkPosition') is not None:
+                    raise ValueError('Unsupported managed download update')
+                continue
+            if managed_path(item):raise ValueError('Managed download ownership could not be verified')
             if state in ('complete','cancelled'):
                 timer=item.get('TimerId')
                 if timer:self.source.client_for(item['Id']).delete('LiveTv/Timers/'+timer)
@@ -953,6 +989,7 @@ class JellyfinMind:
             elif state=='deleted':self.source.client_for(item['Id']).delete('LiveTv/Recordings/'+item['Id'])
             else:raise ValueError('Unsupported recording state change')
         self.cache.clear()
+        if state=='deleted':self.publish_recording_map()
         return {'type':'success'}
 
     def episode_guide_reply(self,request,body_id):

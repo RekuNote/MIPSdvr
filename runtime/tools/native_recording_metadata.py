@@ -26,6 +26,17 @@ def query_title(value):
     return re.sub(r':\s*(?:the (?:grand )?final|episode \d+|s\d+\s*e\d+)\s*$', '', value, flags=re.I)
 
 
+def recording_titles(item):
+    """Presentation only: the manual timer label is not a programme title."""
+    changes={}
+    for key in ('title','shortTitle','collectionTitle'):
+        value=item.get(key)
+        if not isinstance(value,str):continue
+        clean=re.sub(r'^\s*Manual:\s*','',value,flags=re.I).strip()
+        if clean and clean!=value:changes[key]=clean
+    return dict(item,**changes) if changes else item
+
+
 def match_results(rows, name, year=None):
     """Accept a unique exact work; conflicting remakes/IDs stay unmatched."""
     matches = [row for row in rows[:100] if isinstance(row, dict)
@@ -60,7 +71,7 @@ class NativeRecordingMetadata:
     RESPONSE_TYPES = {'recordingList', 'myShowsItemList', 'collectionList', 'contentList', 'idSequence'}
     ITEM_TYPES = {'recording', 'myShowsItem', 'collection', 'content'}
 
-    def __init__(self, source, artwork, root=None, native_reader=None):
+    def __init__(self, source, artwork, root=None, native_reader=None, preview_counts=None):
         from setup_linux_translation import data_root
         self.source, self.artwork = source, artwork
         self.root = root if root is not None else data_root()
@@ -74,6 +85,7 @@ class NativeRecordingMetadata:
         self.broadcast_genres = OrderedDict()
         self.recording_lock = threading.RLock()
         self.native_reader=native_reader;self.catalog_job=None;self.catalog_at=0
+        self.preview_counts=preview_counts
         self.series_names=OrderedDict();self.series_images=OrderedDict()
         # Ready metadata should be available on the first reply after reboot,
         # without racing an asynchronous disk read against the native menu.
@@ -123,7 +135,7 @@ class NativeRecordingMetadata:
     def _publish_recordings(self, rows):
         """Titles for other boxes in the home that may browse My Shows."""
         fields=('title','subtitle','description','collectionType','movieYear','seasonNumber','episodeNum')
-        value={str(row['recordingId']).rsplit('.',1)[-1]:{key:row[key] for key in fields if row.get(key)} for row in rows}
+        value={str(row['recordingId']).rsplit('.',1)[-1]:{key:row[key] for key in fields if row.get(key)} for row in map(recording_titles,rows)}
         path=self.root/'jellyfin/native-recordings.json';text=json.dumps(value,sort_keys=True)
         try:
             if path.exists() and path.read_text()==text:return
@@ -341,8 +353,12 @@ class NativeRecordingMetadata:
 
     def adapt_item(self, item):
         if not self.native_item(item):return item
+        item=recording_titles(item)
         if item.get('type')=='myShowsItem':self.refresh_recordings(item.get('bodyId','tsn:*UNSET*'))
         item=self.series_art(self.native_base(item))
+        if item.get('type')=='myShowsItem' and item.get('isFolder'):
+            from native_folder_art import scope
+            scope(item,self.owner(item),self.root/'jellyfin/native-myshows-previews')
         lookup=self.lookup(item)
         if lookup is None:return item
         key,future=lookup
@@ -405,11 +421,17 @@ class NativeRecordingMetadata:
         with self.recording_lock:
             while len(self.recordings)>512:self.recordings.popitem(last=False)
         if item.get('type') == 'myShowsItem' and item.get('isFolder'):
+            hd=-1
             series_name=found['Name'] if found else query_title(item.get('title',''))
             overview=(found or {}).get('Overview') or result.get('description','')
             result['collectionForCollectionId'] = dict(type='collection',collectionId=result.get('collectionId',item.get('myShowsItemId')),
                 collectionType=item.get('collectionType','series'),title=series_name,description=overview,
                 image=result.get('image',[]),movieYear=(found or {}).get('ProductionYear',0))
+            from native_folder_art import publish
+            publish(item,result['collectionForCollectionId'],self.owner(item),self.artwork,
+                self.root/'jellyfin/native-myshows-previews',metadata_key=key,
+                lookup_title=self.guide_series_title(item) or query_title(item.get('collectionTitle') or item.get('title') or ''),
+                proxy_title=query_title(item.get('collectionTitle') or item.get('title') or ''))
             result['myShowsItemExampleForMyShowsItemId'] = dict(type='recordingFolderItem',
                 bodyId=item.get('bodyId','tsn:*UNSET*'),
                 recordingFolderItemId=result['collectionForCollectionId']['collectionId'].replace('tivo:cl.','tivo:rf.'),
@@ -447,6 +469,14 @@ class NativeRecordingMetadata:
                         pending.write_text(f'{count} {hd}\n'+', '.join(genres)+'\n',encoding='utf-8')
                         pending.chmod(0o600);pending.replace(path)
                     except OSError:pass
+            # Same original count text component; explicit VOD facts are
+            # presentation sidecars, never recording/folder DTO identities.
+            from native_download_inventory import number
+            from native_preview_counts import write_counts
+            summary=getattr(self,'preview_counts',None)
+            try:counts=summary(item,found,self.owner(item),hd) if summary else None
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):counts=None
+            write_counts(number(item.get('myShowsItemId')),counts,self.root/'jellyfin/native-myshows-previews')
         if found and found.get('ImageUrl'):result=self.series_art(result)
         return result if result != item else item
 

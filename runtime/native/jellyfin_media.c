@@ -106,6 +106,39 @@ void trace_ip_trick_mode(void *self,long cookie,unsigned mode,long value)
     original(self,cookie,mode,value);
 }
 
+#include "vod_decoder_clock.h"
+long long jellyfin_vod_decoder_pts(void *self)
+    __asm__("_ZNK19TvTrickplayEmulator13GetDecoderPtsEv");
+long long jellyfin_vod_decoder_pts(void *self)
+{
+    typedef long long (*Get)(void*);
+    static Get original;
+    static int layout_checked,layout_valid;
+    if(!original)original=(Get)firmware_symbol(
+        "/lib/plugins/mediacontrol/dynTvFfMpegPluginMediaControlProvider.so",
+        "_ZNK19TvTrickplayEmulator13GetDecoderPtsEv");
+    if(!original || (void*)original==(void*)jellyfin_vod_decoder_pts)abort();
+    if(!layout_checked){
+        Dl_info info={0};
+        static const uint32_t prologue[]={0x3c1c0005,0x279cd3c8,0x0399e021,0x27bdffc0};
+        layout_valid=dladdr((void*)original,&info) &&
+            (uintptr_t)original-(uintptr_t)info.dli_fbase==0x1a368 &&
+            !memcmp((void*)original,prologue,sizeof prologue);
+        layout_checked=1;
+    }
+    int active=layout_valid && jellyfin_vod_active();
+    int64_t before=0,after=0;
+    if(self && active)memcpy(&before,(char*)self+16,8);
+    long long position=vod_decoder_clock(self,active,original);
+    if(self && active && before==-1){
+        memcpy(&after,(char*)self+16,8);
+        if(after==vod_mux_lead_pts90k)
+            fprintf(stderr,"OPENTE3_VOD_CLOCK_ABSOLUTE position_ms=%lld lead_pts90k=%d\n",
+                    position/90,vod_mux_lead_pts90k);
+    }
+    return position;
+}
+
 /* IDA 9.1 provider 0xbfe4 maps NPK FF1/REW1 to emulator modes 4/7,
  * discarding the requested speed. Demuxer 0x16a5c then passes rate zero,
  * which GetPts 0x1a7f0 interprets as 30x rather than the policy's 3x.
@@ -1198,6 +1231,20 @@ __attribute__((constructor)) static void install_jellyfin_vod_metadata(void)
     fprintf(stderr,"OPENTE3_VOD_METADATA_CAP slots=%u\n",slots);
 }
 
+/* Original tivoapp CreatePlayRecordingRequest 0x1531900 writes the last
+ * TvDbBookmark.time nanoseconds to request+0x20/+0x24 at 0x15319ec/f0 and
+ * sets tOffset's presence byte +0x18 at 0x15319f4. From beginning bypasses
+ * those stores. Honor that original choice; never infer Resume from a file. */
+static uint32_t jellyfin_recording_start_ms(const void *request,unsigned duration)
+{
+    if(!request || ((const uint8_t*)request)[0x18]!=1)return 0;
+    int64_t nanoseconds=0;memcpy(&nanoseconds,(const uint8_t*)request+0x20,sizeof nanoseconds);
+    if(nanoseconds<=0)return 0;
+    uint64_t milliseconds=(uint64_t)nanoseconds/1000000ULL;
+    return milliseconds && milliseconds<=0x7fffffffULL && milliseconds<(uint64_t)duration*1000ULL
+        ?(uint32_t)milliseconds:0;
+}
+
 static unsigned long jellyfin_recording_request(void *client,void *request,
         unsigned long (*play)(void*,void*),int *handled)
 {
@@ -1222,12 +1269,21 @@ static unsigned long jellyfin_recording_request(void *client,void *request,
     void *replacement=NULL;create(&replacement,*(void**)((uint8_t*)client+4),0x2a305);
     if(!replacement)return 0;
     char uri[300];jellyfin_vod_uri(uri,sizeof uri,identity,duration);
+    uint32_t start_ms=jellyfin_recording_start_ms(request,duration);
+    if(start_ms){
+        size_t used=strlen(uri);
+        int count=snprintf(uri+used,sizeof uri-used,"&start=%u",start_ms);
+        if(count<0 || (size_t)count>=sizeof uri-used){release(replacement);*handled=1;return 0xffffUL;}
+        /* Same original PlayIpStream optional positionMs as the VOD route. */
+        memcpy((uint8_t*)replacement+0x20,&start_ms,sizeof start_ms);
+        *((uint8_t*)replacement+0x1c)=1;
+    }
     char showing_path[128];
     snprintf(showing_path,sizeof showing_path,"/etc/opente3-jellyfin-vod/%s.idl",identity);
     if(autoplay_next_vod(identity) || !access(showing_path,R_OK)) {
         vod_generation_publish(identity);
     }
-    fprintf(stderr,"OPENTE3_JELLYFIN_MYSHOWS_IP_PLAYER id=%lu duration=%u\n",low,duration);
+    fprintf(stderr,"OPENTE3_JELLYFIN_MYSHOWS_IP_PLAYER id=%lu duration=%u start_ms=%u\n",low,duration,start_ms);
     assign((uint8_t*)replacement+16,uri);
     *handled=1;unsigned long status=play(client,replacement);release(replacement);return status;
 }

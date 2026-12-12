@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include "native_app_visibility.h"
 struct Text {int length;const char *data;};
 static void (*original_idle)(void **,void *,double);
 static void (*original_transition)(void **,void *,void **,void **,void **,void *);
@@ -130,6 +131,14 @@ static int application_action(void **action,const char *uri)
        memmem(text.data,(size_t)text.length,uri,strlen(uri))!=NULL;
 }
 static int youtube_action(void **action){return application_action(action,"opentivo:youtube");}
+static int refuse_retired_action(void *out,void *self,void **action)
+{
+    void *object=NULL;struct Text json={0};
+    if(action && *action)((void(*)(void **,void **))0x7c1350)(&object,action);
+    if(object)((void(*)(void *,void **,int))0x251d848)(&json,&object,0);
+    return json.length>0 && native_app_refuse_retired(json.data,(size_t)json.length,out,self,
+                                                    (void(*)(void *,void *))0x21b3024);
+}
 static void ui_start(void **out,void *self)
 {
     /* The native Apps and My Shows actions both create this URI task. Inspect
@@ -142,6 +151,9 @@ static void ui_start(void **out,void *self)
         ((void(*)(void **,void *))(*(uintptr_t **)self)[0x238/4])(&request,self);
         ((void **)self)[0x54/4]=request;
     }
+    /* An old resolved row/bookmark must return through the original native
+     * back route before a retired client can suspend the working menus. */
+    if(refuse_retired_action(out,self,&request))return;
     int netflix=application_action(&request,"opentivo:netflix");
     if(netflix || youtube_action(&request)){
         ((void(*)(void **,void *))0x21b3024)(out,self);

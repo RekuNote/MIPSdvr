@@ -40,6 +40,8 @@ def main():
             wait_storage_mount(storage,disk_mount)
         before=set((target/'sessions').iterdir())
         if '--ui-session' in sys.argv:
+            from appearance import environment as appearance_environment
+            os.environ.update(appearance_environment())
             first_run=os.environ.get('OPENTE3_FIRST_RUN_NATIVE')=='1'
             from linux_backend import Backend
             backend=Backend(data)

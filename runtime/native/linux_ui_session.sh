@@ -17,6 +17,10 @@ start_service() {
 }
 export TIVO_REMOTE=TIVO TMP_DIR=/var/tmp TVBUS_ALLOW_LOCAL_FAST_PATH=1
 export TV_URL_RESOURCE_BASE=file:///tvres/cablecardatsc2_TiVo
+# Private per-session token rejects a pending Guide category from any older
+# runtime. All category callbacks (including All/Favourites/HD) replace it.
+( umask 077; printf '%s-%s\n' "$$" "$(/.opente3/busybox date +%s)" > /run/opente3-guide-category-session )
+/.opente3/busybox rm -f /run/opente3-guide-category-request
 exec 8<>/dev/ircatch0
 /.opente3/busybox nc -ll -p 1401 -e /etc/opente3-to-host &
 /.opente3/busybox nc -ll -p 1402 -e /etc/opente3-to-local &
@@ -98,6 +102,10 @@ if [ -f /etc/opente3-import-channels.tcl ]; then
     if [ -f /etc/opente3-native-epg-startup.tcl ]; then
         /tvbin/tivosh /etc/opente3-native-epg-startup.tcl
     fi
+fi
+# Default-number boots can reuse existing channels without an import file.
+# Categories still need the original native ID index, after any import.
+if [ -f /etc/opente3-jellyfin-channel-map.tsv ] && [ -f /etc/opente3-export-channel-defs.tcl ]; then
     /tvbin/tivosh /etc/opente3-export-channel-defs.tcl
 fi
 # The original filter factory needs its native taxonomy even during an

@@ -123,14 +123,14 @@ class Tuner:
         try:
             offset()
             owner=source.source_for(identity) if hasattr(source,'source_for') else source
-            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset())
+            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset(),diagnostic_context=self.index)
         except Exception:
             offset()  # A cancelled old ticket must not fetch another source.
             # Channels added in Jellyfin after start-up: rebuild the source once.
             from jellyfin_source import configured_source
             source=configured_source('api')
             owner=source.source_for(identity) if hasattr(source,'source_for') else source
-            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset())
+            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset(),diagnostic_context=self.index)
         return stream,source
 
     def _own_streams(self):

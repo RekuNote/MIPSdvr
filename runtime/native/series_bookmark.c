@@ -26,6 +26,7 @@ struct BookmarkText {int length;const char *data;};
 #define FW_ADDRESS(address) ((void *)(uintptr_t)(address))
 #endif
 static void (*original_series_onepass)(void *,void *,void **);
+static void *(*original_bookmark_telemetry)(void **,void *);
 static uintptr_t bookmark_method(void *object,unsigned offset)
 {
 #ifdef SERIES_BOOKMARK_METHOD
@@ -95,6 +96,64 @@ static int bookmark_field(const struct BookmarkText *json,const char *name,
 }
 static int bookmark_text_is(const struct BookmarkText *text,const char *value)
 {return text->data && text->length==(int)strlen(value) && !memcmp(text->data,value,(size_t)text->length);}
+static int bookmark_local_collection_id(const struct BookmarkText *id)
+{
+    if(!id->data || id->length<9 || id->length>18 || memcmp(id->data,"tivo:cl.",8))return 0;
+    uint32_t number=0;
+    for(int i=8;i<id->length;i++){
+        unsigned digit=(unsigned)(id->data[i]-'0');
+        if(digit>9 || number>(UINT32_MAX-digit)/10)return 0;
+        number=number*10+digit;
+    }
+    return number>=0x20000000u && number<0x40000000u;
+}
+/* The original confirmation telemetry (not the bookmark operation) treats
+ * every ContentLocator as a single-content locator. A valid series locator
+ * has collectionId/key223 and no contentId/key43. Its null Id cast is then
+ * dereferenced at 0x1057c5c. Do not invent an episode ID for a saved series:
+ * omit only this optional telemetry call for our local collection identity.
+ * The native confirmation and its dismissal remain with their controller. */
+static void *bookmark_confirmation_telemetry(void **out,void *controller)
+{
+    if(controller && *(uintptr_t*)controller==0x477eb78u){
+        void *model=NULL,*locator=NULL,*scalar=NULL,*id=NULL;
+        struct BookmarkText external={0},collection={0};
+        ((void(*)(void**,void*))bookmark_method(controller,472))(&model,controller);
+        if(model){
+            ((void(*)(struct BookmarkText*,void*))bookmark_method(model,204))(&external,model);
+            if(!external.data){
+                ((void(*)(void**,void*))bookmark_method(model,220))(&locator,model);
+                void *fields=locator?((void**)locator)[5]:NULL;
+                if(fields){
+                    ((void(*)(void**,void*,int))bookmark_method(fields,156))(&scalar,fields,43);
+                    ((void(*)(void**,void**))FW_ADDRESS(0x793d68))(&id,&scalar);
+                    if(!id){
+                        scalar=NULL;
+                        ((void(*)(void**,void*,int))bookmark_method(fields,156))(&scalar,fields,223);
+                        ((void(*)(void**,void**))FW_ADDRESS(0x793d68))(&id,&scalar);
+                        if(id){
+                            ((void(*)(struct BookmarkText*,void*))bookmark_method(id,48))(&collection,id);
+                            if(bookmark_local_collection_id(&collection)){
+                                static unsigned seen;
+                                if(seen++<4)fprintf(stderr,"OPENTE3_SERIES_BOOKMARK telemetry_collection_only=1\n");
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return original_bookmark_telemetry(out,controller);
+}
+static int bookmark_telemetry_guard(const uint32_t *code,uint32_t slot,uint32_t getter,
+                                    uint32_t field_instruction,uint32_t crash_instruction)
+{
+    return code && code[0]==0x3c1c03c2u && code[1]==0x279c09b4u &&
+        code[2]==0x0399e021u && code[3]==0x27bdfe80u &&
+        slot==0x1057a94u && getter==0x10540b8u &&
+        field_instruction==0x2406002bu && crash_instruction==0x8ca20000u;
+}
 static int bookmark_series_available(const struct BookmarkText *json)
 {
     struct BookmarkText kind,id,availability;int ignored,available;
@@ -213,6 +272,18 @@ static void series_onepass_with_bookmark(void *out,void *delegate,void **data)
 }
 
 #ifndef OPENTE3_SERIES_BOOKMARK_TEST
+__attribute__((constructor)) static void install_bookmark_confirmation_telemetry(void)
+{
+    if(!getenv("OPENTE3_LINUX_USER") ||
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6encore6record38SchedulingConfirmOverlayController_obj5__newEN2hx9ObjectPtrINS0_4iris9framework14TaskCookie_objEEENS5_INS2_34ISchedulingConfirmOverlayModel_objEEENS5_INS2_33ISchedulingConfirmOverlayView_objEEENS5_INS0_6applib6shared20ITaskSharedModel_objEEE")!=0x104f0b0u ||
+       !bookmark_telemetry_guard((const uint32_t*)0x1057a94u,*(uint32_t*)0x477ed60u,
+          *(uint32_t*)0x477ed50u,*(uint32_t*)0x1057c2cu,*(uint32_t*)0x1057c5cu))return;
+    uintptr_t size=(uintptr_t)sysconf(_SC_PAGESIZE);
+    if(!size || mprotect((void*)(0x477ed60u&~(size-1)),size,PROT_READ|PROT_WRITE))return;
+    original_bookmark_telemetry=(void*)0x1057a94u;
+    *(uintptr_t*)0x477ed60u=(uintptr_t)bookmark_confirmation_telemetry;
+    fprintf(stderr,"OPENTE3_SERIES_BOOKMARK telemetry_guard=1\n");
+}
 __attribute__((constructor)) static void install_series_bookmark(void)
 {
     if(!getenv("OPENTE3_LINUX_USER") ||
