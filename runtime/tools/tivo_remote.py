@@ -12,11 +12,14 @@ KEYS.update({'ACTION_A', 'ACTION_B', 'ACTION_C', 'ACTION_D'})
 KEYS.update(f'NUM{number}' for number in range(10))
 APP_KEYS={'SUBTITLE','SUBTITLES','CC','TEXT'}
 KEYS.update(APP_KEYS)
+from volume_control import KEYS as VOLUME_KEYS, ALIASES as VOLUME_ALIASES
+KEYS.update(VOLUME_KEYS);KEYS.update(VOLUME_ALIASES)
 # The UI calls this button Zoom; the original TCP remote names it WINDOW.
 WIRE_KEYS = {'ZOOM':'WINDOW'}
 
 
 def wire_command(key):
+    if key in VOLUME_KEYS or key in VOLUME_ALIASES:raise ValueError('Volume requires the appliance input route')
     if key in APP_KEYS:raise ValueError('Application button requires the viewer input route')
     # The original TIVO key toggles to My Shows when Central is already open.
     # Explicit app exits need the firmware's direct Central destination.
@@ -54,6 +57,8 @@ class RemoteControl:
         if key not in KEYS:
             raise ValueError('Unrecognized TiVo remote button')
         if self.port==31340:
+            from volume_control import press as volume_press
+            if volume_press(key):return
             from youtube_app import route_button
             if route_button(key):return
             if key in APP_KEYS:return  # No equivalent on the original US remote.

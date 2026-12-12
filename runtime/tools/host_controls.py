@@ -10,6 +10,7 @@ BUTTONS=[('TiVo','TIVO'),('Live TV','LIVETV'),('Guide','GUIDE'),('Info','INFO'),
  ('Up','UP'),('Down','DOWN'),('Left / Back','LEFT'),('Right','RIGHT'),('Select','SELECT'),
  ('My Shows','NOWSHOWING'),('Thumbs Up','THUMBSUP'),('Thumbs Down','THUMBSDOWN'),
  ('Channel Up','CHANNELUP'),('Channel Down','CHANNELDOWN'),('Play','PLAY'),('Pause','PAUSE'),
+ ('Volume Up','VOLUMEUP'),('Volume Down','VOLUMEDOWN'),('Mute','MUTE'),
  ('Fast Forward','FORWARD'),('Rewind','REVERSE'),('Replay','REPLAY'),('Advance','ADVANCE'),
  ('Slow Motion','SLOW'),('Zoom','ZOOM'),('Stop','FPSTOP'),('Record','RECORD'),('Clear','CLEAR'),('Enter','ENTER')]
 BUTTONS += [('Number '+str(i),'NUM'+str(i)) for i in range(10)]

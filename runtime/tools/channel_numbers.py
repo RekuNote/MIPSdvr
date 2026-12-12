@@ -198,3 +198,29 @@ def proposed(entries, changes):
     value = preferences({'version': VERSION, 'mode': 'custom', 'overrides': overrides})
     Crosswalk(entries, value)
     return value
+def active_crosswalk(data, entries, session=None):
+    """Use the running/staged native view, never pending saved preferences."""
+    baseline=Crosswalk(entries)
+    try:
+        if session is None:
+            view=json.loads((Path(data)/'viewer-session.json').read_text())
+            if view.get('running') is not True:return baseline
+            session=view['session_id']
+        if not isinstance(session,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,120}',session):return baseline
+        path=Path(data)/'linuxfs/sessions'/session/'etc/opente3-channel-numbers.tsv'
+        if path.is_symlink() or path.stat().st_size>2*1024*1024:return baseline
+        raw=path.read_bytes();lines=raw.decode('ascii').splitlines()
+        if not lines or lines[0]!='OPENTE3_CHANNEL_NUMBERS\t1\tcustom':return baseline
+        overrides={}
+        for line in lines[1:]:
+            fields=line.split('\t')
+            if len(fields)!=5 or any(not f.isdecimal() for f in fields[:4]):return baseline
+            major,minor,shown_major,shown_minor=map(int,fields[:4]);identity=fields[4]
+            original=baseline.by_native.get((major,minor))
+            if original is None or original.id!=identity or identity in overrides:return baseline
+            overrides[identity]=(shown_major,shown_minor)
+        if len(overrides)!=len(baseline.by_id):return baseline
+        result=Crosswalk(entries,preferences({'version':1,'mode':'custom','overrides':overrides}))
+        return result if result.wire()==raw else baseline
+    except (OSError,ValueError,KeyError,TypeError,UnicodeError):return baseline
+

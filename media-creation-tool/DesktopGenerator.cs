@@ -208,6 +208,7 @@ public static class DesktopGenerator
                 foreach (var (name, bytes) in assets) { using var stream = zip.CreateEntry(name, CompressionLevel.Optimal).Open(); stream.Write(bytes); }
             }
             DesktopAssetPackage.Append(Path.Combine(work, bundle.Template.Replace('/', Path.DirectorySeparatorChar)), zipPath, pending);
+            DesktopExecutableIcon.Apply(pending,extracted.Logo);
             _ = DesktopAssetPackage.ReadExecutable(pending) ?? throw new InvalidDataException("The generated Desktop assets could not be verified.");
             cancellation.ThrowIfCancellationRequested();
             using var finished = new FileStream(pending, FileMode.Open, FileAccess.Read, FileShare.Read);

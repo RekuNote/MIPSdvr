@@ -19,6 +19,10 @@ REQUIRED_CHECKS = ('original_pixels', 'numeric_tuning', 'guide_order', 'channel_
                    'scheduled_recordings', 'existing_recordings', 'bookmarks', 'canonical_rf')
 FEATURE_SIGNATURE = b'OPENTE3_CHANNEL_NUMBERS_STAGED'
 GUEST_TABLE = '/etc/opente3-channel-numbers.tsv'
+# Release-tested boundary implementation. User-specific receipts remain
+# supported for development builds, but ordinary installations of this exact
+# adapter use its own fresh-session UUID/native-ID cross-checks.
+SUPPORTED_ADAPTERS = frozenset(('b462901a2f959aceef6e8636a6cc0b465d35546bbc0abe54a9d06923d4c71374',))
 
 
 def receipt_path(data):
@@ -68,6 +72,17 @@ def native_identity_digest(entries, index):
 
 def readiness(data, entries, *, adapter=None, index=None):
     """Read-only status; returns no source URLs, native IDs or credentials."""
+    binary = Path(adapter or adapter_path(data))
+    try:
+        digest = sha256(binary)
+        if digest in SUPPORTED_ADAPTERS:
+            crosswalk = numbers.Crosswalk(entries)
+            if not crosswalk.by_id:return dict(ready=False)
+            # Never use the previous session's native ID index to authorize
+            # a new lineup. The guest validates the complete new snapshot
+            # against its own freshly exported IDs before applying it.
+            return dict(ready=True,identity_digest=crosswalk.identity_digest,adapter_sha256=digest)
+    except (OSError,ValueError,KeyError,TypeError):return dict(ready=False)
     try:
         path = receipt_path(data)
         if path.is_symlink() or path.stat().st_size > 16384:raise ValueError('Invalid validation receipt.')

@@ -61,7 +61,7 @@ public static class DesktopTheme
    double width=originalLogo.Width,height=originalLogo.Height;
    if(!double.IsFinite(width)||!double.IsFinite(height)||width<=0||height<=0)return;
    var drawing=new DrawingGroup{OpacityMask=new ImageBrush(originalLogo){Stretch=Stretch.Fill}};
-   drawing.Children.Add(new GeometryDrawing(new SolidColorBrush(Parse("#E9B8B4")),null,new RectangleGeometry(new Rect(0,0,width,height))));
+   drawing.Children.Add(new GeometryDrawing(new SolidColorBrush(Parse("#F0E4E1")),null,new RectangleGeometry(new Rect(0,0,width,height))));
    var image=new DrawingImage(drawing);if(image.CanFreeze)image.Freeze();warmLogo=image;
   }
   resources["DesktopLogo"]=warmLogo;

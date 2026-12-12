@@ -2,6 +2,9 @@ from pathlib import Path,PurePosixPath
 import tarfile,hashlib,json,io,shutil,subprocess,sys
 root=Path(__file__).resolve().parent;p=root/'payload'
 source_root=root/'runtime-source'
+sys.path.insert(0,str(source_root/'project/tools'))
+from nexus_adapter_check import validate as validate_nexus_adapter
+validate_nexus_adapter(p/'adapters/libopente3-linux-nexus.so')
 # Factory images are inputs, never a snapshot of a working device. Reject
 # contaminated or uninspected seeds before changing versions or signing.
 sys.path.insert(0,str(source_root/'project/packaging/debian'))

@@ -402,6 +402,8 @@ class Viewer:
                        ord('x'): 'FPSTOP',
                        1073741899: 'CHANNELUP', 1073741902: 'CHANNELDOWN'}
             mapping.update({ord(str(number)): f'NUM{number}' for number in range(10)})
+            mapping.update({1073741952:'VOLUMEUP',1073741953:'VOLUMEDOWN',
+                            1073741951:'MUTE',1073742086:'MUTE'})
             mapping.update({1073741882: 'RED', 1073741883: 'GREEN',
                             1073741884: 'YELLOW', 1073741885: 'BLUE',
                             1073741886: 'CLEAR', 1073741887: 'EXIT'})

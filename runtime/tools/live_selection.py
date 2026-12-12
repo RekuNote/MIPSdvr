@@ -97,11 +97,20 @@ def snapshot(data):
         rows=[tuple(map(int,line.split())) for line in index.read_text().splitlines()]
         by_id={i:(a,b) for i,a,b,bits in rows};hidden={(a,b) for i,a,b,bits in rows if not bits&2}
     else:
-        with closing(sqlite3.connect((data/'linuxfs/runtime/db/UclDb.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
-            by_id={int(i):(int(a),int(b or 0)) for i,a,b in db.execute('SELECT channelId,majorNumber,minorNumber FROM UclChannel')}
-            hidden={(int(a),int(b or 0)) for a,b in db.execute(
-                'SELECT u.majorNumber,u.minorNumber FROM UclChannelBodyAnnex b JOIN UclChannel u '
-                'ON u.channelId=b.channelId WHERE b.bodyId=0 AND (b.channelBitMask&2)!=0 AND (b.channelBitValue&2)=0')}
+        # A fresh installation can already have a configured provider while
+        # the original firmware has never run. This publisher precedes its
+        # database conversion; a read-only cache lookup must not prevent that
+        # first boot. Do not create a database or write inferred hide bits.
+        by_id={};hidden=set()
+        database=data/'linuxfs/runtime/db/UclDb.sqlite'
+        if database.is_file():
+            with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
+                tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if {'UclChannel','UclChannelBodyAnnex'} <= tables:
+                    by_id={int(i):(int(a),int(b or 0)) for i,a,b in db.execute('SELECT channelId,majorNumber,minorNumber FROM UclChannel')}
+                    hidden={(int(a),int(b or 0)) for a,b in db.execute(
+                        'SELECT u.majorNumber,u.minorNumber FROM UclChannelBodyAnnex b JOIN UclChannel u '
+                        'ON u.channelId=b.channelId WHERE b.bodyId=0 AND (b.channelBitMask&2)!=0 AND (b.channelBitValue&2)=0')}
     # The firmware acknowledges a Channel List change before its asynchronous
     # SQL commit. The native SetBits hook mirrors that live state immediately.
     try:

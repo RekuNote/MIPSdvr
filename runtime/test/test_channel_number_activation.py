@@ -16,6 +16,22 @@ from test_channel_numbers import lineup, custom
 
 
 class Activation(unittest.TestCase):
+    def test_release_adapter_does_not_need_a_personal_receipt_or_previous_index(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root, adapter, index = self.setup_files(folder)
+            digest=activation.sha256(adapter)
+            index.unlink()
+            with patch.object(activation,'SUPPORTED_ADAPTERS',frozenset((digest,))):
+                self.assertTrue(activation.ready(root,lineup()))
+                self.assertFalse(activation.ready(root,[]))
+                numbers.save(root,custom(),lineup())
+                result=activation.session_configuration(root/'session',root,lineup())
+                self.assertTrue(result['enabled'])
+                self.assertEqual(result['binds'][0][0].read_bytes(),numbers.Crosswalk(lineup(),custom()).wire())
+                self.assertFalse(activation.receipt_path(root).exists())
+                adapter.write_bytes(b'changed build')
+                self.assertFalse(activation.ready(root,lineup()))
+
     def setup_files(self, root):
         root = Path(root);adapter = activation.adapter_path(root);adapter.parent.mkdir()
         adapter.write_bytes(b'fixture adapter ' + activation.FEATURE_SIGNATURE)

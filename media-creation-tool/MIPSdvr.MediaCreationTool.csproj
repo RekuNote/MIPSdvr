@@ -9,7 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" />
-    <Compile Include="App.xaml.cs;MainWindow.xaml.cs;UsbTarget.cs;EmbeddedFiles.cs;DesktopGenerator.cs;VhdAssetExtractor.cs;MctStartup.cs;DebianIsoDownload.cs" />
+    <Compile Include="App.xaml.cs;MainWindow.xaml.cs;UsbTarget.cs;EmbeddedFiles.cs;DesktopGenerator.cs;DesktopExecutableIcon.cs;VhdAssetExtractor.cs;MctStartup.cs;DebianIsoDownload.cs" />
     <Compile Include="..\desktop\DesktopAssetPackage.cs" Link="DesktopAssetPackage.cs" />
     <Resource Include="assets\*.png" Exclude="assets\tivo-white.png" />
     <Resource Include="assets\*.ttf" />

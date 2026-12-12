@@ -42,7 +42,7 @@ def main():
         command.extend(("-isystem", str(path)))
     if args.trace_clock:
         command.append("-DOPENTE3_TRACE_CLOCK")
-    sources = ('hpk_clock.c','linux_user_dirent.c','linux_user_disk.c','tmk_shm.c','hpk_guest_devices.c','tmk_locale.c') if args.linux_user else ('hpk_clock.c',) if args.clock_only else () if args.frame_present else ("nexus_graphics.c", "nexus_media.c") if args.nexus else (
+    sources = ('hpk_clock.c','linux_user_dirent.c','linux_user_disk.c','tmk_shm.c','hpk_guest_devices.c','tmk_locale.c') if args.linux_user else ('hpk_clock.c',) if args.clock_only else () if args.frame_present else ("nexus_graphics.c", "nexus_media.c", "nexus_transport.c") if args.nexus else (
         "hpk_clock.c", "hpk_guest_devices.c", "tmk_shm.c", "tmk_locale.c", "jellyfin_media.c",
     )
     if args.linux_user:sources=(*sources,'jellyfin_media.c')
@@ -73,7 +73,14 @@ def main():
             cli.error('--trace-settings applies to the runtime shim, not --nexus')
         command.append(str(ROOT / 'native/settings_rpc_trace.c'))
     build_directory = ROOT
-    if not args.nexus:
+    if args.nexus:
+        libraries = args.firmware_root.resolve() / 'lib'
+        for name in ('libdl.so.2', 'libpthread.so.0'):
+            if not (libraries / name).is_file():
+                cli.error(f'missing firmware library {libraries / name}')
+        command.extend(('-Wl,--no-as-needed', 'libdl.so.2', 'libpthread.so.0'))
+        build_directory = libraries
+    else:
         # The shim is inherited by shell scripts as well as tivoapp. Declare
         # its dependencies instead of relying on the main executable to load
         # TMK, HPK interface IDs, and the old libc's realtime clock library.

@@ -32,7 +32,7 @@ public partial class MainWindow
    using var api=new DeviceApi(source);var result=await api.Get("v1/now-playing",lifetime.Token);
    if(device!=source)return;
    var element=J.P(result,"item");var item=element.ValueKind==JsonValueKind.Object?MediaItem.From(element):null;
-   if(item?.Id!=nowPlaying?.Id||item?.Title!=nowPlaying?.Title||item?.ChannelNumber!=nowPlaying?.ChannelNumber)
+   if(item?.Id!=nowPlaying?.Id||item?.Title!=nowPlaying?.Title||item?.ChannelNumber!=nowPlaying?.ChannelNumber||item?.ArtUrl!=nowPlaying?.ArtUrl)
    {nowPlaying=item;if(view=="Now")UpdateHero();}
   }
   catch(Exception error)when(error is not OutOfMemoryException){}  // The banner keeps its last value; the list still works.

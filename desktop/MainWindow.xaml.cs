@@ -92,7 +92,24 @@ public partial class MainWindow : Window
  }
  async void RefreshClick(object sender,RoutedEventArgs e)=>await Reload();
  async void SearchKeyDown(object sender,KeyEventArgs e){if(e.Key==Key.Enter){e.Handled=true;if(view=="Catalog"&&catalogPath.Length==0)await Reload();else if(view is "Now" or "Catalog")Filter();}}
- void Filter(){var previous=selected?.Id;VisibleItems.Clear();var query=SearchBox.Text.Trim();foreach(var item in items.Where(i=>view=="Catalog"&&catalogPath.Length==0||query.Length==0||(i.Title+" "+i.Episode).Contains(query,StringComparison.CurrentCultureIgnoreCase)))VisibleItems.Add(item);if(operation==null)FooterText.Text=$"{VisibleItems.Count}"+(totalItems>items.Count?$" of {totalItems}":"")+$" {(view=="Catalog"?"titles":"recordings")}";var keep=VisibleItems.FirstOrDefault(i=>i.Id==previous);if(VisibleItems.Count>0&&(keep!=null||view!="Now"))RecordingsGrid.SelectedItem=keep??VisibleItems[0];else{RecordingsGrid.SelectedItem=null;selected=null;UpdateHero();}}
+ bool filteringItems;
+ void Filter()
+ {
+  var previous=selected?.Id;filteringItems=true;
+  try
+  {
+   VisibleItems.Clear();var query=SearchBox.Text.Trim();
+   foreach(var item in items.Where(i=>view=="Catalog"&&catalogPath.Length==0||query.Length==0||(i.Title+" "+i.Episode).Contains(query,StringComparison.CurrentCultureIgnoreCase)))VisibleItems.Add(item);
+   if(operation==null)FooterText.Text=$"{VisibleItems.Count}"+(totalItems>items.Count?$" of {totalItems}":"")+$" {(view=="Catalog"?"titles":"recordings")}";
+   var keep=VisibleItems.FirstOrDefault(i=>i.Id==previous);
+   RecordingsGrid.SelectedItem=VisibleItems.Count>0&&(keep!=null||view!="Now")?keep??VisibleItems[0]:null;
+   selected=RecordingsGrid.SelectedItem as MediaItem;
+  }
+  finally{filteringItems=false;}
+  // Collection refreshes briefly clear WPF's selection. Publish only its
+  // final selection so an unchanged artwork request can finish.
+  UpdateHero();
+ }
  async Task Reload()
  {
   if(view=="Torrents"){await torrentsPage.Activate(device,preview);return;}
@@ -150,7 +167,7 @@ public partial class MainWindow : Window
   FooterText.Text=$"{channels.Count} channels · {guideStart.ToLocalTime():HH:mm}–{guideStart.AddHours(2).ToLocalTime():HH:mm}";
   if(!retainSelection&&channels.FirstOrDefault(c=>c.Programs.Any(p=>p.End>guideStart&&p.Start<guideStart.AddHours(2))) is{} first&&first.Programs.FirstOrDefault(p=>p.End>guideStart&&p.Start<guideStart.AddHours(2)) is{} initial){SelectGuide(initial,first);if(guideCells.Count>0){guideCells[0].Background=(Brush)FindResource("Primary");guideCells[0].BorderBrush=DesktopTheme.Brush(Color.FromRgb(81,205,255));}}
  }
- void SelectGuide(GuideProgram program,GuideChannel channel){selected=new(){Id=program.Id,Title=program.Title,Description=program.Description,StreamUrl=program.StreamUrl,RecordedAt=program.Start,DurationSeconds=(program.End-program.Start).TotalSeconds,ArtUrl=program.ArtUrl,Channel=channel.Number+" "+channel.Name,ChannelNumber=channel.Number};UpdateHero();}
+ void SelectGuide(GuideProgram program,GuideChannel channel){selected=new(){Id=program.Id,Title=program.Title,Description=program.Description,StreamUrl=program.StreamUrl,RecordedAt=program.Start,DurationSeconds=(program.End-program.Start).TotalSeconds,ArtUrl=program.ArtUrl,Channel=channel.Name,ChannelNumber=channel.Number};UpdateHero();}
  void GuideSizeChanged(object sender,SizeChangedEventArgs e){if(view=="Guide"&&guideChannels.Count>0&&Math.Abs(e.NewSize.Width-e.PreviousSize.Width)>2)RenderGuide(guideChannels,true);}
  async void GuidePreviousClick(object sender,RoutedEventArgs e){guideStart=guideStart.AddDays(-1);await Reload();}
  async void GuideNextClick(object sender,RoutedEventArgs e){guideStart=guideStart.AddDays(1);await Reload();}
@@ -168,7 +185,7 @@ public partial class MainWindow : Window
  async void EpisodesClick(object sender,RoutedEventArgs e){if(selected?.ChildrenUrl is not{Length:>0})return;parentSeries=selected;catalogPath=selected.ChildrenUrl;seriesParentQuery=SearchBox.Text;SearchBox.Clear();SetView("Catalog");await Reload();}
  void SeriesBackClick(object sender,RoutedEventArgs e){var series=parentSeries;parentSeries=null;catalogPath="";if(series==null)return;selected=series;SearchBox.Text=seriesParentQuery;detailsOrigin="Catalog";detailsListItemId=series.Id;SetView("Details");}
  void Empty(string title,string text){EmptyTitle.Text=title;EmptyText.Text=text;EmptyPanel.Visibility=Visibility.Visible;selected=null;UpdateHero();}
- void RecordingSelected(object sender,SelectionChangedEventArgs e){selected=RecordingsGrid.SelectedItem as MediaItem;UpdateHero();}
+ void RecordingSelected(object sender,SelectionChangedEventArgs e){if(filteringItems)return;selected=RecordingsGrid.SelectedItem as MediaItem;UpdateHero();}
  void RecordingDoubleClick(object sender,MouseButtonEventArgs e){if(selected!=null)DetailsClick(sender,e);}
  void UpdateHero()
  {
@@ -176,12 +193,11 @@ public partial class MainWindow : Window
   HeroTitle.Text=hero?.Title??(playing&&device!=null?"Nothing playing":device==null?"Your shows, together":device.DisplayName);
   HeroEpisode.Text=hero is{ChannelNumber.Length:>0}?(hero.ChannelNumber+" "+hero.Channel).Trim()+(hero.SeasonEpisode is{Length:>0}?" · "+hero.SeasonEpisode:""):hero?.SeasonEpisode??(view=="Catalog"?"Movies & TV shows":"Now Playing");
   HeroDescription.Text=hero?.Description??(device==null?"Choose a DVR to browse recordings, view the guide and control your TV.":playing?"What your TiVo is playing appears here.":"Select a programme to see its details.");
-  HeroDate.Text=hero?.DateText??"";HeroDetails.Text=hero?.DetailText??"";HeroArt.Source=null;
+  HeroDate.Text=hero?.DateText??"";HeroDetails.Text=hero?.DetailText??"";
   PlayButton.IsEnabled=selected!=null&&!string.IsNullOrEmpty(selected.StreamUrl)&&!preview;TransferButton.IsEnabled=selected!=null&&!string.IsNullOrEmpty(selected.DownloadUrl)&&!preview&&operation==null;DetailsButton.IsEnabled=selected!=null&&view is "Now" or "Catalog" or "Guide";WatchButton.IsEnabled=device!=null&&!preview&&(view is "Now" or "Catalog"?selected!=null&&device.Supports("device_actions")==true&&!device.IsNative:selected?.ChannelNumber is{Length:>0});
   if(view=="Details")UpdateDetails();
-  artLoad?.Cancel();artLoad=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);if(hero?.ArtUrl is{Length:>0}&&device!=null&&!device.IsNative&&!preview)_=LoadArt(hero,device,artLoad.Token);
+  UpdateHeroArtwork(hero);
  }
- async Task LoadArt(MediaItem item,Device source,CancellationToken token){try{using var api=new DeviceApi(source);var bytes=await api.Art(item.ArtUrl!,token);if(token.IsCancellationRequested||HeroItem!=item)return;var image=new BitmapImage();using var stream=new MemoryStream(bytes);image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;image.StreamSource=stream;image.EndInit();image.Freeze();HeroArt.Source=image;if(view=="Details")DetailsArt.Source=image;}catch(Exception error)when(error is HttpRequestException or IOException or OperationCanceledException or NotSupportedException){}}
  async void AddDeviceClick(object sender,RoutedEventArgs e)
  {
   var dialog=new InputDialog("Add a device","OpenTiVo IP address or host name. For a native TiVo, enter tivo:// followed by its address.",false,"192.168.1.100"){Owner=this};if(dialog.ShowDialog()!=true)return;try{using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));AddDevice(await LanDiscovery.Probe(dialog.Value,timeout.Token));Status("Device added.");}catch(Exception error){Error(error);}

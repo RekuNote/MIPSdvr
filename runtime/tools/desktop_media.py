@@ -218,6 +218,13 @@ class Media:
         except (OSError,ValueError):return dict(item=None,kind='')
         if not re.fullmatch('[0-9a-f]{32}',identity):return dict(item=None,kind='')
         number=major if minor in ('0','') else major+'.'+minor
+        try:
+            from channel_numbers import active_crosswalk,label
+            from live_selection import snapshot
+            native,_,_=snapshot(data)
+            view=active_crosswalk(data,[{'id':i,'number':(a,b)} for a,b,i in native])
+            if identity in view.by_id:number=label(view.by_id[identity].display_number)
+        except (OSError,ValueError,sqlite3.Error):pass
         client=source.client_for(identity)
         try:name=client.get('LiveTv/Channels/'+str(uuid.UUID(identity)),userId=client.user_id).get('Name') or ''
         except (OSError,ValueError):name=''
@@ -271,21 +278,35 @@ class Media:
         source=self.source();start=when(start,datetime.now(timezone.utc));end=when(end,start+timedelta(hours=3))
         if not timedelta(0)<end-start<=timedelta(hours=8):raise ValueError('Choose a guide window of at most eight hours')
         channels=[]
-        for offset in range(0,1000,200):
-            page=source.channels(offset,200);channels.extend(page.get('Items') or [])
-            if not page.get('Items') or len(channels)>=page.get('TotalRecordCount',0):break
+        for offset in range(0,10000,200):
+            page=source.channels(offset,200);batch=page.get('Items') or [];channels.extend(batch)
+            total=page.get('TotalRecordCount')
+            if not batch or len(batch)<200 or isinstance(total,int) and len(channels)>=total:break
         from live_selection import snapshot
         try:
             native,hidden,unavailable=snapshot(DATA)
             numbered={identity:(major,minor) for major,minor,identity in native if (major,minor) not in hidden and identity not in unavailable}
         except (OSError,ValueError,sqlite3.Error):numbered={}
+        from channel_numbers import active_crosswalk,label
+        entries=[{'id':identity,'number':(major,minor)} for major,minor,identity in native] if numbered else []
+        displayed=active_crosswalk(DATA,entries) if entries else None
+        # Retain visible native channels while an upstream inventory refresh
+        # temporarily omits an item; identity/name come from the owned lineup.
+        seen={uuid.UUID(c['Id']).hex for c in channels}
+        try:
+            from channel_number_menu import read_lineup
+            for entry in read_lineup(DATA):
+                if entry['id'] in numbered and entry['id'] not in seen:
+                    channels.append({'Id':entry['id'],'Name':entry.get('name') or 'Channel '+label(entry['number'])})
+                    seen.add(entry['id'])
+        except (OSError,ValueError,KeyError):pass
         result=[]
-        for channel in channels[:300]:
+        for channel in channels:
             # Manual hides apply to Desktop live playback as well.
             identity=uuid.UUID(channel['Id']).hex
             if identity not in numbered:continue
             row=self.remember(channel,'live',source_context=source);major,minor=numbered.get(identity,(0,0))
-            number=str(major)+('.'+str(minor) if minor else '')
+            number=label(displayed.by_id[identity].display_number) if displayed else label((major,minor))
             result.append(dict(id=row['id'],number=number,name=channel.get('Name') or '',programs=[],art_url=row['art_url']))
         # Group requests avoid a remote call for each visible channel.
         by_channel={}
@@ -306,6 +327,7 @@ class Media:
                         description=program.get('Overview') or '',start=program.get('StartDate') or '',
                         end=program.get('EndDate') or '',art_url=art['art_url'],
                         stream_url='/v1/media/'+target['id']+'/stream',channel_number=target['number']))
+        result.sort(key=lambda row:tuple(int(v) for v in row['number'].split('.')))
         return dict(channels=result,start=iso(start),end=iso(end))
     def art(self,identity):
         item,client,kind=self.resolve(identity)

@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 58**
+**Latest public release: 0.1.5 · Release 59**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software, a local channel service or your Jellyfin servers for television, guide data and media.
 
@@ -56,7 +56,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 58 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
+Use MCT build 59 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
 
 Build 57 also fixes the USB selector display and checks refreshed partition metadata and drive letters before copying installation files.
 
@@ -95,7 +95,7 @@ Build 56 adds configurable torrent search and downloads in the original menus an
 
 Build 57 adds independent **Wine Red / Blue** theme and **Home & Live (UK) / TiVo Central (US)** layout preferences, using the original menus, fonts and navigation. The UK Home layout includes separate Catch Up views. Finished torrent downloads refresh into native My Shows automatically, with Resume and Info, improved channel-logo fit and corrected YouTube registration and TiVo-button return to Home. Local Channels gains portable **.TVLIST** import/export, and Desktop **0.2.4** adds **Run in Tray** and **Start on Boot** settings. Search prioritizes title relevance and handles delayed results, series bookmarks retain their native confirmation, and initial Live TV selection uses the lowest visible displayed channel number.
 
-Build 58 fixes large **.TVLIST** imports with channel artwork by keeping the artwork rollback plan only once in the import journal. Desktop **0.2.5** reports a safe, useful import error when the DVR rejects a list. HD menu transitions keep the sharp HD canvas through brief low-resolution handovers; a stable SD screen still uses its native SD canvas.
+Build 59 fixes large **.TVLIST** imports with channel artwork by keeping the artwork rollback plan only once in the import journal. Desktop **0.2.6** reports a safe, useful import error when the DVR rejects a list. This recovery release restores the complete graphics/transport adapter and fixes fresh-install database initialization and a startup connection race. Releases 57 and 58 have been withdrawn; recreate their installer USBs with the current MCT. Genuine SD screens retain their native SD canvas.
 
 ### USB partition mode
 
@@ -144,7 +144,7 @@ Native HLS playback retries a failed segment opening once before moving on. This
 
 Use the original **Channel List** settings to make personal channel selections. **Hide Unavailable Channels** can automatically hide channels with unusable streams or inadequate current listings, including channels showing only **To be announced**. A future programme alone does not make a channel currently available. Manual choices are respected, and automatically hidden channels return only after fresh recovery evidence. An incomplete guide refresh or Jellyfin outage should not cause the whole lineup to be hidden.
 
-**Custom Channel Numbers** is a limited test feature, enabled only on individually validated installations. Fresh installations continue using **Default Channel Numbers**; the custom-number editor appearing in Settings does not mean activation is available. Wider availability is planned. A Virgin Media or other provider's numbering is not supplied as a preset.
+**Custom Channel Numbers** is available with the supported release adapter. Choose your own numbers in Settings; activation follows a normal runtime restart and checks the fresh native channel identities before applying them. Desktop uses the DVR's active numbers, including while saved changes are pending. Channel identities, recording schedules and OnePass matches are retained. A Virgin Media or other provider's numbering is not supplied as a preset.
 
 ## Native DVR and My Shows
 
@@ -296,7 +296,7 @@ Successful settings and subtitle selections use the normal selection sound; genu
 
 Settings labels display literal ampersands correctly, including **Restart & Refresh Channels**.
 
-Connected, available HDMI/DisplayPort audio takes priority at startup and when outputs change. Other working audio is the fallback. Route changes preserve the existing volume and mute state.
+Connected, available HDMI/DisplayPort audio takes priority at startup and when outputs change. Other working audio is the fallback. Route changes preserve the existing volume and mute state. Supported keyboard and IR volume/mute buttons control the appliance output with native UI feedback sounds.
 
 Native standby can request host suspend when power management is supported and sleep is enabled. Waking a suspended PC depends on the PC, receiver and USB wake configuration; a TiVo remote cannot be promised to wake every system.
 
@@ -341,6 +341,8 @@ Choose **Remote Control → Remote Display...** to open the DVR's actual screen 
 
 An actual test showed roughly 30 fps with 245 ms of client buffering. This is an observation from the test setup, not a guaranteed total delay on every network.
 
+Desktop 0.2.6 shows the complete visible DVR channel list and its active custom numbers. Repeated list refreshes retain artwork and let slow image requests finish. Only one Desktop instance runs at a time. Left-click the tray icon to show or hide the window; right-click for navigation shortcuts or Exit. Generated executable and taskbar icons use the logo extracted from your VHD, with a cooler Wine Red logo tint.
+
 ### Discord activity
 
 **Manage → Discord activity** controls Rich Presence through the Discord desktop client on the same PC. Sharing is enabled for paired devices by default and can be switched off.
@@ -349,11 +351,11 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 58. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 59. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
-| Full MCT | Build 58's bundled installer and Desktop 0.2.5 generator files were checked against their hashes. The signed software-update package uses the clean factory baseline. |
+| Full MCT | The recovery payload boots the actual native first-run source-choice screen and configured HD Home from a clean factory image in isolated fixtures. Hardware installation still needs wider testing. The generated Desktop and signed software package are checked before publication. |
 | Offline USB setup | The original SD Wi-Fi keyboard was tested through repeated setup-page entries and 90 seconds of idle time without an external connection. Text entry and native navigation continued after the network timeout. This was an isolated firmware test; hardware compatibility still varies. |
 | Native DVR | Guide recording, OnePass and auto-recording WishList flows, saved playback and native Live TV controls have on-device evidence. All four native inputs started successfully on the test laptop. |
 | VOD cadence | Steady 24 and 29.97 fps samples had no additional audio drops in their measured intervals. |
@@ -372,9 +374,8 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 These are planned work, not features included in this release. There is no fixed delivery date.
 
 - Broader Plex and Emby compatibility beyond the initial experimental video-library adapters.
-- Android TV app integration remains planned and is not included in Release 58.
+- Android TV app integration remains planned and is not included in Release 59.
 - Smoother first-speed rewind and faster recovery after seeking.
-- Wider availability of custom channel numbering while preserving channel identity, recording schedules and OnePass matches.
 - More consistent artwork and programme details across Guide exploration, downloads and My Shows, plus clearer availability and bookmark labels.
 - Further torrent settings and download-management polish, whole-show and season downloads, and more consistent native Settings navigation.
 - Further IR receiver compatibility testing, broader hardware and fresh-install validation, and long-running DVR reliability work.

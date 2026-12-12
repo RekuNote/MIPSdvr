@@ -46,9 +46,11 @@ public partial class MainWindow
   if(preview||!settings.RunInTray){DisposeTray();return;}
   if(tray!=null)return;
   var menu=new Forms.ContextMenuStrip();menu.Items.Add("Open OpenTiVo Desktop",null,(_,_)=>Dispatcher.Invoke(RestoreFromTray));
+  foreach(var (label,page) in new[]{("TV Guide","Guide"),("On Demand","Catalog"),("Recordings","Now"),("Torrents","Torrents"),("TV Remote","Remote")})
+   menu.Items.Add(label,null,(_,_)=>Dispatcher.Invoke(async()=>{RestoreFromTray();SetView(page);await Reload();}));
   menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("Exit",null,(_,_)=>Dispatcher.Invoke(()=>{exitRequested=true;Close();}));
   tray=new Forms.NotifyIcon{Text="OpenTiVo Desktop",ContextMenuStrip=menu,Icon=TrayIcon(),Visible=true};
-  tray.DoubleClick+=(_,_)=>Dispatcher.Invoke(RestoreFromTray);
+  tray.MouseClick+=(_,e)=>{if(e.Button==Forms.MouseButtons.Left)Dispatcher.Invoke(()=>{if(IsVisible&&WindowState!=WindowState.Minimized)HideToTray();else RestoreFromTray();});};
  }
  Drawing.Icon TrayIcon()
  {

@@ -277,7 +277,12 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
         if original.count(needle)!=1:raise ValueError('Unrecognized original Mind endpoint configuration')
         updated.write_bytes(original.replace(needle,b'<JsonPort>1401</JsonPort>'))
         proxy=session/'etc/opente3-to-host'
-        proxy.write_text('#!/.opente3/busybox sh\nexec /.opente3/busybox nc 10.0.2.2 11401\n');proxy.chmod(0o755)
+        forward=data_root()/'toolchain/mips/mind-forward'
+        if forward.is_file():
+            command+=['--ro-bind',str(forward),'/.opente3/mind-forward']
+            proxy.write_text('#!/.opente3/busybox sh\nexec /.opente3/mind-forward 10.0.2.2 11401\n')
+        else:proxy.write_text('#!/.opente3/busybox sh\nexec /.opente3/busybox nc 10.0.2.2 11401\n')
+        proxy.chmod(0o755)
         local=session/'etc/opente3-to-local'
         local.write_text('#!/.opente3/busybox sh\nexec /.opente3/busybox nc 127.0.0.1 1400\n');local.chmod(0o755)
         command+=['--ro-bind',str(updated),'/tvbin/haxeapps/tivo_tcdui/config.xml']
