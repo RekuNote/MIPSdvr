@@ -56,7 +56,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 57 to create installation media. Recreate an older installer USB with the current MCT to include the offline setup and package-download fixes.
+Use MCT build 58 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
 
 Build 57 also fixes the USB selector display and checks refreshed partition metadata and drive letters before copying installation files.
 
@@ -94,6 +94,8 @@ Build 55 adds multi-room viewing between MIPSdvr boxes, plays more film formats 
 Build 56 adds configurable torrent search and downloads in the original menus and Desktop companion, a first-boot choice between an external Jellyfin server and Local Channels, a limited preview of custom channel numbers, and saved playback positions for supported On Demand and downloaded items. It corrects paused seeking and rewind landing, clears recovered signal warnings, and uses **Series Link+** and **Series Link** wording when the country is set to United Kingdom.
 
 Build 57 adds independent **Wine Red / Blue** theme and **Home & Live (UK) / TiVo Central (US)** layout preferences, using the original menus, fonts and navigation. The UK Home layout includes separate Catch Up views. Finished torrent downloads refresh into native My Shows automatically, with Resume and Info, improved channel-logo fit and corrected YouTube registration and TiVo-button return to Home. Local Channels gains portable **.TVLIST** import/export, and Desktop **0.2.4** adds **Run in Tray** and **Start on Boot** settings. Search prioritizes title relevance and handles delayed results, series bookmarks retain their native confirmation, and initial Live TV selection uses the lowest visible displayed channel number.
+
+Build 58 fixes large **.TVLIST** imports with channel artwork by keeping the artwork rollback plan only once in the import journal. Desktop **0.2.5** reports a safe, useful import error when the DVR rejects a list. HD menu transitions keep the sharp HD canvas through brief low-resolution handovers; a stable SD screen still uses its native SD canvas.
 
 ### USB partition mode
 
@@ -347,11 +349,11 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 57. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 58. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
-| Full MCT | The current MCT is checked for bundled-file integrity and signed software-update export. The unchanged VHD-first interface and Desktop generator retain their build 48 verification. |
+| Full MCT | Build 58's bundled installer and Desktop 0.2.5 generator files were checked against their hashes. The signed software-update package uses the clean factory baseline. |
 | Offline USB setup | The original SD Wi-Fi keyboard was tested through repeated setup-page entries and 90 seconds of idle time without an external connection. Text entry and native navigation continued after the network timeout. This was an isolated firmware test; hardware compatibility still varies. |
 | Native DVR | Guide recording, OnePass and auto-recording WishList flows, saved playback and native Live TV controls have on-device evidence. All four native inputs started successfully on the test laptop. |
 | VOD cadence | Steady 24 and 29.97 fps samples had no additional audio drops in their measured intervals. |
@@ -370,7 +372,7 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 These are planned work, not features included in this release. There is no fixed delivery date.
 
 - Broader Plex and Emby compatibility beyond the initial experimental video-library adapters.
-- **Release 58: Android TV app support**, including integration for compatible apps, television remote control and a consistent launch experience. Runtime, architecture and DRM compatibility still require validation.
+- Android TV app integration remains planned and is not included in Release 58.
 - Smoother first-speed rewind and faster recovery after seeking.
 - Wider availability of custom channel numbering while preserving channel identity, recording schedules and OnePass matches.
 - More consistent artwork and programme details across Guide exploration, downloads and My Shows, plus clearer availability and bookmark labels.
@@ -379,6 +381,6 @@ These are planned work, not features included in this release. There is no fixed
 
 ## Reporting problems
 
-The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **57**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
+The project was developed with AI assistance. When reporting a problem, include the **MCT build number** (currently **58**), the screen or action, the channel/title and server involved, what happened, and whether it is repeatable. Remove passwords, tokens, pairing credentials and signed media URLs from logs before sharing them.
 
 Native error footers direct you to [GitHub issues](https://github.com/RekuNote/MIPSdvr/issues) and retain the actual error code. Include that code when reporting the problem.
