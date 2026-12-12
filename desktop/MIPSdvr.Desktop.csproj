@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType><TargetFramework>net9.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>OpenTiVo Desktop</AssemblyName><RootNamespace>MIPSdvr.Desktop</RootNamespace>
-    <Version>0.2.4</Version><ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.2.5</Version><ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- WPF needs its native DLLs beside the runtime after a single-file publish. -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>

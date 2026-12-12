@@ -16,12 +16,14 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #include "nexus_blend.h"
 #include "nexus_yuyv.h"
 #include "nexus_copy.h"
 #include "nexus_heap.h"
 #include "nexus_present_diag.h"
+#include "nexus_canvas_policy.h"
 
 enum {
     nexus_success = 0,
@@ -846,9 +848,52 @@ static void present_native_primary(const struct Surface *source, const struct Su
     const int scaled = whole_source && (to.width != from.width || to.height != from.height) &&
         to.width == destination->settings.width && to.height == destination->settings.height;
     const int full_canvas = whole_source && (scaled || (to.width == from.width && to.height == from.height));
-    if (full_canvas) {
-        __atomic_store_n(&visible[0], from.width, __ATOMIC_RELEASE);
-        __atomic_store_n(&visible[1], from.height, __ATOMIC_RELEASE);
+    const uint32_t incoming_width = source->settings.width;
+    const uint32_t incoming_height = source->settings.height;
+    uint32_t incoming_root = 0;
+    uint32_t selected_root = 0;
+    int commit_canvas = full_canvas;
+    if (source >= arena->surface && source < arena->surface + max_surfaces)
+        incoming_root = (uint32_t)(source - arena->surface) + 1;
+    static struct otv_canvas_handover handover;
+    static pthread_mutex_t handover_lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint32_t handover_pending_hint;
+    int accepted = 1;
+    if (incoming_root && (full_canvas || __atomic_load_n(&handover_pending_hint, __ATOMIC_ACQUIRE))) {
+        pthread_mutex_lock(&handover_lock);
+        uint32_t current_width = __atomic_load_n(&visible[0], __ATOMIC_ACQUIRE);
+        uint32_t current_height = __atomic_load_n(&visible[1], __ATOMIC_ACQUIRE);
+        if (full_canvas) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now)) accepted = 0;
+            else {
+                const uint64_t now_ns = (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+                accepted = otv_canvas_accept(current_width, current_height, incoming_width, incoming_height,
+                                              incoming_root, now_ns, &handover);
+            }
+            if (accepted) { commit_canvas = 1; selected_root = incoming_root; }
+        } else if (handover.pending_root && current_width == 1280 && current_height == 720) {
+            struct timespec now;
+            const uint32_t pending_root = handover.pending_root;
+            if (incoming_width == 1280 && incoming_height == 720) {
+                /* HD drawing resumed while the SD-sized surface was pending. */
+                handover.pending_root = 0;
+                handover.pending_since_ns = 0;
+            } else if (clock_gettime(CLOCK_MONOTONIC, &now)) accepted = 0;
+            else {
+                const uint64_t now_ns = (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+                accepted = otv_canvas_accept(current_width, current_height, 720, 480,
+                                              pending_root, now_ns, &handover);
+                if (accepted) { commit_canvas = 1; selected_root = pending_root; }
+            }
+        }
+        __atomic_store_n(&handover_pending_hint, handover.pending_root, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&handover_lock);
+        if (!accepted) goto done;
+    }
+    if (commit_canvas) {
+        __atomic_store_n(&visible[0], incoming_width, __ATOMIC_RELEASE);
+        __atomic_store_n(&visible[1], incoming_height, __ATOMIC_RELEASE);
     }
     uint32_t width=__atomic_load_n(&visible[0], __ATOMIC_ACQUIRE);
     uint32_t height=__atomic_load_n(&visible[1], __ATOMIC_ACQUIRE);
@@ -872,7 +917,7 @@ static void present_native_primary(const struct Surface *source, const struct Su
      * have distinct handles, so Flush matches their shared pixel storage.
      */
     uint32_t root=__atomic_load_n(mode,__ATOMIC_ACQUIRE)>>8;
-    if(full_canvas)root=(uint32_t)(source-arena->surface)+1;
+    if(commit_canvas)root=selected_root ? selected_root : incoming_root;
     __atomic_store_n(mode, (root<<8)|2, __ATOMIC_RELEASE);
     const struct Surface *canvas=get_surface(root);
     if(canvas && canvas->settings.format==surface_format_argb8888 &&

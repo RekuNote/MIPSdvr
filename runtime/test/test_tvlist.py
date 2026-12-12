@@ -223,6 +223,28 @@ class AtomicImportTests(unittest.TestCase):
         self.assertTrue((self.data/'debian-service-stop.flag').exists())
         self.assertFalse(self.manager.tvlist_path.exists())
 
+    def test_artwork_is_compacted_into_one_recoverable_journal_plan(self):
+        import tvlist_channel_assets as assets
+        plan={'version':1,'before':{'fixture':'before'},'after':{'fixture':'after'}}
+        value={**self.changed,'assets':{'version':1,'logos':[]}}
+        atomic=setup.atomic;prepared=[]
+        def capture(path,job,*args,**kwargs):
+            if Path(path)==self.manager.tvlist_path and job.get('phase')=='prepared':
+                prepared.append(copy.deepcopy(job))
+            return atomic(path,job,*args,**kwargs)
+        with (patch.object(assets,'prepare_assets',return_value=plan) as prepare,
+              patch.object(assets,'apply_assets'),patch.object(setup,'atomic',side_effect=capture)):
+            result=self.manager.import_tvlist(value)
+            queued=json.loads(self.manager.tvlist_path.read_text())
+            self.assertNotIn('assets',queued['document'])
+            self.assertEqual(queued['assets_plan'],plan)
+            self.run_job()
+        self.assertEqual(prepare.call_count,1)
+        self.assertEqual(len(prepared),1)
+        self.assertNotIn('assets',prepared[0]['document'])
+        self.assertEqual(prepared[0]['assets_plan'],plan)
+        self.assertEqual(self.manager.tvlist_status(result['id'])['state'],'complete')
+
     def test_identical_roundtrip_is_a_noop_with_exact_source_ids_and_no_restart(self):
         raw=self.manager.path.read_bytes();result=self.manager.import_tvlist(self.manager.export_tvlist())
         self.assertFalse(result['pending']);self.assertEqual(result['state'],'complete')

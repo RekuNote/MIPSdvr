@@ -75,7 +75,11 @@ public partial class MainWindow
     TvListOutcome.Text = "Applying sources on " + target.DisplayName + "…";
     result = await api.Ready("v1/local-channels/tvlist/status?id=" + id, operation.Token);
    }
-   if (J.P(result, "ok").ValueKind != JsonValueKind.True) throw new InvalidDataException("Local Channels could not be imported.");
+   if (J.P(result, "ok").ValueKind != JsonValueKind.True)
+   {
+    var reason = J.S(result, "error");
+    throw new InvalidDataException(reason.Length is > 0 and <= 240 ? reason : "Local Channels could not be imported.");
+   }
    TvListOutcome.Text = "Imported successfully. Playlists, streams and programme guides will keep refreshing from their sources.";
    Status("Local Channels imported.");
   }

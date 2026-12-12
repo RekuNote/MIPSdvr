@@ -306,7 +306,14 @@ class Manager:
                 raise LocalChannelsError('Wait for Local Channels to finish before importing a .TVLIST file.')
             merged=merge(self.values,document,self.root)
             assets=prepare_assets(DATA,document['assets']) if 'assets' in document else None
-            job=dict(version=1,id=uuid.uuid4().hex,phase='queued',document=document)
+            # The image bundle is already represented in the rollback plan.
+            # Keeping its base64 PNGs in both the source document and that
+            # plan nearly doubles the durable journal (and repeats PNG work
+            # when the worker prepares it again). Keep only source metadata in
+            # the journal and use this single plan for apply/recovery.
+            journal_document={key:value for key,value in document.items() if key!='assets'}
+            job=dict(version=1,id=uuid.uuid4().hex,phase='queued',document=journal_document)
+            if assets is not None:job['assets_plan']=assets
             if merged==self.values and (not assets or not assets['after']):return self._tvlist_result(job,'complete')
             # Queue the entire validated document; source settings remain the
             # previous complete configuration until the engine accepts it.
@@ -403,7 +410,10 @@ class Manager:
             job.update(phase='prepared',before=before,backend_before=copy.deepcopy(configured),
                        stream_files=self._tvlist_files(merged['streams']),
                        playlist_files=playlist_plan(self.root,job['document'],merged))
-            if 'assets' in job['document']:job['assets_plan']=prepare_assets(DATA,job['document']['assets'])
+            # Accept pre-R58 queued journals which still contain the original
+            # bundle, then compact them before writing the prepared phase.
+            if 'assets' in job['document']:
+                job['assets_plan']=prepare_assets(DATA,job['document'].pop('assets'))
             atomic(self.tvlist_path,job);prepared=True
             self._tvlist_result(job,'applying');self._publish('sources',True,'Applying imported Local Channels sources.',40)
             playlist_files(self.root,job['playlist_files'])
