@@ -130,7 +130,7 @@ def query(probe=True):
     return outputs(result.stdout)
 
 
-def hdmi_audio_commands(text):
+def hdmi_audio_commands(text, *, refresh=False):
     """Enable audio only on connected external digital outputs that support it."""
     commands=[]
     output=None
@@ -149,7 +149,7 @@ def hdmi_audio_commands(text):
         supported=re.match(r'^\s+supported:\s*(.*)$',line)
         if audio is not None and supported:
             values=re.split(r'[,\s]+',supported[1].strip())
-            if audio!='on' and 'on' in values:
+            if (audio!='on' or refresh) and 'on' in values:
                 commands.append(['xrandr','--output',output,'--set','audio','on'])
             audio=None
         elif re.match(r'^\s+\S[^:]*:',line):
@@ -157,12 +157,60 @@ def hdmi_audio_commands(text):
     return commands
 
 
-def enable_hdmi_audio():
+_audio_link_attempts={}
+
+
+def missing_audio_eld(root=Path('/proc/asound')):
+    """False for any working audio handshake; unknown devices are left alone."""
+    paths=list(root.glob('card*/eld*'))
+    if not paths or len(paths)>128:return False
+    for path in paths:
+        try:lines=path.read_text().splitlines()
+        except OSError:return False
+        if any(line.startswith('eld_valid') and line.split()[-1:] == ['1'] for line in lines):return False
+    return True
+
+
+def display_has_audio(output, root=Path('/sys/class/drm')):
+    """Require the connected display's own valid CEA audio capability."""
+    name=re.sub(r'^HDMI-', 'HDMI-A-', output)
+    candidates=list(root.glob('card*-'+name))
+    if len(candidates)!=1:return False
+    try:
+        folder=candidates[0]
+        if folder.joinpath('status').read_text().strip()!='connected':return False
+        raw=folder.joinpath('edid').read_bytes()
+    except OSError:return False
+    if len(raw)<128 or len(raw)>4096 or raw[:8]!=b'\x00\xff\xff\xff\xff\xff\xff\x00':return False
+    for offset in range(128,min(len(raw),128*(1+raw[126])),128):
+        block=raw[offset:offset+128]
+        if len(block)!=128 or sum(block)%256 or block[0]!=2:continue
+        if block[3]&0x40:return True  # CEA basic audio.
+        end=block[2] or 4;at=4
+        while at<min(end,127):
+            count=block[at]&31
+            if at+1+count>min(end,127):break
+            if block[at]>>5==1 and count>=3:return True
+            at+=1+count
+    return False
+
+
+def enable_hdmi_audio(*, recover_missing_eld=False):
     """Repair auto/EDID audio-link selection without toggling a working link."""
     try:
         result=subprocess.run(['xrandr','--current','--prop'],check=True,capture_output=True,text=True,timeout=5)
         for command in hdmi_audio_commands(result.stdout):
             subprocess.run(command,check=True,capture_output=True,timeout=5)
+        if recover_missing_eld and missing_audio_eld():
+            for command in hdmi_audio_commands(result.stdout,refresh=True):
+                output=command[2];now=time.monotonic()
+                if now-_audio_link_attempts.get(output,-120)<60 or not display_has_audio(output):continue
+                _audio_link_attempts[output]=now
+                try:
+                    subprocess.run([*command[:-1],'off'],check=True,capture_output=True,timeout=5)
+                finally:
+                    # Restore audio even if the driver rejected the first step.
+                    subprocess.run(command,check=True,capture_output=True,timeout=5)
     except (OSError,ValueError,subprocess.SubprocessError):
         # No X session (or a connector without this property) must not prevent
         # Pulse/PipeWire from selecting an already available audio sink.

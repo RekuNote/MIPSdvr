@@ -17,7 +17,10 @@ from media_av import av
 
 MESSAGE=struct.Struct('>4I')
 STATUS=struct.Struct('>16I')
-PLANE=struct.Struct('>4s15I2Q')
+STATUS_V2=struct.Struct('>20I')
+# Same 80-byte layout; Nexus destination x/y are signed, including while a
+# window moves partly off-screen. Width/height and all counters stay unsigned.
+PLANE=struct.Struct('>4s6I2i7I2Q')
 PLANE_OFFSET=128
 PLANE_SIZE=PLANE_OFFSET+3840*2160*4  # 4K Support (Experimental); see uhd.py
 MAGIC=0x4f544e44 # OTND
@@ -68,6 +71,15 @@ class Input(io.RawIOBase):
             if len(part)>size:self.parts.appendleft(part[size:])
             self.size-=len(result);self.native_offset=(self.native_offset+len(result))%188
             self.condition.notify_all();return result
+    def read_preroll(self,size,deadline):
+        # Only the optional startup probe has a deadline. Ordinary decoder
+        # reads keep their existing blocking/EOF and FIFO accounting.
+        with self.condition:
+            while not self.parts and not (self.headers and self.native_offset==0) and not self.ended:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:return None
+                self.condition.wait(min(.1,remaining))
+            return self.read(size)
     def program_header(self,data):
         # Decoder configuration is not compressed data consumed from Nexus.
         # Keep these bytes outside the native FIFO credit/played accounting.
@@ -117,13 +129,14 @@ class Plane:
         # None preserves legacy STOP behavior until the adapter explicitly
         # reports the original Nexus window attachment state.
         self.attached_mask=None
+        self.window_events=deque(maxlen=16)
         self.channel_change_mode=None
         self.write_header()
     def write_header(self):
         self.memory[:PLANE.size]=PLANE.pack(b'OTVP',1,self.sequence,self.width,self.height,
             self.width*4,int(self.visible),*self.rect,*self.fps,*self.sar,self.frames,
             self.pts,time.monotonic_ns())
-        struct.pack_into('>4I',self.memory,PLANE.size,*(self.preview_rect or (0,0,0,0)))
+        struct.pack_into('>2i2I',self.memory,PLANE.size,*(self.preview_rect or (0,0,0,0)))
         struct.pack_into('>2I',self.memory,PLANE.size+16,*self.output_size)
         if self.network and not self.sequence&1:
             self.network.publish({'pixels':self.network_pixels if self.visible else b'',
@@ -151,7 +164,10 @@ class Plane:
                     preview=(x,y,w,h)
                 if self.rect==(x,y,w,h) and preview==self.preview_rect:return
                 self.preview_rect=preview
-                self.rect=(x,y,w,h);self.sequence+=2;self.write_header()
+                self.rect=(x,y,w,h)
+                self.window_events.append({'event':'window','monotonic':time.monotonic(),
+                    'rect':self.rect,'output_size':self.output_size,'preview_rect':self.preview_rect})
+                self.sequence+=2;self.write_header()
             print(f'OPENTE3_VIDEO_WINDOW x={x} y={y} width={w} height={h}',flush=True)
     def window_inputs(self,data):
         if len(data)!=4:raise ValueError('Invalid Nexus window inputs')
@@ -159,6 +175,7 @@ class Plane:
         if mask&~3:raise ValueError('Invalid Nexus window input mask')
         with self.lock:
             self.attached_mask=mask
+            self.window_events.append({'event':'inputs','monotonic':time.monotonic(),'mask':mask})
             # Reattachment alone must not resurrect an old detached picture.
             # A subsequent decoded publish supplies the next visible frame.
             if not mask:self.visible=False
@@ -230,6 +247,20 @@ class Plane:
             return STATUS.pack(0x4f545653,1,flags,self.width,self.height,*self.fps,
                 self.pts>>32,self.pts&0xffffffff,self.frames,owner.input.size if owner else 0,
                 self.audio_pts>>32,self.audio_pts&0xffffffff,owner.token if owner else 0,self.error,aspect)
+    def status_v2(self,token,generation,fence):
+        with self.lock:
+            owner=self.owner
+            words=list(STATUS.unpack(self.status()));words[1]=2
+            current=bool(owner and owner.token==token and generation and
+                         getattr(owner,'generation',0)==generation)
+            # The last copied hardware picture may predate this Start. It is
+            # not this input's first-picture/clock witness, even on one token.
+            if not current:
+                words[2]=0;words[7:14]=[0]*7
+            elif not owner.presented_frames:
+                words[2]&=~(2|8);words[7:10]=[0]*3
+            return STATUS_V2.pack(*words,getattr(owner,'generation',0) if current else 0,
+                                  token,generation,fence)
     def close(self):self.memory.close();self.file.close()
 
 
@@ -558,7 +589,13 @@ class Pump:
                            and time.monotonic()<deadline):
                         source.condition.wait(.025)
             if epoch!=self.decode_epoch:return
-            with av.open(source,format='mpegts',mode='r',buffer_size=32768,
+            input_source=source;preroll_target=None
+            if NATIVE_DVR and self.video_codec==5:
+                from native_video_preroll import prime_source,before_target,NAME
+                input_source,preroll_target,outcome=prime_source(source,self.video_pid,self.plane.diagnostics.parent/NAME)
+                self.metrics['native_preroll']=outcome
+                self.metrics['native_preroll_target_pts90k']=preroll_target
+            with av.open(input_source,format='mpegts',mode='r',buffer_size=32768,
                          options={'probesize':'32768','analyzeduration':'500000'}) as container:
                 streams=[s for s in container.streams if s.type in ('video','audio')]
                 video=next((s for s in streams if s.type=='video' and s.id==self.video_pid),None)
@@ -602,6 +639,11 @@ class Pump:
                         continue
                     for frame in decoded:
                         if epoch!=self.decode_epoch:break
+                        if preroll_target is not None:
+                            if before_target(frame.pts,frame.time_base,preroll_target):
+                                name='native_preroll_video_frames' if isinstance(frame,av.VideoFrame) else 'native_preroll_audio_frames'
+                                self.metrics[name]=self.metrics.get(name,0)+1
+                                continue
                         if isinstance(frame,av.VideoFrame):
                             self.metrics['video_frames']+=1
                             self.metrics['video_frame_time']=frame.time
@@ -925,6 +967,8 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
             while True:
                 data,peer=udp.recvfrom(64)
                 if data==b'OTVQ\0\0\0\1':udp.sendto(plane.status(),peer)
+                elif len(data)==20 and data[:8]==b'OTVQ\0\0\0\2':
+                    udp.sendto(plane.status_v2(*struct.unpack('>3I',data[8:])),peer)
     threading.Thread(target=status,name='Nexus status',daemon=True).start()
     def diagnostics():
         while True:
@@ -932,8 +976,10 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
                 owner=plane.owner
                 row={'observed_at':time.monotonic(),'published_video_frames':plane.frames,
                      'window_input_mask':plane.attached_mask,'channel_change_mode':plane.channel_change_mode,
+                     'video_rect':plane.rect,'preview_rect':plane.preview_rect,'output_size':plane.output_size,
+                     'plane_sequence':plane.sequence,'window_events':list(plane.window_events),
                      'published_video_pts90k':plane.pts,'audio_pts90k':plane.audio_pts,'visible':plane.visible,
-                     'owner':owner.token if owner else None}
+                     'owner':owner.token if owner else None,'owner_generation':getattr(owner,'generation',None)}
                 samples=list(plane.presentation_samples)
                 if len(samples)>2 and samples[-1][0]>samples[0][0]:
                     gaps=sorted((b[0]-a[0])*1000 for a,b in zip(samples,samples[1:]))
@@ -948,7 +994,7 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
                     'decoder':dict(owner.metrics),'transport':owner.transport.snapshot(),
                     'video_presentation_queue':owner.video_presenter.snapshot()})
             with lock:
-                row['inputs']=[{'token':pump.token,'received_ts_bytes':pump.received,
+                row['inputs']=[{'token':pump.token,'generation':getattr(pump,'generation',None),'received_ts_bytes':pump.received,
                     'buffered_ts_bytes':pump.input.size,'video_enabled':pump.video_enabled,
                     'paused':pump.paused,'presented_frames':pump.presented_frames,
                     'decoder':dict(pump.metrics),'video_presentation_queue':pump.video_presenter.snapshot()} for pump in pumps.values()]

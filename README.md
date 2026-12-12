@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 59**
+**Latest public release: 0.1.5 · Release 60**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software, a local channel service or your Jellyfin servers for television, guide data and media.
 
@@ -56,7 +56,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 59 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
+Use MCT build 60 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
 
 Build 57 also fixes the USB selector display and checks refreshed partition metadata and drive letters before copying installation files.
 
@@ -96,6 +96,8 @@ Build 56 adds configurable torrent search and downloads in the original menus an
 Build 57 adds independent **Wine Red / Blue** theme and **Home & Live (UK) / TiVo Central (US)** layout preferences, using the original menus, fonts and navigation. The UK Home layout includes separate Catch Up views. Finished torrent downloads refresh into native My Shows automatically, with Resume and Info, improved channel-logo fit and corrected YouTube registration and TiVo-button return to Home. Local Channels gains portable **.TVLIST** import/export, and Desktop **0.2.4** adds **Run in Tray** and **Start on Boot** settings. Search prioritizes title relevance and handles delayed results, series bookmarks retain their native confirmation, and initial Live TV selection uses the lowest visible displayed channel number.
 
 Build 59 fixes large **.TVLIST** imports with channel artwork by keeping the artwork rollback plan only once in the import journal. Desktop **0.2.6** reports a safe, useful import error when the DVR rejects a list. This recovery release restores the complete graphics/transport adapter and fixes fresh-install database initialization and a startup connection race. Releases 57 and 58 have been withdrawn; recreate their installer USBs with the current MCT. Genuine SD screens retain their native SD canvas.
+
+Build 60 repairs stale WiFi update offers and keeps native Home/My Shows navigation intact while an update is downloading. It corrects native service message fragmentation and startup permissions on older installations, rejects stale decoder status during fullscreen/miniplayer handoffs, and supplies genuine programme identities for native fullscreen thumbs ratings. HDMI audio can recover a lost audio handshake with a connected TV without changing its video mode or volume. Wine Red uses the original regional white outline rating icons from your VHD; Blue retains its existing icons. Desktop remains **0.2.6**.
 
 ### USB partition mode
 
@@ -351,7 +353,7 @@ The current programme and active recordings can appear together. Idle, offline, 
 
 ## Validation and known limits
 
-This is a user-test release. The current installer is build 59. The following observations describe their measured scope:
+This is a user-test release. The current installer is build 60. The following observations describe their measured scope:
 
 | Check | Result |
 | --- | --- |
@@ -374,7 +376,7 @@ A configured frame-rate target, decoded-frame count and physical display refresh
 These are planned work, not features included in this release. There is no fixed delivery date.
 
 - Broader Plex and Emby compatibility beyond the initial experimental video-library adapters.
-- Android TV app integration remains planned and is not included in Release 59.
+- Android TV app integration remains planned and is not included in Release 60.
 - Smoother first-speed rewind and faster recovery after seeking.
 - More consistent artwork and programme details across Guide exploration, downloads and My Shows, plus clearer availability and bookmark labels.
 - Further torrent settings and download-management polish, whole-show and season downloads, and more consistent native Settings navigation.

@@ -560,7 +560,14 @@ class Monitor:
                         Installer(self.report).run(*verified)
                 else:Installer(self.report).run(*candidate)
             except Exception as error:
-                message=('Update failed and automatic recovery could not finish. Use the installer USB to recover.'
+                from online_updates import OfferChanged,OfferUnavailable
+                if isinstance(error,OfferChanged):
+                    self.online.remember(error.release,error.etag)
+                    message='The available WiFi update changed. Reopen WiFi Update to review the current release.'
+                elif isinstance(error,OfferUnavailable):
+                    self.online.invalidate()
+                    message='That WiFi update is no longer available. Checking for the current release.'
+                else:message=('Update failed and automatic recovery could not finish. Use the installer USB to recover.'
                          if isinstance(error,RollbackIncomplete) else
                          'Update failed. Your previous OpenTiVo installation has been kept.')
                 self.report('failed',0,message)

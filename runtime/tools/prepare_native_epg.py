@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import uuid
+import re
 from jellyfin_source import configured_source
 from jellyfin_guide import allocate_numbers
 from prepare_epg_probe import text
@@ -28,9 +29,23 @@ def movie_year(item):
 
 def series_identity(item,provider):
     """A series survives EPG airing-ID changes and stays within its provider."""
-    if item.get('IsMovie'):return None
-    raw_title=item.get('SeriesName') or item['Name']
-    identity=('id:'+str(item['SeriesId'])) if item.get('SeriesId') else 'title:'+' '.join(raw_title.split()).casefold()
+    if item.get('IsMovie'):
+        # The original banner rates Program.Series even for movies. A movie
+        # gets its own non-episodic native Series, preserving Program identity,
+        # ShowType, movie year and genres. Prefer a stable movie-provider ID;
+        # absent one, retain the exact source programme UUID rather than
+        # sharing the rating of another same-title film or a channel bucket.
+        raw_title=item['Name']
+        ids=item.get('ProviderIds') or {}
+        imdb=str(ids.get('Imdb') or '').strip().lower() if isinstance(ids,dict) else ''
+        tmdb=str(ids.get('Tmdb') or '').strip() if isinstance(ids,dict) else ''
+        if re.fullmatch(r'tt[0-9]{4,12}',imdb):identity='imdb:'+imdb
+        elif re.fullmatch(r'[1-9][0-9]{0,11}',tmdb):identity='tmdb:'+tmdb
+        else:identity='program:'+uuid.UUID(item['Id']).hex
+        identity='movie:'+identity
+    else:
+        raw_title=item.get('SeriesName') or item['Name']
+        identity=('id:'+str(item['SeriesId'])) if item.get('SeriesId') else 'title:'+' '.join(raw_title.split()).casefold()
     title=programme_title(raw_title)
     key=uuid.uuid5(uuid.NAMESPACE_URL,'OpenTE3/Jellyfin/Series/'+provider+'/'+identity).hex
     # Original TvProgramFormatUtil::IndexTitle (0x23d0660) moves English
@@ -114,7 +129,7 @@ proc importStation {identity major minor callsign programmes} {
     dbobj $series set TmsId TS$seriesId
     dbobj $series set Title $seriesTitle
     dbobj $series set ShortTitle $seriesTitle
-    dbobj $series set Episodic 1
+    dbobj $series set Episodic $isEpisode
     dbobj $series set GuideSource 0
     set seriesGenres [opente3MergeSeriesGenres $series $genreLabels]
     dbobj $program set Series $series
@@ -192,7 +207,7 @@ proc importStation {identity major minor callsign programmes} {
     # UPDATE preserves native thumbs and avoids ClobberSeries' DELETE trigger
     # when a guide refresh encounters an existing OnePass series.
     pg eval {INSERT OR IGNORE INTO series (seriesId,nThumbs) VALUES($seriesId,0)}
-    pg eval {UPDATE series SET title=$seriesTitle,indexedTitle=$indexedTitle,episodic=1,shortTitle=$seriesTitle,serverId=$seriesId,objectVersion=1 WHERE seriesId=$seriesId}
+    pg eval {UPDATE series SET title=$seriesTitle,indexedTitle=$indexedTitle,episodic=$isEpisode,shortTitle=$seriesTitle,serverId=$seriesId,objectVersion=1 WHERE seriesId=$seriesId}
     opente3ProjectGenres series $seriesId $seriesGenres
    }
    if {![info exists programs($programId)]} {

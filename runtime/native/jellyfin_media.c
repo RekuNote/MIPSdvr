@@ -1106,12 +1106,19 @@ __attribute__((constructor)) static void install_jellyfin_recordings(void)
 }
 
 static int (*original_vod_ready)(void*,unsigned char);
+#include "vod_rating.h"
 /* Preserve each original key handler, including the recorded-player route
  * used by typed Mind playback. Only a current VOD generation records input. */
 #define AUTOPLAY_KEY(name,address) static int name(void *self,void *key) { \
     autoplay_user_input();return ((int(*)(void*,void*))(uintptr_t)(address))(self,key); }
-AUTOPLAY_KEY(autoplay_vod_key,0xe6935c)
-AUTOPLAY_KEY(autoplay_vod_key_thunk,0xe6933c)
+static int autoplay_vod_key(void *self,void *key) {
+    autoplay_user_input();vod_rating_before_key(self,key);
+    return ((int(*)(void*,void*))(uintptr_t)0xe6935c)(self,key);
+}
+static int autoplay_vod_key_thunk(void *self,void *key) {
+    autoplay_user_input();vod_rating_before_key((uint8_t*)self-32,key);
+    return ((int(*)(void*,void*))(uintptr_t)0xe6933c)(self,key);
+}
 AUTOPLAY_KEY(autoplay_recording_key,0x1549154)
 AUTOPLAY_KEY(autoplay_recording_key_thunk,0x1549134)
 AUTOPLAY_KEY(autoplay_recording_hd_key,0x110bf5c)
@@ -1141,6 +1148,7 @@ static void prepare_jellyfin_vod_showing(void *screen)
             free(bytes);
             if(!status && value && kind(value)==0x299b4){
                 *(void**)((uint8_t*)screen+808)=value;
+                vod_rating_bind(screen,value,identity);
                 fprintf(stderr,"OPENTE3_VOD_SHOWING_FROM_PROVIDER\n");return;
             }
             if(value)release(value);
@@ -1163,6 +1171,7 @@ static void prepare_jellyfin_vod_showing(void *screen)
     if(arguments[48])memcpy((uint8_t*)showing+40,arguments+56,8);
     *(void**)((uint8_t*)showing+72)=program;
     *(void**)((uint8_t*)screen+808)=showing;
+    vod_rating_bind(screen,showing,identity);
     if(arguments[64])assign((uint8_t*)screen+812,arguments+68);
     fprintf(stderr,"OPENTE3_VOD_SHOWING_FROM_NATIVE_ARGUMENTS\n");
 }

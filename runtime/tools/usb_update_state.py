@@ -34,6 +34,11 @@ def available(state=None):
     return state.get('available') if not active(state) else None
 
 
+def display_version(candidate):
+    sequence=candidate.get('release_sequence')
+    return str(candidate['version'])+(f' (R{sequence})' if type(sequence) is int and sequence>0 else '')
+
+
 def gold_star():
     candidate=available()
     if not candidate:
@@ -45,7 +50,7 @@ def gold_star():
         return [{'type':'uiElement','uiElementId':'tivo:ue.2147482990','displayName':asked[1],'displayRank':0,
             'displayArea':'tivoCentralGoldStar','buttonType':'simpleRotatingAd','action':{'type':'mixUiAction','mixId':UPDATE_MIX}}]
     return [{'type':'uiElement','uiElementId':'tivo:ue.2147482990',
-        'displayName':('WiFi' if candidate.get('source')=='wifi' else 'USB')+' Update: OpenTiVo '+candidate['version'],'displayRank':0,
+        'displayName':('WiFi' if candidate.get('source')=='wifi' else 'USB')+' Update: OpenTiVo '+display_version(candidate),'displayRank':0,
         'displayArea':'tivoCentralGoldStar','buttonType':'simpleRotatingAd',
         'action':{'type':'mixUiAction','mixId':UPDATE_MIX}}]
 
@@ -76,7 +81,7 @@ def decide_room(data,nonce,allow):
 
 def prepare_confirmation(data):
     """Prepare a short-lived native prompt, never an update request."""
-    candidate=available()
+    state=read();candidate=available(state)
     if not candidate:return prepare_room(data)
     if support_installing():return False
     identity=candidate.get('release_id','')
@@ -88,6 +93,7 @@ def prepare_confirmation(data):
              'on a separate Jellyfin server normally continue.')
     wifi=candidate.get('source')=='wifi'
     if wifi:message='The update will download over your network connection and be verified before installation. '+message
+    if state.get('phase')=='failed' and isinstance(state.get('message'),str):message=state['message'][:260]+' '+message
     folder=Path(data)/'system-info';folder.mkdir(parents=True,exist_ok=True)
     with _confirmation_lock:
         pending=Path(data)/'usb-update-confirmation.json'
@@ -95,7 +101,7 @@ def prepare_confirmation(data):
         temporary.write_text(json.dumps({'release_id':identity,'nonce':nonce,'expires':time.time()+300}))
         temporary.chmod(0o600);temporary.replace(pending)
         prompt=folder/'update-confirmation.tsv';temporary=prompt.with_suffix('.new')
-        title=('WiFi update OpenTiVo ' if wifi else 'Update OpenTiVo ')+str(candidate['version'])+'?'
+        title=('WiFi update OpenTiVo ' if wifi else 'Update OpenTiVo ')+display_version(candidate)+'?'
         lines=(nonce,title,message,'Install using WiFi','Cancel') if wifi else (nonce,title,message)
         temporary.write_text('\n'.join(lines)+'\n',encoding='utf-8')
         temporary.replace(prompt)

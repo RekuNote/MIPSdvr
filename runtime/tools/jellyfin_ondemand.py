@@ -812,7 +812,7 @@ class OnDemand:
             return position if type(position) is int and 0<position<=0x7fffffff and position<seconds*1000 else 0
         return position
 
-    def publish_asset(self,number,item):
+    def publish_asset(self,number,item,*,rating_wait=.75):
         # Only already-resolved, permitted movies/episodes cross into the virtual
         # board's native transport adapter. IDs and duration contain no token.
         import json,os
@@ -850,12 +850,15 @@ class OnDemand:
                      'vProgramGenre','vGuestStar','vHost','vProducer','vWriter')}}
         if episode:program['episodeTitle']=episode_title(item)
         elif item.get('ProductionYear'):program['movieYear']=int(item['ProductionYear'])
+        from native_rating_client import enrich_program
+        program=enrich_program(program,item,root,session,wait=rating_wait)
         showing={'.type':'TvDbShowing','objectName':'','program':program,
                  'time':{'.type':'TvBusDateTime','nanoseconds':int(time.time())*1_000_000_000},
                  'duration':{'.type':'TvBusDuration','nanoseconds':values[number][1]*1_000_000_000}}
         folder=directory/'opente3-jellyfin-vod';folder.mkdir(exist_ok=True)
-        target=folder/(values[number][0]+'.idl');temporary=target.with_suffix('.tmp')
-        temporary.write_bytes(codec.encode(showing));temporary.chmod(0o644);temporary.replace(target)
+        target=folder/(values[number][0]+'.idl')
+        from native_rating_delivery import publish_showing
+        publish_showing(root,session,item,target,showing,codec,allow_pending=rating_wait is not None)
 
     def asset(self,number):
         self.ensure_item(number);item=self.items[number]
@@ -1132,6 +1135,17 @@ class OnDemand:
                     if offset == 0: numbers.append(parent)
                 if len(numbers) >= count: break
         contents = [self.content(n) for n in numbers]
+        # Only an explicit resolved leaf detail gets native identity prefetch.
+        # Search/grid and series episode pages must not provision a catalogue.
+        if len(numbers)==1 and request.get('format')!='idSequence':
+            explicit=request.get('contentId')
+            collections=request.get('collectionId')
+            if isinstance(explicit,str):explicit=[explicit]
+            if isinstance(collections,str):collections=[collections]
+            movie_detail=(collections and len(collections)==1 and self.items[numbers[0]].get('Type')=='Movie')
+            if explicit and len(explicit)==1 or movie_detail:
+                from native_rating_client import prefetch_program
+                prefetch_program(self.items[numbers[0]])
         bounds=dict(isTop=offset==0,isBottom=offset+len(numbers)>=total and not pending)
         if request.get('format') == 'idSequence':
             return dict(type='idSequence', objectIdAndType=[str((320 << 32) | n) for n in numbers],

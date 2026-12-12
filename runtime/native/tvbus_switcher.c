@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include "tvbus_sessions.h"
 #include "tvbus_guide_policy.h"
+#include "tvbus_fragment.h"
 
 enum {
     max_clients = 64,
@@ -80,7 +81,7 @@ static void disconnect(unsigned int slot)
     }
 }
 
-static void send_record(unsigned int slot, const void *data, size_t length)
+static int send_raw(unsigned int slot, const void *data, size_t length)
 {
     const uint8_t *bytes = data;
     while (length) {
@@ -89,11 +90,23 @@ static void send_record(unsigned int slot, const void *data, size_t length)
             continue;
         if (sent <= 0) {
             disconnect(slot);
-            return;
+            return 0;
         }
         bytes += sent;
         length -= sent;
     }
+    return 1;
+}
+
+static int send_fragment(void *context,const uint8_t *data,size_t length)
+{
+    return send_raw((unsigned int)(uintptr_t)context,data,length);
+}
+
+static void send_record(unsigned int slot, const void *data, size_t length)
+{
+    if(!tvbus_emit_records(data,length,send_fragment,(void*)(uintptr_t)slot) && sockets[slot].fd>=0)
+        disconnect(slot);
 }
 
 static unsigned int registered_service(uint32_t serial, uint32_t protocol)
@@ -334,7 +347,7 @@ static void read_client(unsigned int slot)
             }
             client->serial = next_serial++;
             const uint32_t reply[8] = {client->serial};
-            send_record(slot, reply, sizeof(reply));
+            send_raw(slot, reply, sizeof(reply)); /* Initial handshake is not a bus record. */
             consumed = greeting_size;
         } else {
             const uint32_t payload = read_word(client->input + 12);

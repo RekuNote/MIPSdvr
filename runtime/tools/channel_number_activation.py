@@ -22,7 +22,10 @@ GUEST_TABLE = '/etc/opente3-channel-numbers.tsv'
 # Release-tested boundary implementation. User-specific receipts remain
 # supported for development builds, but ordinary installations of this exact
 # adapter use its own fresh-session UUID/native-ID cross-checks.
-SUPPORTED_ADAPTERS = frozenset(('b462901a2f959aceef6e8636a6cc0b465d35546bbc0abe54a9d06923d4c71374',))
+SUPPORTED_ADAPTERS = frozenset((
+    'b462901a2f959aceef6e8636a6cc0b465d35546bbc0abe54a9d06923d4c71374',
+    '4e3714b6e3ac5beb792d059a2223062612fce75a565be3f75ea5fbb8435ab0a2',
+))
 
 
 def receipt_path(data):

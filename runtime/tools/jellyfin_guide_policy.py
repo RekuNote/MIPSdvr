@@ -37,8 +37,14 @@ def atomic_policy(path,body):
 # catalogue. Without it, entering Showcases opens the inactive-service modal
 # instead of the original catalogue/empty view. Remote app provisioning and
 # provider availability remain separate from this local UI capability.
-CONTROLS={112:'FGridGuideFeature',116:'FGuideOptionsFeature',
-          510:'FShowcasesAllowed',513:'FGuideAllowed',522:'FTrickPlayAllowed',1502:'FChannelBannerNormal',
+# 514 FThumbRatingAllowed (original control table 0x2d3368c) gates the
+# firmware's own TvBannerBaseWidget::OnThumbs (0x15626d4). Its native remote
+# handler (0x155e9e4) already routes THUMBSUP/DOWN with the banner hidden.
+# 115 FThumbRatingFeature is its original feature control at 0x2d33698.
+# Grant the local rating capability with the other checked local-service
+# controls; native +/-1..3 adjustment, feedback and database writes stay original.
+CONTROLS={112:'FGridGuideFeature',115:'FThumbRatingFeature',116:'FGuideOptionsFeature',
+          510:'FShowcasesAllowed',513:'FGuideAllowed',514:'FThumbRatingAllowed',522:'FTrickPlayAllowed',1502:'FChannelBannerNormal',
           1504:'FHideInactiveServiceWarning'}
 
 # Integer controls stay empty. Adding 4500 (service message level) with this

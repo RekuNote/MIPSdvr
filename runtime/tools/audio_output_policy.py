@@ -401,7 +401,7 @@ def start():
 
 def repair_link():
     from display_policy import enable_hdmi_audio
-    enable_hdmi_audio()
+    enable_hdmi_audio(recover_missing_eld=True)
 
 
 def steady_buffer():

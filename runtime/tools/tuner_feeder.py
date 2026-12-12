@@ -15,6 +15,7 @@ import json,os,queue,socket,sys,threading,time
 from pathlib import Path
 from tuner_failure_diagnostics import FailureStats
 from tuner_clock import ClockStats,TuneEpoch
+from native_video_preroll import History,Server,NAME
 
 PORT=11430
 TUNERS=4
@@ -55,6 +56,7 @@ class Tuner:
         self.client_overflows=0;self.retunes=0;self.bytes_received=0;self.clock=ClockStats();self.failures=FailureStats()
         self.owner=None;self.owner_worker=None;self.owner_wake=threading.Event();self.owner_shutdown=threading.Event()
         self.epoch=None
+        self.video_history=History()
 
     def attach(self,connection):
         output=queue.Queue(maxsize=(CLIENT_BYTES+CHUNK-1)//CHUNK)
@@ -152,6 +154,7 @@ class Tuner:
                     publish=self.owner is owner and not owner.cancel.is_set() and owner.epoch is self.epoch
                     if publish:
                         self.stream=stream;self.identity=owner.identity;self.source=source
+                        self.video_history.reset(owner.epoch)
                         self.clock.begin_stream(owner.timestamp_offset)
                         owner.ready.set()
                 if publish:
@@ -215,6 +218,7 @@ class Tuner:
     def broadcast(self,chunk):
         """Called with the tuner lock; one slow client cannot damage another."""
         self.bytes_received+=len(chunk);self.clock.feed(chunk)
+        self.video_history.feed(chunk)
         for output in list(self.clients):
             try:output.put_nowait(chunk)
             except queue.Full:
@@ -225,6 +229,7 @@ class Tuner:
                 print(f'OPENTE3_TUNER_CLIENT_OVERFLOW tuner={self.index}',flush=True)
 
     def _detach_locked(self,retune=False):
+        self.video_history.reset()
         stream,self.stream=self.stream,None
         owner,self.owner=self.owner,None
         if owner is not None:
@@ -298,6 +303,11 @@ def main():
     from jellyfin_source import configured_source
     source=configured_source('api')
     tuners=[Tuner(i,source,'/usr/bin/ffmpeg') for i in range(TUNERS)]
+    from linux_host import runtime_account
+    try:preroll=Server(data()/NAME,[t.video_history for t in tuners],runtime_account().pw_uid)
+    except (OSError,ValueError):
+        preroll=None
+        print('OPENTE3_NATIVE_PREROLL_UNAVAILABLE',flush=True)
     for tuner in tuners:threading.Thread(target=serve,args=(tuner,),daemon=True).start()
     print('OPENTE3_TUNER_FEEDER_READY',flush=True)
     while True:

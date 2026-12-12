@@ -3,7 +3,8 @@ import mmap
 import struct
 from pathlib import Path
 
-HEADER=struct.Struct('>4s15I2Q')
+# Preserve the wire offsets while decoding Nexus destination origins as signed.
+HEADER=struct.Struct('>4s6I2i7I2Q')
 OFFSET=128
 
 class VideoPlane:
@@ -19,7 +20,7 @@ class VideoPlane:
             if h[0]!=b'OTVP' or h[1]!=1 or h[2]&1 or h[2]==self.sequence:return None
             width,height,pitch=h[3:6]
             if not 0<=width<=3840 or not 0<=height<=2160 or pitch!=width*4:return None
-            preview=struct.unpack_from('>4I',self.memory,HEADER.size)
+            preview=struct.unpack_from('>2i2I',self.memory,HEADER.size)
             pixels=bytes(self.memory[OFFSET:OFFSET+pitch*height]) if h[6] else b''
             if head!=self.memory[:HEADER.size]:continue
             self.sequence=h[2]

@@ -6,7 +6,10 @@
 #define OPENTE3_NEXUS_DECODE_H
 #include <netinet/tcp.h>
 
-static uint32_t decoded_status[16];
+#include "nexus_status.h"
+static uint32_t decoder_status_words[16];
+static struct Opente3StatusLease decoder_status_lease;
+static pthread_mutex_t decoder_status_lock=PTHREAD_MUTEX_INITIALIZER;
 static int decoder_status_fd=-1,decoder_control_fd=-1;
 static pthread_mutex_t decoder_control_lock=PTHREAD_MUTEX_INITIALIZER;
 static double decoder_status_at;
@@ -63,6 +66,13 @@ static int decoder_write(int fd,const void *data,size_t size)
 }
 static uint32_t decoder_token(struct Playpump *pump)
 {return ((uint32_t)getpid()<<8)|(uint32_t)(pump-playpumps+1);}
+static void decoder_status_bind(struct Playpump *pump)
+{
+ pthread_mutex_lock(&decoder_status_lock);
+ opente3_status_bind(&decoder_status_lease,pump?decoder_token(pump):0,pump?pump->decoder_generation:0);
+ memset(decoder_status_words,0,sizeof decoder_status_words);decoder_status_at=0;
+ pthread_mutex_unlock(&decoder_status_lock);
+}
 static int decoder_packet(int fd,uint32_t op,uint32_t token,const void *data,unsigned size)
 {
  uint32_t header[]={htonl(0x4f544e44),htonl(op),htonl(token),htonl(size)};
@@ -109,7 +119,10 @@ static int decoder_send(struct Playpump *pump,unsigned op,const void *data,unsig
     host FIFO. Pump Stop/Start must use the authenticated control connection
     too; sending either behind DATA prevents the reset that releases it. */
  if(op==4 || op==5 || op==7 || op==8 || op==9 || op==10 || op==11 || op==12 || op==14){
+  int restart_status=video_pump==pump && (op==7 || op==8 || op==9);
+  if(restart_status)decoder_status_bind(NULL);
   int result=decoder_control(pump,op,data,size);
+  if(restart_status && !result && op==8)decoder_status_bind(pump);
   if(result)fprintf(stderr,"OPENTE3_DECODER_TRANSPORT_FAILED token=%u op=%u result=%d\n",decoder_token(pump),op,result);
   return result;
  }
@@ -130,7 +143,7 @@ static void decoder_close(struct Playpump *pump)
  pthread_mutex_lock(&pump->transport_lock);
  if(pump->decoder_fd>=0){close(pump->decoder_fd);pump->decoder_fd=-1;}
  pthread_mutex_unlock(&pump->transport_lock);
- if(video_pump==pump)video_pump=NULL;
+ if(video_pump==pump){decoder_status_bind(NULL);video_pump=NULL;}
  for(unsigned i=0;i<2;i++)if(audio_pumps[i]==pump)audio_pumps[i]=NULL;
 }
 static void decoder_window(const void *settings,unsigned size)
@@ -176,24 +189,30 @@ static int decoder_queue(struct Playpump *pump,unsigned *queued,uint64_t *played
  pthread_mutex_unlock(&decoder_control_lock);
  return result;
 }
-static void decoder_poll_status(void)
+static void decoder_poll_status(uint32_t output[16])
 {
+ pthread_mutex_lock(&decoder_status_lock);
  if(decoder_status_fd<0){
   decoder_status_fd=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
-  if(decoder_status_fd<0)return;
+  if(decoder_status_fd<0)goto done;
   struct sockaddr_in host={.sin_family=AF_INET,.sin_port=htons(OPENTE3_DECODER_STATUS_PORT),.sin_addr.s_addr=htonl(0x0a000202)};
-  if(connect(decoder_status_fd,(struct sockaddr*)&host,sizeof host)){close(decoder_status_fd);decoder_status_fd=-1;return;}
+  if(connect(decoder_status_fd,(struct sockaddr*)&host,sizeof host)){close(decoder_status_fd);decoder_status_fd=-1;goto done;}
  }
- uint32_t reply[16];ssize_t got;
+ uint32_t reply[21];ssize_t got;
  while((got=recv(decoder_status_fd,reply,sizeof reply,MSG_DONTWAIT))>0){
-  if(got==sizeof reply && ntohl(reply[0])==0x4f545653 && ntohl(reply[1])==1)
-   for(unsigned i=0;i<16;i++)decoded_status[i]=ntohl(reply[i]);
+  if(got!=20*4)continue;
+  for(unsigned i=0;i<20;i++)reply[i]=ntohl(reply[i]);
+  opente3_status_accept(&decoder_status_lease,reply,20,decoder_status_words);
  }
  double now=pcm_now();
- if(now-decoder_status_at>=.02){
-  const uint32_t query[]={htonl(0x4f545651),htonl(1)};
+ if(decoder_status_lease.token && now-decoder_status_at>=.02){
+  const uint32_t query[]={htonl(0x4f545651),htonl(2),htonl(decoder_status_lease.token),
+    htonl(decoder_status_lease.generation),htonl(decoder_status_lease.fence)};
   send(decoder_status_fd,query,sizeof query,MSG_DONTWAIT);decoder_status_at=now;
  }
+done:
+ memcpy(output,decoder_status_words,sizeof decoder_status_words);
+ pthread_mutex_unlock(&decoder_status_lock);
 }
 static struct Playpump *decoder_pid(uintptr_t channel,unsigned *pid)
 {
@@ -214,7 +233,7 @@ static void *decoder_monitor_run(void *unused)
 {
  (void)unused;int notified=0,picture_notified=0;uint32_t previous[6]={0};
  while(!decoder_monitor_stop){
-  decoder_poll_status();
+  uint32_t decoded_status[16];decoder_poll_status(decoded_status);
   uint32_t current[]={decoded_status[13],decoded_status[3],decoded_status[4],
                       decoded_status[5],decoded_status[6],decoded_status[15]};
   if(video_pump && decoded_status[13]==decoder_token(video_pump) && (decoded_status[2]&8)
@@ -303,19 +322,24 @@ static int decoder_video_start(uintptr_t decoder,const uint32_t *settings)
  if(live)pump=opente3_live_decoder_acquire(settings[0],&pid,0);
  else opente3_live_decoder_release(0);
  if(!pump)return invalid_parameter;
+ decoder_status_bind(pump);
  uint32_t start[]={htonl(pid),htonl(settings[1])};
  if(decoder_send(pump,3,start,sizeof start,1)) {
+  decoder_status_bind(NULL);
   if(live){decoder_send(pump,4,NULL,0,0);opente3_live_decoder_release(0);}
   return unsupported;
  }
+ /* A UDP query can race the separate TCP Start acknowledgement. Advance
+    the fence again after acceptance so no pre-Start reply can survive it. */
+ decoder_status_bind(pump);
  memcpy(video_start_settings,settings,sizeof video_start_settings);video_pump=pump;
  /* HPK can set trick state before Start, while no pump owns the decoder. */
  if(decoder_trick(pump) || (live && opente3_live_decoder_started(0,pid,settings[1]))) {
+  decoder_status_bind(NULL);
   decoder_send(pump,4,NULL,0,0);video_pump=NULL;
   if(live)opente3_live_decoder_release(0);
   return unsupported;
  }
- memset(decoded_status,0,sizeof decoded_status);
  decoder_monitor_stop=0;
  if(!pthread_create(&decoder_monitor,NULL,decoder_monitor_run,NULL))decoder_monitor_active=1;
  fprintf(stderr,"OPENTE3_VIDEO_DECODER_STARTED pid=%u codec=%u\n",pid,settings[1]);
@@ -332,6 +356,7 @@ static void decoder_video_stop(uintptr_t decoder)
 {
  if(decoder==video_decoder_handle){
   decoder_monitor_end();
+  decoder_status_bind(NULL);
   if(video_pump){decoder_send(video_pump,4,NULL,0,0);video_pump=NULL;}
   opente3_live_decoder_release(0);
  }
@@ -347,7 +372,7 @@ int NEXUS_VideoDecoder_GetStatus(uintptr_t decoder,void *output)
  if(decoder!=video_decoder_handle || !output)return invalid_parameter;
  /* Original kernel 0x4b794 clears 148 bytes. PTS is a 45kHz counter at
     +56, PTS type +64 (3 = invalid); HPK 0x5f43c doubles it to 90kHz. */
- decoder_poll_status();memset(output,0,148);uint8_t *s=output;uint32_t *words=output;
+ uint32_t decoded_status[16];decoder_poll_status(decoded_status);memset(output,0,148);uint8_t *s=output;uint32_t *words=output;
  /* This handle identifies the single physical decoder shared by the native
     output lease. Its picture status belongs to the input actually decoding,
     even if another lease holder just configured an empty Playpump. */
@@ -360,7 +385,7 @@ int NEXUS_VideoDecoder_GetStatus(uintptr_t decoder,void *output)
 int NEXUS_VideoDecoder_GetStreamInformation(uintptr_t decoder,void *output)
 {
  if(decoder!=video_decoder_handle || !output)return invalid_parameter;
- decoder_poll_status();memset(output,0,68);
+ uint32_t decoded_status[16];decoder_poll_status(decoded_status);memset(output,0,68);
  if(!(decoded_status[2]&2))return unsupported;
  uint32_t *s=output;s[0]=decoded_status[3];s[1]=decoded_status[4];
  /* HPK 0x66858: dimensions +0/+4, aspect +24, frame rate +32.
@@ -460,7 +485,7 @@ int NEXUS_AudioDecoder_SetTrickState(uintptr_t decoder,const void *input)
 #include "nexus_clock.h"
 static struct Opente3ClockObservation opente3_clock_observe(void)
 {
- decoder_poll_status();
+ uint32_t decoded_status[16];decoder_poll_status(decoded_status);
  struct Opente3ClockObservation observation={
   .monotonic_seconds=pcm_now(),
   .pts45=(uint32_t)((((uint64_t)decoded_status[7]<<32)|decoded_status[8])/2),
@@ -478,7 +503,7 @@ static int decoder_stc_freeze(uintptr_t channel,int frozen)
   int result=opente3_stc_clock_freeze(at,frozen,opente3_clock_observe());
   if(result)return result;
  } else {
-  decoder_poll_status();
+  uint32_t decoded_status[16];decoder_poll_status(decoded_status);
   uint32_t pts=(uint32_t)((((uint64_t)decoded_status[7]<<32)|decoded_status[8])/2);
   if(frozen && !legacy_stc_frozen[at] && legacy_stc_valid[at])
    legacy_stc_value[at]+=pts-legacy_stc_decoded_at[at];
@@ -499,7 +524,7 @@ int NEXUS_StcChannel_SetStc(uintptr_t channel,uint32_t value)
 {
  if(channel<stc_handle || channel>=stc_handle+2)return invalid_parameter;
  if(!opente3_nexus_clock_native()) {
-  unsigned at=(unsigned)(channel-stc_handle);decoder_poll_status();
+  unsigned at=(unsigned)(channel-stc_handle);uint32_t decoded_status[16];decoder_poll_status(decoded_status);
   legacy_stc_value[at]=value;legacy_stc_valid[at]=1;
   legacy_stc_decoded_at[at]=(uint32_t)((((uint64_t)decoded_status[7]<<32)|decoded_status[8])/2);
   return 0;
@@ -510,7 +535,7 @@ void NEXUS_StcChannel_GetStc(uintptr_t channel,uint32_t *value)
 {
  if(channel<stc_handle || channel>=stc_handle+2 || !value)return;
  if(!opente3_nexus_clock_native()) {
-  unsigned at=(unsigned)(channel-stc_handle);decoder_poll_status();
+  unsigned at=(unsigned)(channel-stc_handle);uint32_t decoded_status[16];decoder_poll_status(decoded_status);
   uint32_t pts=(uint32_t)((((uint64_t)decoded_status[7]<<32)|decoded_status[8])/2);
   *value=legacy_stc_valid[at]?legacy_stc_value[at]+(legacy_stc_frozen[at]?0:pts-legacy_stc_decoded_at[at]):pts;
   return;
@@ -534,7 +559,7 @@ int NEXUS_AudioDecoder_GetStatus(uintptr_t decoder,void *output)
 {
  if(decoder<audio_decoder_handle || decoder>=audio_decoder_handle+2 || !output)return invalid_parameter;
  /* Kernel 0x6385c: 96 bytes, audio PTS +68, type +72. */
- decoder_poll_status();memset(output,0,96);uint32_t *s=output;
+ uint32_t decoded_status[16];decoder_poll_status(decoded_status);memset(output,0,96);uint32_t *s=output;
  ((uint8_t*)output)[0]=!!media_audio_running[decoder-audio_decoder_handle];
  s[17]=(uint32_t)((((uint64_t)decoded_status[11]<<32)|decoded_status[12])/2);
  s[18]=decoded_status[11]||decoded_status[12]?0:3;

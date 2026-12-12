@@ -21,6 +21,8 @@ def main():
     if sys.platform!='linux' or os.geteuid()!=0:
         raise SystemExit('Run this host wrapper with sudo or the installed MIPSdvr service')
     data=data_root();target=data/'linuxfs';already_mounted=os.path.ismount(target)
+    from runtime_permissions import prepare as prepare_runtime_permissions
+    if prepare_runtime_permissions(data):print('OPENTE3_PUBLIC_TOOLCHAIN_PERMISSIONS_REPAIRED',flush=True)
     timing=data/'adapters/libopente3-live-start.so'
     if os.environ.get('OPENTE3_LIVE_START_DIAGNOSTIC')=='1' and '--ui-session' in sys.argv and timing.is_file() and '--probe-library' not in sys.argv:sys.argv+=['--probe-library',str(timing)]
     lock=(data/'linux-runtime.lock').open('a')

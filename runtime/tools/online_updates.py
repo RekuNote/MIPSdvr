@@ -35,6 +35,28 @@ DOWNLOAD_DEADLINE = 30*60
 ASSET_HOSTS = {'api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 
 
+class OfferChanged(InvalidRelease):
+    """The consented release was replaced or withdrawn; require new consent."""
+    def __init__(self, release, etag=''):
+        super().__init__('The available WiFi update changed. Reopen WiFi Update to review it.')
+        self.release=cache_release(release)
+        self.etag=clean_etag(etag)
+
+
+class OfferUnavailable(InvalidRelease):
+    """The metadata or asset disappeared before installation began."""
+
+
+def available_call(operation, *args):
+    try:
+        return operation(*args)
+    except urllib.error.HTTPError as error:
+        if error.code not in (404, 410):
+            raise
+        error.close()
+        raise OfferUnavailable('That WiFi update is no longer available.') from None
+
+
 def safe_url(url, asset=False):
     if not isinstance(url, str) or len(url) > 16384 or any(ord(c) < 33 for c in url):
         raise InvalidRelease('Invalid update download URL')
@@ -171,7 +193,7 @@ class Checker:
     """One nonblocking metadata request at startup, then every six hours."""
     def __init__(self, work, client=None, clock=time.time):
         self.work = Path(work); self.client = client or GitHub(); self.clock = clock
-        self.lock = threading.Lock(); self.thread = None; self.next_check = 0
+        self.lock = threading.Lock(); self.thread = None; self.next_check = 0; self.generation = 0
         self.cached = {}
         try:
             path = self.work/'online-check.json'; info = path.lstat()
@@ -199,7 +221,7 @@ class Checker:
     def check(self):
         try:
             with self.lock:
-                cached = dict(self.cached)
+                cached = dict(self.cached);generation=self.generation
             value, etag, unchanged = self.client.latest(clean_etag(cached.get('etag', '')))
             if unchanged:
                 if not isinstance(cached.get('release'), dict):
@@ -207,16 +229,26 @@ class Checker:
                 value = cached['release']
             else:
                 value = cache_release(value)
-            updated = {'checked_at': self.clock(), 'etag': clean_etag(etag), 'release': value}
-            atomic(private(self.work)/'online-check.json', updated)
-            with self.lock:
-                self.cached = updated
-                self.next_check = self.clock()+INTERVAL
+            self.remember(value,etag,generation)
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             # Network failure cannot withdraw USB media or prevent startup.
             # Do not log URLs, machine configuration or HTTP error bodies.
             with self.lock:
-                self.next_check = self.clock()+OFFLINE_RETRY
+                if generation==self.generation:self.next_check = self.clock()+OFFLINE_RETRY
+
+    def remember(self, release, etag='', generation=None):
+        """An explicit fresh check supersedes an older background response."""
+        with self.lock:
+            if generation is not None and generation!=self.generation:return
+            if generation is None:self.generation+=1
+            updated={'checked_at':self.clock(),'etag':clean_etag(etag),'release':cache_release(release)}
+            atomic(private(self.work)/'online-check.json',updated)
+            self.cached=updated;self.next_check=self.clock()+INTERVAL
+
+    def invalidate(self):
+        with self.lock:
+            self.generation+=1;self.cached={};self.next_check=0
+            atomic(private(self.work)/'online-check.json',{})
 
     def candidate(self, current):
         with self.lock:
@@ -268,12 +300,20 @@ def prepare(offer, current, firmware, report, *, work, client=None, public_key=P
     if hashlib.sha256(json.dumps(original, sort_keys=True, separators=(',', ':')).encode()).hexdigest() != identity:
         raise InvalidRelease('The confirmed WiFi update changed')
     safe_url(offer['url'], True)
+    client=client or GitHub()
+    report('validating',0,'Checking the latest available WiFi update')
+    # The background offer may be hours old. A withdrawn/replaced release
+    # must not be downloaded, and consent never transfers to its replacement.
+    latest,etag,unchanged=available_call(client.latest,'')
+    if unchanged or not isinstance(latest,dict):raise InvalidRelease('The latest WiFi update could not be verified')
+    fresh=release_offer(latest,current)
+    if fresh is None or fresh['release_id']!=offer['release_id']:raise OfferChanged(latest,etag)
     root = private(private(work)/'online-downloads')
     folder = root/uuid.uuid4().hex; folder.mkdir(mode=0o700)
     try:
         report('downloading', 0, 'Downloading the WiFi update')
         exe = folder/'media-tool.exe'
-        (client or GitHub()).download(offer, exe,
+        available_call(client.download,offer,exe,
             lambda done, total: report('downloading', 85*done/max(1, total), 'Downloading the WiFi update'))
         report('validating', 0, 'Verifying the downloaded WiFi update')
         media = folder/'payload'

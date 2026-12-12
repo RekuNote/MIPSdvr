@@ -191,6 +191,8 @@ def prepare(session,firmware,overlays=(),config=None):
         target=session/'appearance-icons-wine'/relative
         target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(rewritten)
         binds.append((target,guest))
+    from appearance_thumbs import prepare as prepare_thumbs
+    binds.extend(prepare_thumbs(session,firmware,overlays,config))
     return binds
 
 

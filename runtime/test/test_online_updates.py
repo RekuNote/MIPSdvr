@@ -198,13 +198,13 @@ class NativeConfirmation(unittest.TestCase):
                         self.assertNotIn('USB', '\n'.join(prompt))
                     else:
                         self.assertEqual(len(prompt), 3)
-                        self.assertEqual(prompt[1], 'Update OpenTiVo 0.1.5?')
+                        self.assertEqual(prompt[1], 'Update OpenTiVo 0.1.5 (R57)?')
                     self.assertTrue(state.cancel_confirmation(data, prompt[0]))
 
     def test_download_is_active_and_changed_offer_cannot_use_old_consent(self):
         self.assertTrue(state.active({'phase': 'downloading'}))
         candidate = {'release_id': 'a'*64, 'version': '0.1.5', 'source': 'wifi'}
-        with tempfile.TemporaryDirectory() as folder, patch.object(state, 'support_installing', return_value=False), patch.object(state, 'available', side_effect=lambda: candidate):
+        with tempfile.TemporaryDirectory() as folder, patch.object(state, 'support_installing', return_value=False), patch.object(state, 'available', side_effect=lambda *_: candidate):
             data = Path(folder); state.prepare_confirmation(data)
             nonce = json.loads((data/'usb-update-confirmation.json').read_text())['nonce']
             candidate['release_id'] = 'b'*64
@@ -214,6 +214,30 @@ class NativeConfirmation(unittest.TestCase):
 
 @unittest.skipUnless(os.name == 'posix', 'Linux updater integration uses fcntl and pwd')
 class MonitorContract(unittest.TestCase):
+    def test_only_retired_download_errors_invalidate_the_online_offer(self):
+        import contextlib
+        import usb_updates as updater
+        from urllib.error import HTTPError
+        for error,invalidates in ((online.OfferUnavailable('withdrawn'),True),
+                                  (HTTPError(online.LATEST,404,'health failed',{},None),False)):
+            with self.subTest(error=type(error).__name__),tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);(root/'data').mkdir()
+                offer=online.release_offer(release(),CURRENT)
+                @contextlib.contextmanager
+                def prepared(*args,**kwargs):
+                    if invalidates:raise error
+                    yield root/'verified',{}
+                with patch.object(updater,'WORK',root/'work'),patch.object(updater,'ROOT',root/'public'),patch.object(updater,'DATA',root/'data'),patch.object(updater,'installed',return_value=CURRENT),patch.object(updater,'firmware',return_value=FIRMWARE),patch.object(online,'prepare',prepared),patch.object(updater,'Installer') as installer:
+                    monitor=updater.Monitor();monitor.online.remember(release())
+                    monitor.candidates={offer['release_id']:(None,offer)}
+                    (root/'data/usb-update-request').write_text(offer['release_id'])
+                    installer.return_value.run.side_effect=error
+                    monitor.request();monitor.worker.join(timeout=5)
+                    self.assertFalse(monitor.worker.is_alive())
+                    self.assertEqual(monitor.state['phase'],'failed')
+                    self.assertEqual(monitor.online.candidate(CURRENT) is None,invalidates)
+                    self.assertIn('no longer available' if invalidates else 'previous OpenTiVo installation',monitor.state['message'])
+
     def test_offline_online_checker_keeps_verified_usb_candidate_and_never_starts(self):
         import usb_updates as updater
         import desktop_updates
@@ -319,6 +343,7 @@ class EmbeddedSoftware(unittest.TestCase):
         value = release(); value['assets'][0]['size'] = len(data)
         offer = online.release_offer(value, CURRENT)
         class Client:
+            def latest(self, etag):return value,'"fresh"',False
             def download(self, _, destination, progress):
                 destination.write_bytes(data); progress(len(data), len(data))
         with tempfile.TemporaryDirectory() as folder:
@@ -329,7 +354,57 @@ class EmbeddedSoftware(unittest.TestCase):
                 self.assertTrue((media/'application.tar.gz').is_file())
                 self.assertFalse((media.parent/'media-tool.exe').exists())
             self.assertEqual(list((Path(folder)/'online-downloads').iterdir()), [])
-            self.assertEqual(messages[0][0], 'downloading')
+            self.assertEqual(messages[0][0], 'validating')
+
+
+class FreshConsent(unittest.TestCase):
+    def test_missing_metadata_or_download_is_typed_before_installation(self):
+        from urllib.error import HTTPError
+        for stage in ('metadata','download'):
+            for status in (404,410):
+                class Client:
+                    def latest(self,etag):
+                        if stage=='metadata':raise HTTPError(online.LATEST,status,'gone',{},None)
+                        return release(),'"latest"',False
+                    def download(self,*args):raise HTTPError(online.LATEST,status,'gone',{},None)
+                with self.subTest(stage=stage,status=status),tempfile.TemporaryDirectory() as folder:
+                    with self.assertRaises(online.OfferUnavailable):
+                        with online.prepare(online.release_offer(release(),CURRENT),CURRENT,FIRMWARE,lambda *a:None,work=Path(folder),client=Client()):
+                            self.fail('Unavailable software reached installation')
+                    scratch=Path(folder)/'online-downloads'
+                    self.assertFalse(scratch.exists() and any(scratch.iterdir()))
+
+    def test_changed_or_withdrawn_offer_does_not_download_or_reuse_consent(self):
+        original=release(58);offer=online.release_offer(original,CURRENT)
+        replaced=release(58);replaced['assets'][0]['id']=999
+        withdrawn=release(58);withdrawn['draft']=True
+        for latest in (release(59),replaced,withdrawn):
+            calls=[]
+            class Client:
+                def latest(self, etag):calls.append(('metadata',etag));return latest,'"new"',False
+                def download(self,*args):raise AssertionError('Obsolete consent downloaded software')
+            with tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(online.OfferChanged) as error:
+                    with online.prepare(offer,CURRENT,FIRMWARE,lambda *a:None,work=Path(folder),client=Client()):
+                        self.fail('Obsolete consent reached installation')
+                self.assertEqual(calls,[('metadata','')])
+                self.assertEqual(error.exception.release['tag_name'],latest['tag_name'])
+                self.assertEqual(list(Path(folder).iterdir()),[])
+
+    def test_explicit_metadata_supersedes_older_background_response(self):
+        with tempfile.TemporaryDirectory() as folder:
+            class Client:
+                def latest(self,etag):
+                    checker.remember(release(59),'"new"')
+                    return release(58),'"stale"',False
+            checker=online.Checker(folder,Client(),clock=lambda:100000)
+            checker.check()
+            self.assertEqual(checker.candidate(CURRENT)['release_sequence'],59)
+            restarted=online.Checker(folder,Client(),clock=lambda:100001)
+            self.assertEqual(restarted.candidate(CURRENT)['release_sequence'],59)
+            checker.invalidate()
+            self.assertIsNone(checker.candidate(CURRENT));self.assertEqual(checker.next_check,0)
+            self.assertIsNone(online.Checker(folder,Client()).candidate(CURRENT))
 
 
 if __name__ == '__main__':

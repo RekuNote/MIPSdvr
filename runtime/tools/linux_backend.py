@@ -8,7 +8,7 @@ from linux_host import user_command,runtime_account
 
 ROOT=Path(__file__).resolve().parents[1]
 # Helpers the firmware reconnects to on its own; restart them if they exit.
-RESTARTABLE=('guide','media','decoder','audio','mind','system-info','tuner-feeder','guide-policy')
+RESTARTABLE=('guide','media','decoder','audio','mind','system-info','tuner-feeder','guide-policy','native-ratings')
 
 # The startup guide import runs before the UI starts. Creating a station is
 # slow (about 18 per minute), so on a fresh database a full lineup kept the
@@ -61,6 +61,7 @@ class Backend:
     def __init__(self,data):
         self.data=data;self.children=[];self.specs={};self.stopping=threading.Event();self.supervisor=None;self.graceful_waits={}
     def start(self,name,script,*arguments,restart=False,graceful_timeout=3):
+        if name=='native-ratings':graceful_timeout=max(graceful_timeout,35)
         if name=='decoder' and not restart:
             # Started-Playpump state only carries over a decoder restart.
             (self.data/'decoder-pumps.json').unlink(missing_ok=True)
@@ -68,10 +69,10 @@ class Backend:
         log=(self.data/log_name).open('ab' if restart or name=='tuner-feeder' else 'wb')
         # The tuner feeder keeps its existing launcher identity for appliance
         # settings access; it now participates in the same bounded supervisor.
-        command=[sys.executable,str(ROOT/'tools'/script),*arguments] if name in ('tuner-feeder','dvr-lineup','guide-policy') else user_command(sys.executable,ROOT/'tools'/script,*arguments)
+        command=[sys.executable,str(ROOT/'tools'/script),*arguments] if name in ('tuner-feeder','dvr-lineup','guide-policy','native-ratings') else user_command(sys.executable,ROOT/'tools'/script,*arguments)
         child=subprocess.Popen(command,
             stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-        if name=='dvr-lineup':background(child)
+        if name in ('dvr-lineup','native-ratings'):background(child)
         self.children.append((child,log));self.graceful_waits[child]=graceful_timeout;self.specs[name]=(script,arguments,child);time.sleep(.15)
         if child.poll() is not None:raise RuntimeError('Host '+name+' failed; see its private process log')
         if name=='mind':self.ensure_supervisor()
@@ -201,6 +202,11 @@ class Backend:
     def start_helpers(self):
         self.start('system-info','system_info_host.py')
         self.start('guide-policy','guide_policy_refresher.py')
+        # Catalog transports run unprivileged. Only this fixed helper enters
+        # original tivosh, after this run's exact native startup lease is ready.
+        from dvr_lineup import previous_session
+        self.start('native-ratings','native_rating_worker.py',
+                   '--after-session',previous_session(self.data),'--not-before',str(time.time_ns()),graceful_timeout=35)
         health_log=(self.data/'channel-health-process.log').open('wb')
         health=subprocess.Popen([sys.executable,str(ROOT/'tools/linux_channel_health.py')],
             stdout=health_log,stderr=subprocess.STDOUT,start_new_session=True)

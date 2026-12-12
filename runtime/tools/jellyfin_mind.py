@@ -370,7 +370,7 @@ class JellyfinMind:
         self.publish_recording_map()
         return number
 
-    def publish_recording_map(self):
+    def publish_recording_map(self,*,rating_numbers=()):
         # Share only recording IDs, media UUIDs and duration with the translated
         # firmware adapter. The player still requests the original Jellyfin
         # inventory item through the host's permission-checked /vod transport.
@@ -378,6 +378,7 @@ class JellyfinMind:
         from pathlib import Path
         from setup_linux_translation import data_root
         root = data_root()
+        rating_numbers=set(rating_numbers)
         try:
             session = json.loads((root / 'viewer-session.json').read_text())['session_id']
             directory = (root / 'linuxfs/sessions' / session / 'etc').resolve(strict=True)
@@ -399,13 +400,16 @@ class JellyfinMind:
             native_id = (18 << 32) | number
             duration = int(source.get('RunTimeTicks', 0) // 10_000_000)
             rows.append(f'{number} {native_id} {identity} {duration}\n')
+            if rating_numbers and number not in rating_numbers:continue
             if source.get('_local_download') or source.get('_torrent_download'):
                 # The same original IP player displays saved VOD. Publish
                 # its native showing as well as the My Shows recording so
                 # Info, duration and track menus receive the same metadata.
-                self.on_demand.publish_asset(number,source)
+                self.on_demand.publish_asset(number,source,rating_wait=.75 if number in rating_numbers else None)
             try:
-                data = self.native_recording(number, source, duration)
+                local=source.get('_local_download') or source.get('_torrent_download')
+                data = self.native_recording(number, source, duration,
+                    rating_context=(root,session,.75 if number in rating_numbers and not local else None))
             except (KeyError, ValueError, TypeError, OSError):
                 continue
             path = records / f'{number}.idl'
@@ -422,7 +426,7 @@ class JellyfinMind:
 
     _codec = None
 
-    def native_recording(self, number, source, duration):
+    def native_recording(self, number, source, duration,*,rating_context=None):
         """Marshal the original TvDbRecording the classic playback segue expects.
 
         TvAesClassicUiSegue::CreatePlaybackRequest (IDA 0x147fd60) resolves the
@@ -457,6 +461,10 @@ class JellyfinMind:
                 program['episodeNumber'] = int(source['IndexNumber'])
         if display_year and not episode:
             program['movieYear'] = display_year
+        if rating_context is not None:
+            from native_rating_client import enrich_program
+            root,session,wait=rating_context
+            program=enrich_program(program,source,root,session,wait=wait)
         name = f'{number}/-1'
         bookmarks=[]
         if source.get('_local_download') or source.get('_torrent_download'):
@@ -765,6 +773,10 @@ class JellyfinMind:
             if request.get('format') == 'idSequence':
                 return {'type': 'idSequence', 'isTop': is_top, 'isBottom': is_bottom,
                         'objectIdAndType': [str((18 << 32) | number) for number in numbers]}
+            if has_filter and len(numbers)==1:
+                # Refresh only the explicitly selected native recording. Bulk
+                # My Shows inventories must not provision an entire catalog.
+                self.publish_recording_map(rating_numbers=numbers)
             return {'type': 'recordingList', 'isTop': is_top, 'isBottom': is_bottom,
                     'recording': [self.recording(number, body_id) for number in numbers]}
 

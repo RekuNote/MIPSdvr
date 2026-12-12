@@ -23,15 +23,12 @@ static GoldAction gold_action;
 static void *central_view,*central_model,*central_timer,*central_controller,*clock_view,*dimming_view;
 static void ensure_roots(void);
 static int visible(void *view);
-static int roots,limited;
+static int roots;
 static int focus_pending;
 static void *gold_button;
 static void *gold_display;
 static void *guide_button;
 static int gold_hidden;
-static void *saved_signals[128];
-static void *root_creator,*root_ids;
-static int saved_ids[64],saved_count;
 static char gold_label[192],room_label[128];
 static time_t gold_query_retry;
 static void *central_task,*central_global;
@@ -197,6 +194,14 @@ static int visible_screen(void)
     ((void(*)(void **,void **))0x3298594)(&klass,&controller);
     if(!klass)return 0;
     ((void(*)(struct Text *,void **))0x32970f8)(&name,&klass);
+    static char last_primary[256];
+    if(name.data && name.length>0 && name.length<256){
+        char current[256];memcpy(current,name.data,(size_t)name.length);current[name.length]=0;
+        if(strcmp(current,last_primary)){
+            fprintf(stderr,"OPENTIVO_UPDATE_PRIMARY class=%s\n",current);
+            memcpy(last_primary,current,(size_t)name.length+1);
+        }
+    }
     if(name.data && name.length>0 && name.length<256 &&
        memmem(name.data,(size_t)name.length,".myshows.",9) &&
        memmem(name.data,(size_t)name.length,"ScreenController",16)){
@@ -336,10 +341,9 @@ static void refresh_gold(int updating,const char *release,const char *version)
         ((void(*)(void **,void *))0x324e92c)(&gold_display,button);
         // Use the original focusable component's setter. Direct OpenFL
         // visibility leaves its focus/layout watchers believing it is visible.
-        if(!updating)((int(*)(void *,int))0x3241af0)(button,!gold_hidden);
-        // During the limited-menu rebuild the native layout must retain its
-        // shared decoration. Hide only Gold's original display for this mode;
-        // the existing focus guard excludes it without a second layout pass.
+        ((int(*)(void *,int))0x3241af0)(button,!gold_hidden);
+        // Keep the existing native component; visibility owns its layout and
+        // focus watchers. Never rebuild the menu around a running update.
         if(gold_display)((int(*)(void *,int))0x32e12b4)(gold_display,!gold_hidden);
         if(!gold_hidden && (version[0] || room_label[0])){
             char label[sizeof gold_label];
@@ -368,76 +372,18 @@ static void refresh_gold(int updating,const char *release,const char *version)
         ((void(*)(void **,void *))0x1df828c)(&unused,central_model);
     }
 }
-static void limited_menu(int updating)
+/* Keep the original full menu and its action/component identities throughout
+ * staging. Re-running FlyoutMenu.init with just My Shows/Guide detaches the
+ * other buttons, but CentralScreenController still binds every original
+ * signal on a transition. Its unchecked getter then dereferences NULL at
+ * 0x1e21c68. The updater itself controls the eventual clean runtime stop. */
+static void capture_guide_button(void *menu)
 {
-    void *menu=view_menu();
-    if(!menu || !root_creator)return;
-    if((*(uintptr_t **)menu)[183]!=0x27f6afc){
-        static int warned;if(!warned++)fprintf(stderr,"OPENTIVO_UPDATE_MENU_UNRECOGNIZED vtable=%p\n",*(void **)menu);
-        return;
-    }
-    void *map=*(void **)0x4d43834,*original=*(void **)0x4d44040;
-    if(!map || !original)return;
-    void *key=NULL,*unused=NULL;
-    ((void(*)(void *,int))0x337d258)(&key,*(int *)0x4d45b8c);
-    if(!root_ids){
-        ((void(*)(void **,void *,void **))(*(uintptr_t **)map)[39])(&root_ids,map,&key);
-        root_ids=real_object(root_ids);
-        if(!root_ids || *(uintptr_t *)root_ids!=*(uintptr_t *)original ||
-           ((int *)root_ids)[1]<2 || ((int *)root_ids)[1]>64){root_ids=NULL;return;}
-        saved_count=((int *)root_ids)[1];
-        memcpy(saved_ids,((void **)root_ids)[3],(size_t)saved_count*sizeof(int));
-    }
-    // Existing native menu creators retain this array. Update its contents
-    // rather than replacing a map value while they still refer to the old one.
-    int *ids=((int **)root_ids)[3];
-    for(int i=0;i<saved_count;i++){
-        int id=saved_ids[i];void *key=NULL,*button=NULL;
-        if(id<0 || id>=128 || saved_signals[id])continue;
-        ((void(*)(void *,int))0x337d258)(&key,id);
-        ((void(*)(void **,void *,void **))0x27f6740)(&button,menu,&key);
-        if(button)saved_signals[id]=((void **)real_object(button))[35];
-    }
-    if(updating){((int *)root_ids)[1]=2;ids[0]=*(int *)0x4d45bbc;ids[1]=*(int *)0x4d45b80;}
-    else{memcpy(ids,saved_ids,(size_t)saved_count*sizeof(int));((int *)root_ids)[1]=saved_count;}
-    // Reinitialize the original FlyoutMenu. Its init method retains the
-    // proxy action signals and performs the native component conversions;
-    // appending a freshly built interface directly breaks its focus tree.
-    struct {int length;const char *text;} name={0};
-    void *flyouts=((void **)menu)[38],*container=((void **)menu)[39];
-    int floating=((unsigned char *)menu)[160];
-    ((void(*)(void *,void *))0x1dc443c)(&name,central_view);
-    ((void(*)(void **,void *))0x32393ac)(&unused,menu);
-    // Keep the action-signal map (0x8c), but discard the old component
-    // cache. Reusing detached buttons leaves stale native parent/focus links.
-    void *components=NULL;
-    ((void(*)(void **))0x2626aec)(&components);
-    ((void **)menu)[36]=components;
-    ((void(*)(void **,void *,void *,void **,void **,void **,int,int,int))0x27f770c)(
-        &unused,menu,&name,&root_creator,&flyouts,&container,floating,0,0);
-    for(int i=0;i<saved_count;i++){
-        int id=saved_ids[i];void *key=NULL,*button=NULL;
-        if(id<0 || id>=128 || !saved_signals[id])continue;
-        ((void(*)(void *,int))0x337d258)(&key,id);
-        ((void(*)(void **,void *,void **))0x27f6740)(&button,menu,&key);
-        if(button)((void **)real_object(button))[35]=saved_signals[id];
-    }
-    guide_button=NULL;
-    if(updating){
-        void *key=NULL,*button=NULL;
-        ((void(*)(void *,int))0x337d258)(&key,*(int *)0x4d45b80);
-        ((void(*)(void **,void *,void **))0x27f6740)(&button,menu,&key);
-        guide_button=real_object(button);
-    }
-    // Menu composition changes outside the native screen Enter path. Queue
-    // the same original layout/property validation for the retained screen
-    // and its parent, so sibling decorations redraw on this transition too.
-    ((void(*)(void **,void *))0x3251700)(&unused,menu);
-    ((void(*)(void **,void *))0x3251ad4)(&unused,central_view);
-    ((void(*)(void **,void *))0x324fa98)(&unused,central_view);
-    limited=updating;
-    focus_pending=3;
-    fprintf(stderr,"OPENTIVO_UPDATE_LIMITED_MENU enabled=%d ids=%d,%d count=%d creator=%p\n",updating,ids[0],ids[1],((int *)root_ids)[1],*(void **)real_object(root_creator));
+    if(!menu || guide_button)return;
+    void *key=NULL,*button=NULL;
+    ((void(*)(void *,int))0x337d258)(&key,*(int *)0x4d45b80);
+    ((void(*)(void **,void *,void **))0x27f6740)(&button,menu,&key);
+    guide_button=real_object(button);
 }
 static void restore_frame_focus(void)
 {
@@ -465,8 +411,8 @@ static void poll_central(void **out,void *self)
 {
     (void)self;*out=NULL;
     void *menu=view_menu();
-    if(!root_creator && menu)root_creator=((void **)menu)[37];
     char current[96],version[96];int updating=release_id(current,sizeof current,version,sizeof version);
+    if(updating)capture_guide_button(menu);
     room_label[0]=0;if(!updating && !current[0])room_request(current,sizeof current);
     if(update_modal && time(NULL)-update_opened>3 && !visible(modal_view))finish_update_confirmation(0);
     else if(update_modal && (updating || !current[0] || time(NULL)-update_opened>300))close_update_modal(0);
@@ -476,7 +422,6 @@ static void poll_central(void **out,void *self)
     // 2 permits progress in My Shows without covering Guide's own metadata.
     heartbeat(visible_screen(),hidden);
     refresh_gold(updating,current,version);
-    if(updating!=limited)limited_menu(updating);
     if(focus_pending && visible(central_view) && !update_modal && !--focus_pending && menu){
         void *empty=NULL;
         void *request=dlsym(RTLD_DEFAULT,"_ZN3com4tivo4iris9framework13Container_obj12requestFocusEN2hx9ObjectPtrINS2_23IFocusableComponent_objEEENS5_INS2_13Direction_objEEE");
@@ -488,8 +433,7 @@ static void ensure_roots(void)
 {
     if(roots)return;
     void(*add)(void **)=(void(*)(void **))0x333ca34;
-    add(&central_view);add(&central_model);add(&central_timer);add(&central_controller);add(&clock_view);add(&dimming_view);add(&root_creator);add(&root_ids);add(&gold_button);add(&gold_display);add(&guide_button);add(&central_task);add(&central_global);add(&update_modal);add(&update_plane);add(&modal_base_controller);add(&modal_model_interface);add(&modal_view_interface);add(&modal_buttons);add(&modal_empty);add(&modal_callback);add(&modal_button);add(&modal_model);add(&modal_view);add(&modal_controller);add(&modal_klass);add(&modal_cookie);
-    for(unsigned i=0;i<128;i++)add(&saved_signals[i]);
+    add(&central_view);add(&central_model);add(&central_timer);add(&central_controller);add(&clock_view);add(&dimming_view);add(&gold_button);add(&gold_display);add(&guide_button);add(&central_task);add(&central_global);add(&update_modal);add(&update_plane);add(&modal_base_controller);add(&modal_model_interface);add(&modal_view_interface);add(&modal_buttons);add(&modal_empty);add(&modal_callback);add(&modal_button);add(&modal_model);add(&modal_view);add(&modal_controller);add(&modal_klass);add(&modal_cookie);
     roots=1;
 }
 static void capture_gold(void **out,void *self,void **element,void *name,void **image,void **action)
@@ -500,10 +444,7 @@ static void capture_gold(void **out,void *self,void **element,void *name,void **
 static void capture_view(void **out,void **feature,void **activation,void **capability)
 {
     view_new(out,feature,activation,capability);ensure_roots();central_view=*out;central_controller=NULL;
-    void *menu=view_menu();
-    root_creator=menu?((void **)menu)[37]:NULL;limited=0;root_ids=NULL;saved_count=0;
     gold_button=gold_display=guide_button=NULL;gold_label[0]=0;gold_query_retry=0;
-    memset(saved_signals,0,sizeof saved_signals);
     if(!central_timer){
         void *callback=NULL,*timer=NULL;
         ((void(*)(void **,void *,void(*)(void **,void *)))0x33805ac)(&callback,*out,poll_central);
