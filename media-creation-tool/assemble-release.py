@@ -14,6 +14,10 @@ def assemble(source,payload,key,sequence):
     sys.path.insert(0,str(source/'runtime/packaging/debian'))
     sys.path.insert(0,str(source/'runtime/tools'))
     from factory_seed import validate_factory_seed
+    from channel_number_activation import SUPPORTED_ADAPTERS,FEATURE_SIGNATURE
+    adapter=payload/'adapters/libopente3-linux-user.so'
+    if digest(adapter) not in SUPPORTED_ADAPTERS or FEATURE_SIGNATURE not in adapter.read_bytes():
+        raise ValueError('The release adapter must pass channel-number validation before packaging')
     factory=validate_factory_seed(payload)
     if not key.is_file() or key.resolve().is_relative_to(payload.resolve()):raise ValueError('Keep the private signing key outside the public payload')
     source_files={}

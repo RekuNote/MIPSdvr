@@ -25,6 +25,8 @@ GUEST_TABLE = '/etc/opente3-channel-numbers.tsv'
 SUPPORTED_ADAPTERS = frozenset((
     'b462901a2f959aceef6e8636a6cc0b465d35546bbc0abe54a9d06923d4c71374',
     '4e3714b6e3ac5beb792d059a2223062612fce75a565be3f75ea5fbb8435ab0a2',
+    # Full release-61 adapter, including Android/YouTube and playback repairs.
+    'da345e14d3318bcfa0bcbd10f19d75a61b23dd9ff185c8e85473cea0a30b9247',
 ))
 
 

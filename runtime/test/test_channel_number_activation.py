@@ -16,6 +16,23 @@ from test_channel_numbers import lineup, custom
 
 
 class Activation(unittest.TestCase):
+    def test_packaged_adapter_stages_saved_custom_numbers_without_owner_receipt(self):
+        supplied=os.environ.get('OPENTE3_TEST_ADAPTERS')
+        if not supplied:self.skipTest('Set OPENTE3_TEST_ADAPTERS to the release adapter directory.')
+        binary=Path(supplied)/'libopente3-linux-user.so'
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);adapter=activation.adapter_path(root);adapter.parent.mkdir()
+            adapter.write_bytes(binary.read_bytes())
+            numbers.save(root,custom(),lineup());saved=numbers.settings_path(root).read_bytes()
+            session=root/'linuxfs/sessions/new-session'
+            result=activation.session_configuration(session,root,lineup())
+            self.assertTrue(result['enabled'],'Packaged adapter disables saved custom channel numbers')
+            self.assertEqual(result['environment'],{'OPENTE3_CHANNEL_NUMBER_ADAPTER':'1'})
+            self.assertEqual(result['binds'][0][0].read_bytes(),numbers.Crosswalk(lineup(),custom()).wire())
+            self.assertEqual(numbers.settings_path(root).read_bytes(),saved)
+            self.assertFalse(activation.receipt_path(root).exists())
+            self.assertFalse((root/'viewer-session.json').exists())
+
     def test_release_adapter_does_not_need_a_personal_receipt_or_previous_index(self):
         with tempfile.TemporaryDirectory() as folder:
             root, adapter, index = self.setup_files(folder)
