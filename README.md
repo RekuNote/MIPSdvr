@@ -42,6 +42,23 @@ No personal configuration, channels, playlists or external server accounts are p
 Hardware and provider compatibility vary. Being able to boot Debian does not certify every graphics adapter, receiver, power-management mode or stream format. Booting the USB installer is a useful first compatibility check.
 
 ## Screenshots
+
+### Wine Red with Home & Live (UK)
+
+**Home**
+
+![Wine Red UK Home screen](docs/screenshots/wine-red-uk-home.png)
+
+**My Shows**
+
+![Wine Red My Shows screen](docs/screenshots/wine-red-uk-my-shows.png)
+
+**Miniguide**
+
+![Wine Red UK miniguide](docs/screenshots/wine-red-uk-miniguide.png)
+
+### Additional screens
+
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/34ce59c6-e8c4-4091-930e-029191a74931" />
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/2dcacc37-b590-4916-a668-682109363bbb" />
 <img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/325654eb-5bf4-4db8-a208-414d5044e8e2" />
