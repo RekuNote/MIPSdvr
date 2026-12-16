@@ -4,6 +4,7 @@ $ProgressPreference='SilentlyContinue'
 $j=Get-Content -LiteralPath $JobFile -Raw | ConvertFrom-Json
 $script:ReplaceInstaller=$false
 . (Join-Path $PSScriptRoot 'UsbSafety.ps1')
+. (Join-Path $PSScriptRoot 'PremiereImage.ps1')
 function Status([string]$s) { [IO.File]::WriteAllText($j.Progress,$s) }
 function Assert-Identity {
  return Assert-UsbTargetSafety $j @($j.Iso,$j.Image,$j.Payload,$j.Installer,$JobFile,$j.Progress,$j.Result)
@@ -38,7 +39,7 @@ function Assert-BootHelpers([string]$Initrd,[long]$Offset,[byte[]]$Expected) {
   try {if($actual.Length -ne $Expected.Length -or [BitConverter]::ToString($hash.ComputeHash($actual)) -ne [BitConverter]::ToString($hash.ComputeHash($Expected))){throw 'The installer boot helpers failed initramfs verification.'}}finally{$hash.Dispose()}
  }finally{$stream.Dispose()}
 }
-$mounted=$false
+$mounted=$false;$preparedImage=$null
 try {
  if(-not $StageOnly){[void](Assert-Identity);if($j.PartitionMode){[void](Assert-UsbSelectedPartition $j)}}
  Status 'Checking installer files and TiVo image...'
@@ -48,7 +49,12 @@ try {
   $expected=$matches[1];$rel=$matches[2];if($rel.Contains('..') -or [IO.Path]::IsPathRooted($rel)){throw 'Unsafe manifest path'}
   if((Hash (Join-Path $j.Payload $rel)) -ne $expected){throw "Payload checksum failed: $rel"}
  }
- if((Hash $j.Image) -ne $build.vhd_sha256){throw 'The VHD does not match the Premiere image required by this build.'}
+ Assert-PremiereImageReceipt $j.Image $j.ImageValidation $build.tivoapp_sha256
+ # Prepare and verify the owner's actual image before any USB erasure or copy.
+ $preparedImage=Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($JobFile))) ('premiere-'+[guid]::NewGuid().ToString('N')+'.vhd.gz')
+ Status 'Compressing and verifying your TiVo image...'
+ Write-PremiereImageArchive $j.Image $preparedImage $j.ImageValidation
+ if((Get-Item -LiteralPath $preparedImage).Length -gt 4294967295){throw 'The compressed TiVo image exceeds FAT32’s 4 GB file limit. Supply a reduced backup restored to a clean VHD.'}
  $already=Get-DiskImage -ImagePath $j.Iso -ErrorAction SilentlyContinue
  if(-not $already.Attached){Mount-DiskImage -ImagePath $j.Iso -Access ReadOnly | Out-Null;$mounted=$true}
  $isoVolume=Get-DiskImage -ImagePath $j.Iso | Get-Volume
@@ -61,7 +67,7 @@ try {
  foreach($f in @('EFI\BOOT\BOOTX64.EFI','boot\grub\grub.cfg','live\filesystem.squashfs','live\vmlinuz','live\initrd.img')) {if(-not(Test-Path -LiteralPath (Join-Path $source $f))){throw "Not a supported Debian Live amd64 ISO: missing $f"}}
  $files=@(Get-ChildItem -LiteralPath $source -Recurse -Force -File)
  if(@($files | Where-Object {$_.Length -gt 4294967295}).Count){throw 'This ISO has a file larger than FAT32 supports.'}
- $required=[long](($files|Measure-Object Length -Sum).Sum)+[long]((Get-ChildItem -LiteralPath $j.Payload -Recurse -File|Measure-Object Length -Sum).Sum)+(Get-Item -LiteralPath $j.Image).Length+512MB
+ $required=[long](($files|Measure-Object Length -Sum).Sum)+[long]((Get-ChildItem -LiteralPath $j.Payload -Recurse -File|Measure-Object Length -Sum).Sum)+(Get-Item -LiteralPath $preparedImage).Length+512MB
  if($StageOnly){
   $root=(Get-UsbLocalRoot $StageOnly).TrimEnd('\')
   if($root.Length -le 2){throw 'Stage-only destination must be a directory below a drive root.'}
@@ -114,8 +120,19 @@ try {
  Status 'Copying the current MIPSdvr build...';$media=Join-Path $root 'opentivo';Copy-Tree $j.Payload $media
  Copy-Tree (Join-Path $j.Installer 'live') $media
  Status 'Preparing TiVo Premiere image files...'
- $input=[IO.File]::OpenRead($j.Image);$out=[IO.File]::Create((Join-Path $media 'premiere.vhd.gz'))
- try {$gz=[IO.Compression.GZipStream]::new($out,[IO.Compression.CompressionLevel]::Fastest,$true);try{$input.CopyTo($gz)}finally{$gz.Dispose()}}finally{$input.Dispose();$out.Dispose()}
+ [IO.File]::Copy($preparedImage,(Join-Path $media 'premiere.vhd.gz'),$script:ReplaceInstaller)
+ if((Hash $preparedImage) -cne (Hash (Join-Path $media 'premiere.vhd.gz'))){throw 'The TiVo image copy failed verification.'}
+ # Keep the factory runtime checks unchanged; only the user-supplied disk's
+ # checksum and size vary. Live boot and deployment read this same manifest.
+ $imageManifest=Get-Content -LiteralPath (Join-Path $media 'data-manifest.json') -Raw | ConvertFrom-Json
+ $imageManifest=Set-PremiereImageManifest $imageManifest $j.ImageValidation
+ [IO.File]::WriteAllText((Join-Path $media 'data-manifest.json'),($imageManifest|ConvertTo-Json -Depth 20),[Text.UTF8Encoding]::new($false))
+ $imageManifestHash=Hash (Join-Path $media 'data-manifest.json')
+ $mediaSums=@(Get-Content -LiteralPath (Join-Path $media 'SHA256SUMS') | ForEach-Object {
+  if($_ -match '^[a-f0-9]{64}  data-manifest\.json$'){$imageManifestHash+'  data-manifest.json'}else{$_}
+ })
+ if(@($mediaSums | Where-Object {$_ -match '^[a-f0-9]{64}  data-manifest\.json$'}).Count -ne 1){throw 'The installer lacks its image manifest checksum.'}
+ [IO.File]::WriteAllLines((Join-Path $media 'SHA256SUMS'),[string[]]$mediaSums,[Text.UTF8Encoding]::new($false))
  # Existing deployment scripts use the /opente3 media path.
  Rename-Item -LiteralPath $media -NewName opente3;$media=Join-Path $root opente3
  Status 'Installing the MIPSdvr live installer boot entry...'
@@ -164,7 +181,11 @@ menuentry "Shut down" { halt }
  # launcher. A valid payload alone does not prove the boot helper was stored.
  Assert-BootHelpers $initrd (Get-Item -LiteralPath (Join-Path $source 'live\initrd.img')).Length $extra
  foreach($line in Get-Content -LiteralPath (Join-Path $j.Payload SHA256SUMS)){
-  if($line -match '^([a-f0-9]{64})  (.+)$'){if((Hash (Join-Path $media $matches[2])) -ne $matches[1]){throw 'USB payload verification failed'}}
+  if($line -match '^([a-f0-9]{64})  (.+)$'){
+   $expected=$matches[1];$rel=$matches[2]
+   if($rel -ceq 'data-manifest.json'){$expected=$imageManifestHash}
+   if((Hash (Join-Path $media $rel)) -ne $expected){throw 'USB payload verification failed'}
+  }
  }
  foreach($f in @('EFI\BOOT\BOOTX64.EFI','EFI\BOOT\grubx64.efi','live\filesystem.squashfs','live\vmlinuz')) {
   if(Test-Path -LiteralPath (Join-Path $source $f)){if((Hash (Join-Path $source $f)) -ne (Hash (Join-Path $root $f))){throw "USB verification failed: $f"}}
@@ -175,4 +196,7 @@ menuentry "Shut down" { halt }
  Status ('Failed: '+$_.Exception.Message)
  @{Success=$false;Message=$_.Exception.Message}|ConvertTo-Json|Set-Content -LiteralPath $j.Result -Encoding UTF8
  exit 1
-} finally {if($mounted){Dismount-DiskImage -ImagePath $j.Iso | Out-Null}}
+} finally {
+ if($mounted){Dismount-DiskImage -ImagePath $j.Iso | Out-Null}
+ if($preparedImage -and (Test-Path -LiteralPath $preparedImage)){Remove-Item -LiteralPath $preparedImage -Force}
+}

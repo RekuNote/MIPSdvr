@@ -52,9 +52,15 @@ def image(data,title=None):
     import io
     from PIL import Image,ImageOps
     from art_crop import crop_4x3,text_boxes,framing,enabled
-    opened=ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB')
-    if opened.width>=opened.height:return crop_4x3(data,title)
-    box=framing(opened.size,text_boxes(opened,title,content=data)) if enabled() else None
+    # Inspect orientation before decoding: wide artwork used to be fully
+    # decoded here and then decoded again by crop_4x3.
+    with Image.open(io.BytesIO(data)) as header:
+        width,height=header.size
+        if header.getexif().get(274) in (5,6,7,8):width,height=height,width
+    if width>=height:return crop_4x3(data,title)
+    from artwork_pixels import rgb
+    cropping=enabled();opened=rgb(data,size=(960,1440),draft=not cropping)
+    box=framing(opened.size,text_boxes(opened,title,content=data)) if cropping else None
     if box:result=opened.crop(box).resize((480,360),Image.Resampling.LANCZOS)
     else:result=ImageOps.contain(opened,(480,720),Image.Resampling.LANCZOS)
     output=io.BytesIO();result.save(output,'JPEG',quality=90);return output.getvalue()

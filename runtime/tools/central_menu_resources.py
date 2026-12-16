@@ -20,6 +20,8 @@ LOCALES = ('en_us_720p_domestic', 'en_ca_720p_domestic')
 RELATIVE = 'tvlib/locale/{}/com.tivo.encore.central.ResCentral.val'
 COMMON_RELATIVE = 'tvlib/locale/{}/com.tivo.applib.sharedassets.ResCommon.val'
 VALUE_CLASS = 'com.tivo.core.locale._ValFile.ValFileValue'
+ADD_APP_ORIGINAL_TEXT = 'Enter the IP address of a local computer or a remote server running a TiVo-compatible app. Use the numbers on the remote control to enter the address.'
+ADD_APP_DESKTOP_TEXT = 'Additionally, to install an ARM Android TV application, go to the Apps tab on OpenTiVo Desktop.'
 
 # key: (original value or verified locale alternatives, new value)
 CHANGES = {
@@ -29,6 +31,15 @@ CHANGES = {
     # The retired service has no local catalogue. Keep the original Apps
     # screen, custom providers and functional HME Add-an-App setup intact.
     'DISPLAY_SHOWCASES_LAUNCH_POINT': (('true','false'), 'false'),
+    'SHOWCASES_ADD_AN_APP_OVERLAY_TEXT': (ADD_APP_ORIGINAL_TEXT, ADD_APP_ORIGINAL_TEXT+'\\u000A'+ADD_APP_DESKTOP_TEXT),
+    # The dialog is the fixed 658x405 OVERLAY_STANDARD_AREA frame (ResLayouts);
+    # IP/SELECT Y are relative to its content area (25;80;614;315). The added
+    # sentence makes the body 5 wrapped lines (~28px each, from BODY_Y -15), so
+    # move the IP entry down by the two extra lines and tighten the IP-to-SELECT
+    # gap (135 -> 110) so the hint ends about 22px above the frame's bottom.
+    'ADD_AN_APP_OVERLAY_TEXT_MAX_LINES': ('3','6'),
+    'SHOWCASES_ADD_AN_APP_IP_ADDRESS_WIDGET_Y': ('105','160'),
+    'SHOWCASES_ADD_AN_APP_SELECT_TEXT_Y': ('240','270'),
     'FIND_WISHLIST_TITLE': ('WishList Searches', 'WishList Saved Searches'),
     'TIVO_LEFT_MENU': ('0;1;2;3;4;5;6', '0;2;3;4;5;6'),
     # With OnePass enabled Encore titles Manage with this value instead of

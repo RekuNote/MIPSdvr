@@ -64,7 +64,7 @@ def channel_logo_card(channel_id,name='',data=DATA):
                 return ImageFont.load_default()
             draw.text((240,150),str(major),font=font(110),fill=(226,238,250),anchor='mm')
             if name:
-                label=name if len(name)<=22 else name[:21]+'…'
+                label=name if len(name)<=22 else name[:21]+'â€¦'
                 draw.text((240,262),label,font=font(34),fill=(168,196,224),anchor='mm')
         out=io.BytesIO();card.save(out,'JPEG',quality=90);return out.getvalue()
     except (OSError,ValueError,KeyError,sqlite3.Error):return None
@@ -193,18 +193,33 @@ class Media:
         with self.lock:
             if identity not in self.items:raise KeyError('Refresh the device inventory')
             return self.items[identity]
-    def now_playing(self,data=DATA):
+    def now_playing(self,data=DATA,activity=None):
         """What the TiVo is playing now: live channel programme or VOD/recording.
 
         jellyfin/current-media.json names the latest accepted playback
         ('live' or 'vod', Jellyfin id) for the current viewer session; the
         session's opente3-live-channel file names the live channel on screen.
+        Native DVR playback can bypass that provider marker. The current
+        native activity snapshot supplies its channel or recording title.
         """
         data=Path(data)
         try:
             session=json.loads((data/'viewer-session.json').read_text())['session_id']
-            current=json.loads((data/'jellyfin/current-media.json').read_text())
         except (OSError,ValueError,KeyError):return dict(item=None,kind='')
+        try:current=json.loads((data/'jellyfin/current-media.json').read_text())
+        except (OSError,ValueError):current={}
+        if activity is not None:
+            watching=activity.get('watching') or {}
+            if watching.get('active') is not True or watching.get('available') is not True:
+                return dict(item=None,kind='')
+            kind='live' if watching.get('kind')=='LIVE_TV' else 'vod'
+            if (current.get('session')!=session or current.get('kind')!=kind
+                    or watching.get('kind')=='RECORDING'):
+                channel=watching.get('channel') or ''
+                title=(channel if kind=='live' else '') or watching.get('title') or ''
+                return dict(item=dict(id='',title=title,channel=channel,
+                    channel_number=watching.get('channel_number') or '',
+                    type='TvChannel' if kind=='live' else 'Video',art_url=''),kind=kind)
         if current.get('session')!=session or current.get('kind') not in ('live','vod'):return dict(item=None,kind='')
         source=self.source()
         if current['kind']=='vod':

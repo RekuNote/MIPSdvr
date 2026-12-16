@@ -51,7 +51,7 @@ def fit(original, target):
     from PIL import Image
     with Image.open(original) as source:image=fit_image(source)
     temporary = target.with_suffix('.tmp')
-    image.save(temporary, 'PNG')
+    image.save(temporary, 'PNG', compress_level=1)
     temporary.replace(target)
 
 

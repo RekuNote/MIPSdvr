@@ -3,8 +3,14 @@
 Native recordings, folders and filters remain original Mind objects. Only
 verified local copies, managed torrent completions and user-selected bookmarks
 are supplied here. The general library never supplies this inventory.
+
+Refresh model: disk, torrent and saved-title (Jellyfin) work runs in one
+background worker at a time. A UI reply never holds the refresh lock; it
+copies the last published rows under a short state lock and waits at most
+REPLY_WAIT for a refresh it started. A failed, slow or offline source keeps
+the rows last published for it instead of shrinking My Shows.
 """
-from copy import deepcopy
+from copy import copy,deepcopy
 from datetime import datetime,timezone
 import json
 import math
@@ -19,14 +25,26 @@ from torrent_media import owned as torrent_owned
 MAX_PREFIX=4096
 MAX_LOCAL=512
 FILTER_KINDS=frozenset(('category','episodicShows','suggestions','goingAwaySoon','partiallyViewed','videoProviders','otherBodies'))
+# The firmware abandons a Mind query after 20 s (C501). A reply may wait this
+# long for a refresh it started; otherwise it answers from published rows.
+REPLY_WAIT=1.5
+# One refresh stops starting saved-title lookups after this many seconds;
+# titles not reached keep their last rows and are tried first next time.
+REFRESH_BUDGET=30.0
+# After a refresh slower than REPLY_WAIT, replies reuse its rows this long.
+REFRESH_COOLDOWN=10.0
+# Published state quality. A weaker state never replaces a stronger one.
+STATE_NONE,STATE_PLACEHOLDER,STATE_PARTIAL,STATE_COMPLETE=range(4)
 
 
-def write_bookmark_previews(rows,directory=None):
+def write_bookmark_previews(rows,directory=None,retain=()):
     """Give the original collection image factory only explicitly saved art.
 
     MyShowsItem's native image helper uses its folder flag, so series bookmarks
     otherwise select the filmstrip placeholder. These collection-only receipts
     contain no recording/provider identities and use the existing preview mount.
+    Receipts for numbers in retain (saved titles that could not be resolved
+    this time) are kept as they are.
     """
     from pathlib import Path
     from urllib.parse import urlsplit
@@ -37,7 +55,7 @@ def write_bookmark_previews(rows,directory=None):
     directory=Path(directory)
     try:
         directory.mkdir(parents=True,exist_ok=True,mode=0o700)
-        keep=set()
+        keep={f'{n}.bookmark.json' for n in retain}
         for n,row in list(rows.items())[:MAX_LOCAL]:
             identity=f'tivo:cl.{n}'
             collection=row.get('collectionForCollectionId') or {}
@@ -107,12 +125,19 @@ def object_id(row,kind):
 
 
 def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=None):
-    """A saved series is a collection group; its stored locator stays separate."""
+    """Saved series open the original programme/episode actions, not recordings.
+
+    MyShowsRfiScreenController.onExamineItem asks MdoUtil.getFolderType;
+    MyShowsItem.isFolder (Trio field 1422) chooses its recording-group screen.
+    A streaming bookmark has a collection identity, but no recording folder.
+    Keeping this flag false follows the original goGroupActions route used
+    for programme details, including its episode guide and VOD actions.
+    """
     series=item['Type']=='Series'
     row={'type':'myShowsItem','myShowsItemId':f'tivo:{"cl" if series else "ctl"}.{n}',
          'bodyId':body_id,'collectionId':record['collectionId'],
          'title':item['Name'],'description':item.get('Overview',''),
-         'collectionType':'series' if series else 'movie','isFolder':series,
+         'collectionType':'series' if series else 'movie','isFolder':False,
          'count':1,'startTime':record['createDate'],
          **({'movieYear':item['ProductionYear']} if item.get('ProductionYear') else {})}
     # The My Shows info pane reads artwork and text from the item's image
@@ -142,12 +167,26 @@ class NativeDownloads:
     def __init__(self,provider,items=None):
         self.provider=provider
         self.items=items or self._disk_items
+        # Refresh lock: held only by a refresh (background worker or an
+        # explicit refresh() caller) while it does disk/network work. The UI
+        # reply path never acquires it.
         self.lock=threading.RLock()
+        # State lock: held only to publish or copy the state below. Never
+        # held during I/O or while waiting for anything.
+        self._state_lock=threading.Lock()
+        self._refreshed=threading.Condition(self._state_lock)
         self.snapshot=(frozenset(),{},frozenset())
         self.bookmarks={}
         self.bookmark_counts={}
         self.filter_snapshot=(0,{})
         self.category_ids=owned_category_ids
+        self.reply_wait=REPLY_WAIT
+        self.refresh_budget=REFRESH_BUDGET
+        self.refresh_cooldown=REFRESH_COOLDOWN
+        self._state=STATE_NONE
+        self._running=False;self._started=0.0;self._stuck_logged=False
+        self._finished=None;self._slow=False
+        self._deferred=frozenset();self._torrent_rows=()
 
     @property
     def leaves(self):return self.snapshot[0]
@@ -156,25 +195,46 @@ class NativeDownloads:
     @property
     def owned(self):return self.snapshot[2]
 
-    def _disk_items(self):
+    def _local_items(self):
         from jellyfin_downloads import Downloads
-        rows=Downloads().items()
+        return Downloads().items()
+
+    def _torrent_items(self,keep=False):
         torrents=getattr(self.provider,'torrents',None)
-        if callable(torrents):
-            try:rows.extend(item for item in torrents().finished_items() if torrent_owned(item))
-            except (OSError,ValueError,KeyError,TypeError):pass
+        if not callable(torrents):return []
+        try:rows=[item for item in torrents().finished_items() if torrent_owned(item)]
+        except (OSError,ValueError,KeyError,TypeError):
+            # For My Shows, an offline or failing torrent owner keeps the
+            # completions last verified instead of removing them.
+            return list(self._torrent_rows) if keep else []
+        self._torrent_rows=tuple(rows)
+        return rows
+
+    def _disk_items(self,local=None,keep=False):
+        rows=list(self._local_items() if local is None else local)
+        rows.extend(self._torrent_items(keep))
         unique={}
         for item in rows:
             if isinstance(item,dict):unique.setdefault(media_key(item),item)
         return list(unique.values())[:MAX_LOCAL]
 
     def refresh(self):
-        # This method runs only inside adapter.reply's worker thread. Never
-        # hold this lock while asking original Mind for an upstream response.
+        """Refresh now in the calling thread (explicit callers and the worker).
+
+        Never hold this lock while asking original Mind for an upstream
+        response, and never call this from the UI reply path.
+        """
         with self.lock:return self._refresh()
 
-    def _refresh(self):
-        rows=[item for item in self.items() if isinstance(item,dict) and
+    def _publish(self,snapshot,bookmarks,counts,state):
+        with self._state_lock:
+            if state<self._state:return False
+            self.snapshot=snapshot;self.bookmarks=bookmarks;self.bookmark_counts=counts
+            self._state=state
+            return True
+
+    def _snapshot(self,items):
+        rows=[item for item in items if isinstance(item,dict) and
               (item.get('_local_download') or torrent_owned(item)) and
               item.get('Type') in ('Movie','Episode','Video','Recording')]
         # Keep the saved copy and exact Jellyfin identities stable. Never
@@ -201,40 +261,113 @@ class NativeDownloads:
                 'UserData':{'UnplayedItemCount':sum(not self.provider.records[n].get('UserData',{}).get('Played',False)
                                                   for n in children)}})
             folders[folder]=children
-        self.snapshot=(frozenset(leaves),{n:tuple(children) for n,children in folders.items()},
-                       frozenset(leaves)|frozenset(folders))
-        self.bookmarks=self._saved_bookmarks()
+        snapshot=(frozenset(leaves),{n:tuple(children) for n,children in folders.items()},
+                  frozenset(leaves)|frozenset(folders))
+        return snapshot,leaves
+
+    def _refresh(self):
+        deadline=time.monotonic()+self.refresh_budget
+        with self._state_lock:
+            previous=dict(self.bookmarks);cold=self._state<STATE_PARTIAL
+        if self.items==self._disk_items:
+            local=self._local_items()
+            if cold:
+                # Cold start: publish verified local copies and saved titles
+                # from cached metadata before any torrent or Jellyfin request.
+                snapshot,_=self._snapshot(local)
+                self._publish(snapshot,self._cached_bookmarks(previous),{},STATE_PARTIAL)
+            items=self._disk_items(local,keep=True)
+        else:items=self.items()
+        snapshot,leaves=self._snapshot(items)
+        bookmarks,counts,kept=self._resolve_bookmarks(previous,deadline)
+        self._publish(snapshot,bookmarks,counts,STATE_COMPLETE)
+        write_bookmark_previews(bookmarks,retain=kept)
         self._publish_preview_counts()
         return leaves
 
     def _saved_bookmarks(self):
-        """Resolve only IDs the user explicitly saved; never enumerate a library.
+        """Resolve saved titles now and record their counts (explicit callers)."""
+        with self._state_lock:previous=dict(self.bookmarks)
+        result,counts,kept=self._resolve_bookmarks(previous)
+        write_bookmark_previews(result,retain=kept)
+        with self._state_lock:self.bookmark_counts=counts
+        return result
 
-        Run in the reply worker, not claims()/the socket reader. A removed or
-        unavailable saved title must not discard other bookmarks or recordings.
-        """
-        self.bookmark_counts={}
+    def _cached_bookmark(self,catalog,n,record):
+        """A saved row from already cached metadata only (no network or disk)."""
+        item=getattr(catalog,'items',{}).get(n)
+        if item is None:
+            # OnDemand loads this verified metadata dictionary at startup.
+            # Reuse the same opaque identity as ensure_item(), without making
+            # its possible network request on a cold My Shows reply.
+            identity=getattr(catalog,'restore',{}).get(n)
+            remote=getattr(getattr(catalog,'titles',None),'remote',{})
+            cached=remote.get(identity) if isinstance(remote,dict) else None
+            if isinstance(cached,dict) and cached.get('Id')==identity:item=cached
+        if not isinstance(item,dict) or item.get('Type') not in ('Movie','Series'):return None
+        try:
+            from jellyfin_myshows_display import bookmark_row
+            record=dict(record)
+            if item['Type']=='Series':record.pop('contentId',None)
+            return bookmark_row(bookmark_projection(n,item,record,'-'))
+        except (ValueError,KeyError,TypeError,AttributeError):return None
+
+    def _saved_records(self):
         catalog=getattr(self.provider,'on_demand',None)
         records=getattr(catalog,'bookmarks',{})
-        if not isinstance(records,dict) or not records:
-            write_bookmark_previews({});return {}
-        from jellyfin_myshows_display import bookmark_row
-        result={}
+        if not isinstance(records,dict) or not records:return catalog,[]
+        saved=[]
         for key,record in list(records.items())[:MAX_LOCAL]:
             n=number(key)
             if n is None or not 0x20000000<=n<0x40000000 or not isinstance(record,dict):continue
-            try:
-                catalog.ensure_item(n);item=catalog.items[n]
-                if item.get('Type') not in ('Movie','Series'):continue
-                if item['Type']=='Series':record.pop('contentId',None)
-                maker=getattr(catalog,'bookmark_item',None)
-                result[n]=bookmark_row(maker(n,'-') if maker else bookmark_projection(n,item,record,'-'))
-                if item['Type']=='Series':
-                    from native_preview_counts import available_episodes
-                    self.bookmark_counts[n]=available_episodes(catalog,item)
-            except (OSError,ValueError,KeyError,TypeError):continue
-        write_bookmark_previews(result)
+            saved.append((n,record))
+        return catalog,saved
+
+    def _cached_bookmarks(self,previous):
+        """Saved titles for a cold start: last rows, else cached metadata."""
+        catalog,saved=self._saved_records();result={}
+        for n,record in saved:
+            row=previous.get(n) or self._cached_bookmark(catalog,n,record)
+            if row is not None:result[n]=row
         return result
+
+    def _resolve_bookmarks(self,previous,deadline=None):
+        """Resolve only IDs the user explicitly saved; never enumerate a library.
+
+        Runs in the refresh worker, never in claims()/the socket reader or the
+        UI reply path. A removed or unavailable saved title must not discard
+        other bookmarks or recordings. A saved title whose provider is slow,
+        offline or failing keeps the row last published for it (or one built
+        from cached metadata) instead of disappearing. Returns rows, counts
+        and the numbers that were kept rather than resolved.
+        """
+        catalog,saved=self._saved_records()
+        if not saved:return {},{},set()
+        from jellyfin_myshows_display import bookmark_row
+        resolved={};counts={};kept=set();deferred=set()
+        # Titles the last budget did not reach go first; output order below
+        # stays the saved order, so IDs and row order do not change.
+        for n,record in sorted(saved,key=lambda pair:pair[0] not in self._deferred):
+            if deadline is not None and time.monotonic()>=deadline:deferred.add(n)
+            else:
+                try:
+                    catalog.ensure_item(n);item=catalog.items[n]
+                    if item.get('Type') not in ('Movie','Series'):continue
+                    if item['Type']=='Series':record.pop('contentId',None)
+                    maker=getattr(catalog,'bookmark_item',None)
+                    resolved[n]=bookmark_row(maker(n,'-') if maker else bookmark_projection(n,item,record,'-'))
+                except (OSError,ValueError,KeyError,TypeError):pass
+                else:
+                    if item['Type']=='Series':
+                        from native_preview_counts import available_episodes
+                        try:counts[n]=available_episodes(catalog,item)
+                        except (OSError,ValueError,KeyError,TypeError):pass
+                    continue
+            row=previous.get(n) or self._cached_bookmark(catalog,n,record)
+            if row is not None:resolved[n]=row;kept.add(n)
+        self._deferred=frozenset(deferred)
+        if deferred:print(f'OPENTE3_MYSHOWS_REFRESH_DEFERRED saved={len(deferred)}',flush=True)
+        return {n:resolved[n] for n,_ in saved if n in resolved},counts,kept
 
     def _publish_preview_counts(self):
         from native_preview_counts import write_counts
@@ -266,7 +399,8 @@ class NativeDownloads:
         except (AttributeError,TypeError,ValueError):return None
         catalog=getattr(self.provider,'on_demand',None);source=getattr(catalog,'source',None)
         matches=[]
-        with self.lock:known_counts=dict(self.bookmark_counts)
+        # Short state lock only: a running refresh must not delay this.
+        with self._state_lock:known_counts=dict(self.bookmark_counts)
         for n in known_counts:
             saved=getattr(catalog,'items',{}).get(n,{})
             if saved.get('Type')!='Series' or str(n) not in getattr(catalog,'bookmarks',{}):continue
@@ -559,8 +693,88 @@ class NativeDownloads:
         return {'type':'idSequence','objectIdAndType':ids,'isTop':reply.get('isTop',True),
                 'isBottom':reply.get('isBottom',True)}
 
+    def _request_refresh(self):
+        """Start the single background refresh unless one is running.
+
+        Returns the monotonic time until which a reply may wait for the
+        running refresh, or None when replies should use published rows now.
+        """
+        now=time.monotonic()
+        with self._state_lock:
+            if self._running:
+                if not self._stuck_logged and now-self._started>2*self.refresh_budget+60:
+                    self._stuck_logged=True
+                    print(f'OPENTE3_MYSHOWS_REFRESH_STUCK s={int(now-self._started)}',flush=True)
+                return self._started+self.reply_wait
+            if self._slow and self._finished is not None and now-self._finished<self.refresh_cooldown:
+                return None
+            self._running=True;self._started=now;self._stuck_logged=False
+        try:
+            threading.Thread(target=self._background_refresh,name='My Shows inventory',daemon=True).start()
+        except RuntimeError:
+            with self._refreshed:
+                self._running=False;self._refreshed.notify_all()
+            print('OPENTE3_MYSHOWS_REFRESH_FAILED error=RuntimeError',flush=True)
+            return None
+        return now+self.reply_wait
+
+    def _background_refresh(self):
+        started=time.monotonic();ok=False
+        try:
+            self.refresh();ok=True
+        except Exception as error:
+            # Keep every previously published row. Log the type only: no
+            # titles, IDs, URLs or credentials.
+            print(f'OPENTE3_MYSHOWS_REFRESH_FAILED error={type(error).__name__}',flush=True)
+        finally:
+            finished=time.monotonic();slow=finished-started>self.reply_wait
+            with self._refreshed:
+                self._running=False;self._finished=finished;self._slow=slow
+                self._refreshed.notify_all()
+            if slow:print(f'OPENTE3_MYSHOWS_REFRESH_SLOW ms={int((finished-started)*1000)} ok={int(ok)}',flush=True)
+
+    def _await_refresh(self,until):
+        """Wait, without holding any lock, until the refresh ends or until."""
+        if until is None:return
+        with self._refreshed:
+            while self._running:
+                remaining=until-time.monotonic()
+                if remaining<=0:break
+                self._refreshed.wait(remaining)
+
+    def _cold_start(self):
+        """Before any refresh has published: saved titles from cached metadata."""
+        with self._state_lock:
+            if self._state!=STATE_NONE:return
+        self._publish(self.snapshot,self._cached_bookmarks({}),{},STATE_PLACEHOLDER)
+
+    def _view(self):
+        """One consistent copy of the published state for a whole reply."""
+        with self._state_lock:view=copy(self)
+        catalog=getattr(self.provider,'on_demand',None)
+        saved=getattr(catalog,'bookmarks',None)
+        if isinstance(saved,dict) and view.bookmarks:
+            # A title the user removed since the last refresh is not shown
+            # again. Unavailable saved titles are never removed here.
+            saved={number(key) for key in list(saved)}
+            view.bookmarks={n:row for n,row in view.bookmarks.items() if n in saved}
+        return view
+
     def reply(self,request,body_id):
-        self.refresh()
+        """Answer one UI query without waiting on disk, torrent or Jellyfin I/O.
+
+        A refresh this reply starts is used if it completes within
+        reply_wait; otherwise the last published rows answer now and the
+        refresh updates later replies.
+        """
+        self._await_refresh(self._request_refresh())
+        self._cold_start()
+        view=self._view();filters=view.filter_snapshot
+        try:return view._answer(request,body_id)
+        finally:
+            if view.filter_snapshot is not filters:self.filter_snapshot=view.filter_snapshot
+
+    def _answer(self,request,body_id):
         if not self.leaves and not self.bookmarks:return self._native(request)
         field,requested=self.explicit(request)
         if requested is None:return self._native(request)

@@ -1,12 +1,20 @@
 """Keep the selected live HLS rendition and its audio, without probing unused tracks."""
-import re
+import re,time
 from urllib.parse import urljoin
 from urllib.request import Request,urlopen
+from urllib.error import HTTPError,URLError
 ATTR=re.compile(r'([A-Z0-9-]+)=("[^"\r\n]*"|[^,]*)')
 
-def selected_manifest(url,headers,best=False):
-    with urlopen(Request(url,headers=headers),timeout=5) as response:
-        data=response.read(512*1024+1);base=response.geturl()
+def selected_manifest(url,headers,best=False,*,on_media=None):
+    deadline=time.monotonic()+5
+    for attempt in range(2):
+        try:
+            with urlopen(Request(url,headers=headers),timeout=max(.01,deadline-time.monotonic())) as response:
+                data=response.read(512*1024+1);base=response.geturl()
+            break
+        except (OSError,URLError) as error:
+            if (attempt or time.monotonic()>=deadline or
+                isinstance(error,HTTPError) and error.code not in (500,502,503,504)):raise
     if len(data)>512*1024:raise ValueError('HLS playlist exceeds its bounded size')
     text=data.decode('utf-8-sig');lines=text.splitlines()
     if not text.lstrip().startswith('#EXTM3U'):raise ValueError('Not an HLS playlist')
@@ -16,7 +24,11 @@ def selected_manifest(url,headers,best=False):
         attrs=dict(ATTR.findall(line.partition(':')[2]))
         target=next((l.strip() for l in lines[at+1:] if l.strip() and not l.startswith('#')),None)
         if target:variants.append((attrs,urljoin(base,target)))
-    if not variants:return None
+    if not variants:
+        # Keep the successful redirect and leaf document. Resolving the entry
+        # URL again can select another backend or fail after this fetch worked.
+        if on_media is not None:on_media(data,base)
+        return None
     # Keep the first video stream, matching the existing map 0:v:0 selection.
     video=[v for v in variants if 'RESOLUTION' in v[0] or re.search(r'(avc|hvc|hev|vp0?[89]|av01|mp4v)',v[0].get('CODECS',''),re.I)]
     candidates=video or variants

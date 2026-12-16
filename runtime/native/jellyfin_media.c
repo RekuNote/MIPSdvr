@@ -1051,9 +1051,9 @@ static unsigned redirect_got(uintptr_t target,uintptr_t replacement)
 }
 
 #include "vod_miniplayer.h"
-#include "vod_return.h"
 #include "vod_channel.h"
 #include "live_playback_transition.h"
+#include "vod_return.h"
 #include "live_playback_channel.h"
 #include "hpk_input_readiness.h"
 

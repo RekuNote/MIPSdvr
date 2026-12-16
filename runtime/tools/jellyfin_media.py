@@ -121,6 +121,10 @@ def opente3_control(path):
     if path=='/control/app/netflix/start':
         from netflix_app import request_start
         return request_start(data)
+    android_launch=re.fullmatch(r'/control/app/android/([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/start',path)
+    if android_launch:
+        from android_surface import request_start
+        return request_start(android_launch[1],data)
 
     def restart_soon():
         # Let the firmware read the reply first; debian_runtime relaunches.
@@ -321,33 +325,60 @@ def live_media_source(client,identity,info):
     return source
 
 
+# Lead an unpaced live HLS read builds before the firmware consumes it, so a
+# segment fetch stall shorter than this is absorbed instead of starving the decoder.
+
 class LiveStream:
-    def __init__(self, client, identity, ffmpeg, *, timestamp_offset=0, best=False, realtime=False, diagnostic_context=None):
+    def __init__(self, client, identity, ffmpeg, *, timestamp_offset=0, best=False, realtime=False, diagnostic_context=None, continuity=None):
         self.client, self.source, self.process = client, None, None
         self.manifest_server=None;self.first_read=True
         self.source_profile=None
+        self.continuity_proxy=None;self.continuity_reader=None
+        self.continuity_stop=threading.Event()
+        self.startup_opened=time.monotonic();self.startup={}
         try:
             info = client.get(f'Items/{identity}/PlaybackInfo', userId=client.user_id)
+            self._startup_mark('playback_info_s')
             self.source = live_media_source(client,identity,info)
+            self._startup_mark('source_s')
             path = self.source['Path']
             if urlsplit(path).scheme not in ('http', 'https'):
                 raise MediaError('Unsupported live transport')
             from app_identity import version
             headers = {'User-Agent':'MIPSdvr/'+version(), **dict(self.source.get('RequiredHttpHeaders') or {})}
+            continuity_account_origin=None
             if origin(path) == origin(client.url):
                 headers['Authorization'] = client.authorization
+                continuity_account_origin=origin(client.url)
             if any(not re.fullmatch(r'[A-Za-z0-9-]+', key) or '\r' in value or '\n' in value
                    for key, value in headers.items()):
                 raise MediaError('Invalid media source headers')
+            manifest=None
             if urlsplit(path).path.lower().endswith('.m3u8'):
                 if realtime:
                     from hls_source_profile import REGISTRY
                     self.source_profile=REGISTRY.open(str(client.url)+'\0'+str(identity),timestamp_offset,diagnostic_context)
                 from hls_manifest import selected_manifest,SelectionServer
-                manifest=selected_manifest(path,headers,best=best)
-                if manifest:
+                leaf=[]
+                manifest=selected_manifest(path,headers,best=best,on_media=lambda data,base:leaf.append((data,base)))
+                if leaf:
+                    path=leaf[0][1]
+                    if continuity_account_origin and origin(path)!=continuity_account_origin:headers.pop('Authorization',None)
+                if realtime and continuity is not None:
+                    from hls_continuity_source import Ledger,Proxy,eligible_target
+                    target=eligible_target(path,manifest)
+                    if target:
+                        try:
+                            if continuity.ledger is None:continuity.ledger=Ledger()
+                            self.continuity_proxy=Proxy(target,headers,continuity.ledger,continuity_account_origin,initial=leaf[0] if leaf else None)
+                            path=self.continuity_proxy.url
+                            headers={}  # Source credentials stay inside the private fetcher.
+                        except (OSError,ValueError,UnicodeError):
+                            self.continuity_proxy=None
+                if manifest and self.continuity_proxy is None:
                     self.manifest_server=SelectionServer(manifest)
                     path=self.manifest_server.url
+            self._startup_mark('manifest_s')  # Includes private continuity proxy setup/fetch.
             command = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin',
                        '-rw_timeout', '15000000']
             if headers:
@@ -362,15 +393,19 @@ class LiveStream:
                     # once, without restarting the demuxer or replaying data
                     # already delivered from a partially read segment.
                     command += ['-seg_max_retry','1']
-            # Native DVR tuners need broadcast cadence: HLS demux can otherwise
-            # deliver many PCR seconds in one burst and break the firmware's
-            # stream clock. Ordinary IP playback is paced by the decoder.
-            if realtime:command += ['-re']
-            from live_formats import formats,options
-            media=formats(self.source,path,headers,client,identity,ffmpeg)
-            # A live input already has its source clock. The virtual decoder
-            # supplies output pacing and bounded TCP backpressure; -re adds
-            # a second clock which can stall at live timestamp transitions.
+            # First tunes and unproven inputs retain FFmpeg broadcast cadence.
+            # An eligible replacement reads repeated bytes without -re; its
+            # Reader paces every retained PCR interval, including bypass, so
+            # discarded overlap costs no replay-length wait or output burst.
+            paced_reconnect = bool(self.continuity_proxy is not None and continuity.snapshot() is not None)
+            # No -readrate_initial_burst: a read-ahead lead breaks exact picture
+            # continuity across reconnects (test_tuner_overlap ActualFeederRegression).
+            if realtime and not paced_reconnect:command += ['-re']
+            from live_formats import formats,manifest_formats,options
+            media=formats(manifest_formats(self.source,manifest),path,headers,client,identity,ffmpeg)
+            self._startup_mark('formats_s')
+            # Ordinary playback is paced by its virtual decoder. Native DVR
+            # input uses FFmpeg or retained-PCR pacing as selected above.
             # Live TV must supply a video track. Optional video mapping lets
             # a transient audio-only HLS rendition fill a Playpump forever
             # without the firmware ever starting its video decoder.
@@ -379,7 +414,7 @@ class LiveStream:
                         '-output_ts_offset',str(timestamp_offset),'-f', 'mpegts', 'pipe:1']
             # FFmpeg diagnostics may contain signed source URLs. Never send
             # them to the console, guest, logs or HTTP error response.
-            self.progress={};self.warning_counts={}
+            self.progress={'startup':self.startup};self.warning_counts={}
             # HLS segment-open lines are info-level, absent at warning. Keep
             # that level only on native tuner HLS inputs; no verbose/debug
             # output or per-frame terminal stats. The parser retains hashes.
@@ -390,13 +425,26 @@ class LiveStream:
             self.process = subprocess.Popen(owned_command(command), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self._startup_mark('spawn_s')
             if self.source_profile:
                 self.source_profile.process(getattr(self.process,'pid',None))
                 self.progress['source_profile']=self.source_profile.snapshot()
             self.progress_thread=threading.Thread(target=self._progress,daemon=True);self.progress_thread.start()
+            if self.continuity_proxy is not None:
+                from tuner_overlap import Reader
+                self.continuity_reader=Reader(self,continuity,pace=paced_reconnect,stop=self.continuity_stop)
+            elif continuity is not None:
+                continuity.enabled=False;continuity.clear_output()
         except Exception:
             self.close()
             raise
+
+    def _startup_mark(self,name):
+        # A fixed set of call sites adds at most seven elapsed scalar values.
+        # LibraryStream inherits read() without opting into live diagnostics.
+        startup=getattr(self,'startup',None)
+        if startup is not None and name not in startup:
+            startup[name]=round(max(0,time.monotonic()-self.startup_opened),6)
 
     def _progress(self):
         allowed={'frame','fps','out_time_us','out_time_ms','dup_frames','drop_frames','total_size','speed'}
@@ -436,6 +484,11 @@ class LiveStream:
                     if needle in lower:self.warning_counts[category]=self.warning_counts.get(category,0)+1
 
     def read(self):
+        result=self.continuity_reader.read() if getattr(self,'continuity_reader',None) else self._read_transport()
+        if result:self._startup_mark('first_retained_ts_s')
+        return result
+
+    def _read_transport(self):
         # Bound an upstream that never delivers packets, including protocols
         # whose nested input ignores rw_timeout. Kill only this stream process.
         if sys.platform=='linux':
@@ -446,12 +499,13 @@ class LiveStream:
                 if time.monotonic()>=deadline or getattr(self,'first_read',True) and bad>=4:
                     self._read_timeout();return b''
             result=self.process.stdout.read1(65536)
-            if result:self.first_read=False
+            if result:self.first_read=False;self._startup_mark('first_input_ts_s')
             return result
         timer = threading.Timer(25, self._read_timeout)
         timer.start()
         try:
             result=self.process.stdout.read1(65536)
+            if result:self._startup_mark('first_input_ts_s')
             if not result:
                 try:self.process.wait(timeout=.5)
                 except subprocess.TimeoutExpired:pass
@@ -460,6 +514,7 @@ class LiveStream:
             timer.cancel()
 
     def _kill(self):
+        if getattr(self,'continuity_stop',None):self.continuity_stop.set()
         if self.process and self.process.poll() is None:
             try:
                 self.process.kill()
@@ -469,6 +524,16 @@ class LiveStream:
     def _read_timeout(self):
         self.read_timed_out=True
         self._kill()
+
+    @property
+    def terminal_eof(self):
+        # An explicitly finite source that completed normally must not be
+        # reopened as an endless live channel. Missing/default duration alone
+        # is not evidence that an IPTV source has finished.
+        source=self.source or {}
+        duration=source.get('RunTimeTicks')
+        return (not getattr(self,'read_timed_out',False) and source.get('IsInfiniteStream') is False and
+            isinstance(duration,(int,float)) and duration>0 and self.process is not None and self.process.poll()==0)
 
     def close(self):
         self._kill()
@@ -488,6 +553,8 @@ class LiveStream:
         if profile:profile.close()
         if getattr(self,'manifest_server',None):
             self.manifest_server.close();self.manifest_server=None
+        if getattr(self,'continuity_proxy',None):
+            self.continuity_proxy.close();self.continuity_proxy=None
         source, self.source = self.source, None
         if source and source.get('LiveStreamId'):
             self.client.post('LiveStreams/Close', liveStreamId=source['LiveStreamId'])
@@ -952,6 +1019,7 @@ class LibraryStream(LiveStream):
         return query
 
     def _kill(self):
+        if getattr(self,'continuity_stop',None):self.continuity_stop.set()
         try:super()._kill()
         finally:
             for reader in (getattr(self,'disc_reader',None),getattr(self,'file_buffer',None)):
@@ -980,6 +1048,7 @@ class MediaGateway:
         # a non-blocking live acquire, that combination answered the tune with
         # 503 and the player stayed black (laptop, 2026-11-26).
         self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(3)
+        self.permission_lock = threading.Lock()
         self.channels, self.refreshed = set(), 0
         threading.Thread(target=self.recheck_unavailable,daemon=True).start()
 
@@ -1048,8 +1117,14 @@ class MediaGateway:
             time.sleep(2)
 
     def permitted(self, identity):
-        with self.lock:
-            if time.monotonic() - self.refreshed > 20:
+        # A slow provider's policy/inventory request must not hold the lock
+        # used by playback controls and film handoff state. Serialize only
+        # refreshes; keep the existing freshness and permission requirements.
+        with self.permission_lock:
+            with self.lock:
+                fresh=time.monotonic() - self.refreshed <= 20
+                if fresh:return identity in self.channels
+            if not fresh:
                 # Per server: its user's policy must allow Live TV (MultiSource
                 # channels() already covers only the chosen Live TV servers).
                 allowed_clients = set()
@@ -1069,8 +1144,9 @@ class MediaGateway:
                             break
                     else:
                         raise MediaError('Channel inventory exceeds transport bound')
-                self.channels, self.refreshed = channels, time.monotonic()
-            return identity in self.channels
+                with self.lock:
+                    self.channels, self.refreshed = channels, time.monotonic()
+                    return identity in self.channels
 
     def permitted_library(self,identity):
         from jellyfin_downloads import Downloads
@@ -1199,7 +1275,7 @@ class MediaGateway:
                           '/control/connection-check','/control/usb-update/prepare','/control/app/youtube/start','/control/app/netflix/start',
                           *['/control/host-scene/'+kind for kind in ('atlas-enter','guide-request','guide-enter','guide-exit')],
                           *['/control/host/'+kind for kind in ('discovery','lights','storage','remote','audio','torrents','channel-numbers')])
-                if self.path not in routes and not re.fullmatch(r'/control/usb-update/(confirm|cancel)/[0-9a-f]{32}',self.path):
+                if self.path not in routes and not re.fullmatch(r'/control/usb-update/(confirm|cancel)/[0-9a-f]{32}',self.path) and not re.fullmatch(r'/control/app/android/[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+/start',self.path):
                     self.send_error(404);return
                 done = False
                 try:
@@ -1217,6 +1293,17 @@ class MediaGateway:
                 self.wfile.write(body)
 
             def do_GET(self):
+                android_icon=re.fullmatch(r'/app/android/([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/icon.png',self.path)
+                if android_icon:
+                    from android_apps import Registry,validated_icon
+                    registry=Registry();app=registry.read()['apps'].get(android_icon[1],{})
+                    if not app.get('icon'):self.send_error(404);return
+                    path=registry.folder/app['icon']
+                    if path.is_symlink() or path.stat().st_size>2*1024**2:self.send_error(404);return
+                    body=validated_icon(path.read_bytes(),size=32)
+                    if body is None:self.send_error(404);return
+                    self.send_response(200);self.send_header('Content-Type','image/png')
+                    self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
                 if self.path=='/control/opente3/torrents-search-state':
                     from torrent_vod import preference
                     body=json.dumps(dict(enabled=preference())).encode()

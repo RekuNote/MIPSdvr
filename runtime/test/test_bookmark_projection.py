@@ -31,11 +31,13 @@ class BookmarkProjectionTest(unittest.TestCase):
         self.assertEqual(row['attribute'], ['movie'])  # the pane's only film check
         self.assertFalse(row['isFolder'])
 
-    def test_series_bookmark_keeps_folder_shape_and_gains_images(self):
+    def test_series_bookmark_opens_programme_actions_and_keeps_series_art(self):
         series = {'Name': 'Example', 'Type': 'Series', 'Overview': 'A series.', 'ChildCount': 3}
         row = bookmark_projection(5, series, {'collectionId': 'tivo:cl.5', 'createDate': 'x'}, '-',
                                   collection=collection('series'))
-        self.assertTrue(row['isFolder'])
+        self.assertFalse(row['isFolder'])
+        self.assertEqual(row['myShowsItemId'],'tivo:cl.5')
+        self.assertNotIn('contentId',row)
         self.assertEqual(row['count'], 3)
         self.assertEqual(row['image'], IMAGES)
         self.assertEqual(row['collectionForCollectionId']['collectionType'], 'series')

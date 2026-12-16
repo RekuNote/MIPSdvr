@@ -1,4 +1,4 @@
-"""Paired LAN companion service; uploads never authorize installation."""
+"""Paired LAN companion service; reviewed APK jobs need explicit confirmation."""
 import collections,concurrent.futures,hashlib,ipaddress,json,os,re,secrets,select,socket,subprocess,threading,time,uuid
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
@@ -90,6 +90,15 @@ class Service:
         self.rooms=Rooms(state,self.data,self.pc_libraries,self.identity,self.info)
         from desktop_recording_art import RecordingArt
         self.recording_art=RecordingArt(self)
+        self._android_jobs=None
+        from desktop_myshows import MyShows
+        self.myshows=MyShows(self)
+    def android_jobs(self):
+        with self.lock:
+            if self._android_jobs is None:
+                from android_install_jobs import Jobs
+                self._android_jobs=Jobs(self.data,self.identity)
+            return self._android_jobs
     def version(self):
         if self.version_fn:return self.version_fn()
         from usb_updates import installed
@@ -154,15 +163,15 @@ class Service:
         from app_identity import dvr_name
         return dict(schema=1,id=self.identity,name=dvr_name(),version=self.version()['version'],
             api_port=PORT,pairing_required=True,platform='OpenTiVo',
-            capabilities=['recordings','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents','local_channels_tvlist'])
+            capabilities=['recordings','native_myshows','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents','local_channels_tvlist','android_tv','android_apk_import','android_apk_install_jobs','app_management'])
     def query(self,key,action,empty):
         category=key[0]
-        if hasattr(self.media,'generation'):key=(self.media.generation(),key)
+        if category!='myshows' and hasattr(self.media,'generation'):key=(self.media.generation(),key)
         with self.lock:
             now=time.monotonic();entry=self.cache.get(key)
             if entry and entry['future'].done() and 'finished' not in entry:
                 try:entry['value']=entry['future'].result()
-                except Exception:entry['value']={**empty,'pending':False,'error':'This provider is currently unavailable.'}
+                except Exception:entry['value']={**empty,'pending':False,'error':'Original TiVo My Shows is currently unavailable. Try Refresh.' if category=='myshows' else 'This provider is currently unavailable.'}
                 entry['finished']=now
             ttl=1 if entry and (entry.get('value') or {}).get('pending') else 20
             if not entry or entry['future'].done() and now-entry['finished']>ttl:
@@ -283,10 +292,24 @@ class Service:
                     elif path=='/v1/activity':value=service.activity.status()
                     elif path=='/v1/now-playing':
                         # Not cached: this follows channel and playback changes on the TiVo.
-                        value=service.media.now_playing()
+                        value=service.media.now_playing(data=service.data,activity=service.activity.status())
                     elif path=='/v1/recordings':
                         offset=number('offset',0,100000);limit=max(1,number('limit',100,200))
                         value=service.query((path,offset,limit),lambda:service.media.recordings(offset,limit),{'items':[],'total':0})
+                    elif path=='/v1/myshows':
+                        offset=number('offset',0,4096);limit=max(1,number('limit',50,100));parent=query.get('parent',[None])[0]
+                        if parent is not None and not re.fullmatch('[0-9a-f]{32}',parent):raise ValueError('Invalid My Shows folder')
+                        value=service.query(('myshows',parent,offset,limit),lambda:service.myshows.page(offset,limit,parent),{'items':[],'total':0})
+                    elif re.fullmatch(r'/v1/myshows/[0-9a-f]{32}/(file|actions|art)',path):
+                        identity,action=path.split('/')[3:5]
+                        if action=='actions':return self.reply(200,service.myshows.actions(identity),head)
+                        if action=='art':
+                            body,kind=service.myshows.art(identity)
+                            self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Cache-Control','private, no-store')
+                            self.send_header('Content-Length',str(len(body)));self.end_headers()
+                            if not head:self.wfile.write(body)
+                            return
+                        return self.file(identity,head,native=True)
                     elif path=='/v1/catalog':
                         offset=number('offset',0,100000);limit=max(1,number('limit',50,200));kind=query.get('kind',['Movie'])[0]
                         text=query.get('query',[''])[0][:200]
@@ -309,8 +332,42 @@ class Service:
                         if state.get('message'):rows.append(dict(id='update',title='OpenTiVo update',body=state['message'],created_at=''))
                         value={'items':rows}
                     elif path=='/v1/apps':
-                        from youtube_package import available
-                        value={'items':[{'id':'youtube','name':'YouTube','art_url':'/v1/apps/youtube/icon'}] if available() else []}
+                        from desktop_apps import inventory
+                        value=inventory(service.data)
+                    elif path=='/v1/apps/details':
+                        from desktop_apps import details
+                        value=details(service.data,query.get('id',[''])[0])
+                    elif re.fullmatch(r'/v1/apps/apks/[0-9a-f]{32}/review',path):
+                        from desktop_apps import apk_review
+                        value=apk_review(service.data,path.split('/')[4],service.identity)
+                    elif re.fullmatch(r'/v1/apps/apks/[0-9a-f]{32}/icon',path):
+                        from desktop_apps import apk_icon
+                        try:body=apk_icon(service.data,path.split('/')[4])
+                        except ValueError:return self.reply(404,{'error':'No supported APK icon'},head)
+                        self.send_response(200);self.send_header('Content-Type','image/png')
+                        self.send_header('Cache-Control','private, no-store');self.send_header('Content-Length',str(len(body)));self.end_headers()
+                        if not head:self.wfile.write(body)
+                        return
+                    elif path=='/v1/android/apks':
+                        from android_upload import pending
+                        value=pending(service.data)
+                    elif path=='/v1/android/support':
+                        from android_install_jobs import support
+                        value=support(service.data)
+                    elif re.fullmatch(r'/v1/android/apks/[0-9a-f]{32}/review',path):
+                        from android_install_jobs import review
+                        value=review(service.data,path.split('/')[4],service.identity)
+                    elif re.fullmatch(r'/v1/android/install-jobs/[0-9a-f]{32}',path):
+                        value=service.android_jobs().get(path.rsplit('/',1)[1])
+                    elif path=='/v1/android/install-jobs':
+                        value=service.android_jobs().recent()
+                    elif re.fullmatch(r'/v1/apps/android/[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+/icon',path):
+                        from android_upload import icon
+                        body=icon(service.data,path.split('/')[4])
+                        self.send_response(200);self.send_header('Content-Type','image/png')
+                        self.send_header('Cache-Control','private, no-store');self.send_header('Content-Length',str(len(body)));self.end_headers()
+                        if not head:self.wfile.write(body)
+                        return
                     elif path=='/v1/apps/youtube/icon':
                         from youtube_package import INSTALL
                         body=(INSTALL/'youtube.png').read_bytes()
@@ -367,8 +424,9 @@ class Service:
                         return self.reply(200,{'token':token,'device_id':service.identity})
                     if not self.access():return self.reply(401,{'error':'Pair this desktop with your OpenTiVo'})
                     if path=='/v1/updates':return self.upload_update()
+                    if path=='/v1/android/apks':return self.upload_android_apk()
                     if path=='/v1/local-channels/tvlist':
-                        from local_channels import import_tvlist
+                        from local_channels import import_tvlist,TvListRecordingConflict
                         from local_channels_tvlist import loads,MAX_FILE_BYTES,TvListError
                         if self.headers.get_content_type()!='application/json':
                             return self.reply(400,{'error':'Choose a JSON .TVLIST source-list file.'})
@@ -376,9 +434,15 @@ class Service:
                         if not 0<size<=MAX_FILE_BYTES:return self.reply(400,{'error':'Choose a .TVLIST file of at most 32 MiB.'})
                         try:result=import_tvlist(loads(self.rfile.read(size)))
                         except TvListError as error:return self.reply(400,{'error':str(error)})
+                        except TvListRecordingConflict as error:return self.reply(409,{'error':str(error)})
                         except ValueError:return self.reply(409,{'error':'Local Channels cannot import yet. Finish installing or applying its current settings, then try again.'})
                         return self.reply(202 if result.get('pending') else 200,result)
                     row=self.body()
+                    if path=='/v1/android/install-jobs':
+                        if service.busy():return self.reply(409,{'error':'Another installation is in progress'})
+                        try:value=service.android_jobs().start(row)
+                        except RuntimeError:return self.reply(409,{'error':'Enable Android support and wait for any current installation before reviewing this APK again.'})
+                        return self.reply(202,value)
                     if path.startswith('/v1/torrents/'):
                         result=service.torrents.post(path.removeprefix('/v1/torrents/'),row)
                         with service.lock:service.cache={key:value for key,value in service.cache.items() if value.get('category')!='torrents'}
@@ -409,9 +473,27 @@ class Service:
                         key=str(row.get('key','')).upper()
                         if key not in KEYS:raise ValueError('Invalid remote key')
                         send([key],port=31340);return self.reply(200,{'ok':True})
+                    if path=='/v1/apps/apks/discard':
+                        from desktop_apps import discard_apk
+                        from desktop_apps import jobs
+                        manager=service.android_jobs() if hasattr(service,'android_jobs') else jobs(service.data,service.identity)
+                        return self.reply(200,discard_apk(service.data,row,manager))
+                    if path=='/v1/apps/action':
+                        from desktop_apps import action
+                        try:return self.reply(200,action(service.data,row))
+                        except (ValueError,RuntimeError) as error:return self.reply(409,{'error':str(error)})
                     if path=='/v1/apps/launch' and row.get('id')=='youtube':
                         from youtube_app import request_start
                         if not request_start(service.data):return self.reply(409,{'error':'YouTube is not ready on the device'})
+                        return self.reply(202,{'ok':True})
+                    if path=='/v1/apps/launch' and isinstance(row.get('id'),str) and row['id'].startswith('android:'):
+                        from android_surface import request_start
+                        from android_apps import PACKAGE
+                        if set(row)!={'id'}:raise ValueError('Choose an installed Android application')
+                        package=row['id'].removeprefix('android:')
+                        if not PACKAGE.fullmatch(package):raise ValueError('Choose an installed Android application')
+                        if not request_start(package,service.data):
+                            return self.reply(409,{'error':'Android application presentation is not ready on the device'})
                         return self.reply(202,{'ok':True})
                     if path=='/v1/play' and row.get('kind')=='live':
                         channel=str(row.get('channel_number',''))
@@ -625,6 +707,22 @@ class Service:
                         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=3)
                         if process.stdout:process.stdout.close()
                     service.streams.release()
+            def upload_android_apk(self):
+                from android_upload import stage,MAX_UPLOAD_BYTES
+                if self.headers.get_content_type() not in ('application/vnd.android.package-archive','application/octet-stream'):
+                    return self.reply(415,{'error':'Choose one Android TV APK'})
+                if self.headers.get('Transfer-Encoding'):
+                    return self.reply(400,{'error':'APK uploads require an explicit Content-Length'})
+                try:length=int(self.headers.get('Content-Length','0'))
+                except ValueError:return self.reply(400,{'error':'Invalid APK upload length'})
+                if not 0<length<=MAX_UPLOAD_BYTES:return self.reply(413,{'error':'Choose an APK of 512 MiB or less'})
+                if service.busy() or not service.upload.acquire(blocking=False):
+                    return self.reply(409,{'error':'Another upload or installation is in progress'})
+                try:
+                    self.request.settimeout(120)
+                    result=stage(self.rfile,length,service.data,self.headers.get('X-Content-SHA256'))
+                    return self.reply(202,dict(result,message='Uploaded. Review and confirm Install in Desktop or Settings > Appearance > Android TV Apps.'))
+                finally:service.upload.release()
             def upload_update(self):
                 if self.headers.get_content_type()!='application/zip':return self.reply(415,{'error':'Choose an exported OpenTiVo update'})
                 if service.busy() or not service.upload.acquire(blocking=False):return self.reply(409,{'error':'Another installation is in progress'})
@@ -633,14 +731,16 @@ class Service:
                     value=stage(self.rfile,length,current,service.firmware(),can_publish=lambda:not service.busy() and service.version()==current)
                     return self.reply(202,dict(staged=True,**value,message='Confirm the update on your OpenTiVo'))
                 finally:service.upload.release()
-            def file(self,identity,head):
-                stream,size,kind=service.media.file(identity)
+            def file(self,identity,head,native=False):
+                stream,size,kind=service.myshows.file(identity) if native else service.media.file(identity)
                 try:
                     self.send_response(200);self.send_header('Content-Type',kind)
                     if size:self.send_header('Content-Length',str(size))
                     self.end_headers()
                     if not head:
-                        while chunk:=stream.read(256*1024):self.wfile.write(chunk)
+                        while chunk:=stream.read(256*1024):
+                            if native and not self.access():return
+                            self.wfile.write(chunk)
                 finally:stream.close()
             def stream(self,identity,head):
                 if not service.streams.acquire(blocking=False):return self.reply(429,{'error':'Two desktop streams are already playing'},head)

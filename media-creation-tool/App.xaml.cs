@@ -138,7 +138,7 @@ public partial class App : Application
             }
             lines.Add($"payload ok={ok} bad={bad}");
             DesktopGenerator.VerifyBundle(lines);
-            foreach (var name in new[] { "Create-Usb.ps1", "live-bottom-hook", "live-start.sh", @"live\launch_native.py", @"live\native_installer.py", @"live\wifi_setup.py", @"live\network_probe.py", @"live\installer.py", @"live\install_system.py", @"live\post-install.py", @"live\opentivo-network-watchdog.py", @"live\HelveticaNeue.ttf", @"live\tivo-white.png" })
+            foreach (var name in new[] { "Create-Usb.ps1", "PremiereImage.ps1", "live-bottom-hook", "live-start.sh", @"live\launch_native.py", @"live\native_installer.py", @"live\wifi_setup.py", @"live\network_probe.py", @"live\installer.py", @"live\install_system.py", @"live\post-install.py", @"live\HelveticaNeue.ttf", @"live\tivo-white.png" })
                 lines.Add((Present("installer", name) ? "present " : "MISSING ") + @"installer\" + name);
             foreach (var name in new[] { "version.json", "live-runtime-manifest.json", "live-runtime.ext4.gz", @"adapters\libopentivo-live-installer.so", @"live-python\indexed_gzip\indexed_gzip.cpython-313-x86_64-linux-gnu.so" })
                 lines.Add((Present("payload", name) ? "present " : "MISSING ") + @"payload\" + name);

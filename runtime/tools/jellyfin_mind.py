@@ -38,6 +38,8 @@ import jellyfin_artwork
 from jellyfin_myshows_display import title_year, recording_item, bookmark_row
 from myshows_metadata import metadata as preview_metadata
 
+import youtube_app
+importlib.reload(youtube_app)
 importlib.reload(jellyfin_catalog)
 importlib.reload(jellyfin_library_cache)
 configured_source = importlib.reload(jellyfin_source).configured_source

@@ -28,7 +28,7 @@ GUIDE_REFRESH_AGE=6*3600   # ask Jellyfin to fetch fresh listings no more often 
 
 
 REPAIR_AGE=3600      # retry a channel the firmware did not keep no more often than this
-imported_rows={}     # channel number -> {import line: end time} already in the native guide
+imported_rows={}     # channel number -> {import line: (begin,end)} in the native guide
 repaired={}          # channel number -> when unchanged listings were last imported again
 exhausted={}         # channel number -> native end time when Jellyfin had nothing further
 stopping=threading.Event()
@@ -121,6 +121,11 @@ def unchanged(number,programmes,ends,now):
     """
     known=imported_rows.get(number)
     if known is None or any(line not in known for _,_,line in programmes):return False
+    window=getattr(programmes,'window',None)
+    if window is not None:
+        begin,end=window;current={line for _,_,line in programmes}
+        if any(line not in current and left<end and right>begin
+               for line,(left,right) in known.items()):return False
     if ends.get(number,0)>=listed_until(programmes,int(now)-int(now)%1800):return True
     if now-repaired.get(number,0)<REPAIR_AGE:return True
     repaired[number]=now
@@ -129,8 +134,10 @@ def unchanged(number,programmes,ends,now):
 
 def remember(records,now):
     for number,programmes in records.items():
-        kept={line:end for line,end in imported_rows.get(number,{}).items() if end>now-7200}
-        kept.update((line,end) for _,end,line in programmes);imported_rows[number]=kept
+        window=getattr(programmes,'window',None)
+        kept={line:(begin,end) for line,(begin,end) in imported_rows.get(number,{}).items()
+              if end>now-7200 and (window is None or begin>=window[1] or end<=window[0])}
+        kept.update((line,(begin,end)) for begin,end,line in programmes);imported_rows[number]=kept
 
 
 def refresh_jellyfin_guide(source):
@@ -206,14 +213,21 @@ def cycle(source,data,execute,prepare,allocate_numbers):
         visible=set()  # Existing missing-coverage repairs still run.
     pending=current_refresh_numbers(entries,ends,visible,time.time())
     imported=0;stations=0
-    gaps=sum(entry['number'][1]==0 and ends.get(entry['number'][0],0)<time.time()+LOOKAHEAD for entry in entries)
-    if gaps*4>len(entries):refresh_jellyfin_guide(source)
     script=data/'jellyfin/native-epg-refresh.tcl'
-    changed=[];now=time.time()
+    changed=[];now=time.time();provider={}
     for at in range(0,len(pending),60):
         if stopping.is_set():raise SessionChanged()
-        changed+=prepare(Frozen(),script,hours=HOURS,channel_numbers=pending[at:at+60],
-                         skip=lambda number,programmes:unchanged(number,programmes,ends,now))['numbers']
+        report=prepare(Frozen(),script,hours=HOURS,channel_numbers=pending[at:at+60],
+                       skip=lambda number,programmes:unchanged(number,programmes,ends,now))
+        changed+=report['numbers'];provider.update(report.get('listed') or {})
+    # Native rows include "no listings" placeholders. Judge how far the real
+    # provider listings reach, or a placeholder would hide that they ran out.
+    origin=int(now)-int(now)%1800
+    def until(number):
+        spans=provider.get(number)
+        return ends.get(number,0) if spans is None else listed_until([(b,e,None) for b,e in spans],origin)
+    gaps=sum(entry['number'][1]==0 and until(entry['number'][0])<now+LOOKAHEAD for entry in entries)
+    if gaps*4>len(entries):refresh_jellyfin_guide(source)
     order={number:at for at,number in enumerate(pending)};changed.sort(key=order.get)
     for at in range(0,len(changed),BATCH):
         if stopping.is_set():raise SessionChanged()

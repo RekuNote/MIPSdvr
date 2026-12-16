@@ -71,7 +71,7 @@ def loading_texture(original,expected):
             colour=tuple(round(value*max(r,g,b)/255) for value in WARM_WHITE)
             pixels.append((*colour,a))
         else:pixels.append((r,g,b,a))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def white_badge(original):
@@ -104,7 +104,7 @@ def white_badge(original):
         # existing glyphs and a thin silhouette edge become neutral white.
         if a>=128 and inner.getpixel((x,y))<max(0,a-40):value=235
         result.append((value,value,value,a))
-    image.putdata(result);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    image.putdata(result);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def icon_role(key,value):
@@ -132,7 +132,7 @@ def transform_icon(original,role):
         # Rivo's actual popup hint uses neutral RGB223 with its authored
         # translucency. Preserve native geometry and alpha, not blue bevels.
         result=[(223,223,223,a) for r,g,b,a in pixels]
-        image.putdata(result);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+        image.putdata(result);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
     def eligible(pixel):
         r,g,b,a=pixel
         # A folder's dark-blue transfer badge has no green component; keep it.
@@ -150,7 +150,7 @@ def transform_icon(original,role):
             white=(235,235,235) if role=='mail' else WARM_WHITE
             colour=tuple(round(value*max(r,g,b)/peak) for value in white)
         result.append((*colour,a))
-    image.putdata(result);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    image.putdata(result);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def prepare(session,firmware,overlays=(),config=None):

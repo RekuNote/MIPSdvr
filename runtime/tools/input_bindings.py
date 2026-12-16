@@ -45,6 +45,11 @@ def set_binding(kind,code,button,receiver=None):
     mapping[str(code)]=button;save(value)
 def learning():
     try:
-        state=json.loads((root()/'input-learning.json').read_text())
-        return state if state.get('expires',0)>time.monotonic() else None
-    except (OSError,ValueError):return None
+        path=root()/'input-learning.json'
+        state=json.loads(path.read_text())
+        if not isinstance(state,dict):return None
+        # The setup screen renews this two-second lease. Its monotonic expiry
+        # alone can become valid again after reboot, so require a fresh file too.
+        age=time.time()-path.stat().st_mtime
+        return state if 0<=age<=3 and state.get('expires',0)>time.monotonic() else None
+    except (OSError,ValueError,TypeError):return None

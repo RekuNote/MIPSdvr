@@ -69,7 +69,7 @@ class Hardware:
                 system=system or host_volume(node)
             if usb and not system and node.get('fstype') in ('vfat','exfat','ext4','ntfs','ntfs3','xfs','btrfs'):
                 label=str(node.get('label') or '')
-                if label.casefold()!='homeworkforprobation' and not any(v in label.lower() for v in ('opentivo','debian','installer')):
+                if not any(v in label.lower() for v in ('opentivo','debian','installer')):
                     row=dict(node);row['model']=str(model).strip();result.append(row)
             for child in node.get('children') or []:walk(child,usb,model,system)
         for node in json.loads(output)['blockdevices']:walk(node)

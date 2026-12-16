@@ -124,7 +124,9 @@ class NativeEpisodeReplies(unittest.TestCase):
         self.demand.ensure_item=lambda number:None;self.demand.title_variants=lambda number:[number]
         self.demand.images=lambda *a,**kw:{};self.demand.offer=lambda n:dict(type='offer',offerId='tivo:of.'+str(n))
         self.demand.content=lambda n:dict(type='content',contentId='tivo:ct.'+str(n))
-        self.demand.remember=lambda item:int(item['Id'],16)
+        def remember(item):
+            number=int(item['Id'],16);self.demand.items[number]=dict(item);return number
+        self.demand.remember=remember
         self.demand.lock=threading.Lock();self.demand.handles=lambda request:True
     def request(self,**values):return dict(collectionId=['tivo:cl.'+str(self.number)],**values)
     def test_direct_and_season_lists_stay_open_until_pending_request_finishes(self):

@@ -38,6 +38,7 @@ static class Tests
    foreach(var address in new[]{"http://example.invalid/v1/file","//example.invalid/v1/file","http://person@127.0.0.1:"+server.Port+"/v1/file"})await Reject<InvalidDataException>(()=>Task.Run(()=>client.Resolve(address)),"same-origin media validation");
    string output=Path.Combine(temporary,"recording.mkv");long progress=0;await client.Download("v1/file",output,new InlineProgress(v=>progress=v.Done),CancellationToken.None);Check(File.ReadAllBytes(output).SequenceEqual(Fixture.Media)&&progress==Fixture.Media.Length,"recording bytes and real transfer progress");
    string upload=Path.Combine(temporary,"release.zip");File.WriteAllBytes(upload,new byte[]{1,2,3,4});var staged=await client.Upload(upload,new InlineProgress(_=>{}),CancellationToken.None);Check(J.P(staged,"staged").ValueKind==JsonValueKind.True&&server.Upload.SequenceEqual(new byte[]{1,2,3,4}),"OTA sends raw ZIP and stages without starting installation");
+   var apk=await client.UploadApk(upload,new InlineProgress(_=>{}),CancellationToken.None);Check(J.S(apk,"id")=="apk-fixture"&&server.Upload.SequenceEqual(new byte[]{1,2,3,4})&&server.ApkContentType=="application/vnd.android.package-archive","APK upload keeps exact bytes and Android content type");Check(!server.Paths.ContainsKey("/v1/android/install-jobs"),"dropping an APK uploads for review without starting installation");
    await client.Post("v1/remote",new{key="PAUSE"});Check(server.Remote=="PAUSE","paired remote JSON contract");
    var offered=DeviceActions.From(await client.Ready("v1/media/action-id/actions",CancellationToken.None,interval:TimeSpan.FromMilliseconds(10)));Check(offered.PlayOnTiVo&&offered.DownloadToTiVo&&offered.WatchlistSupported,"details action availability comes from paired backend");
    await client.Post("v1/media/action-id/play-on-tivo",new{});await client.Post("v1/media/action-id/download-to-tivo",new{});Check(server.DevicePlays==1&&server.DeviceDownloads==1,"device play and DVR download use separate explicit routes");
@@ -88,7 +89,7 @@ static class Tests
 
 sealed class Fixture:IAsyncDisposable
 {
- readonly TcpListener listener=new(IPAddress.Loopback,0);readonly CancellationTokenSource stop=new();int recordings;public int Port{get;}public byte[] Upload=[];public string Remote="";public int DevicePlays,DeviceDownloads;int actionReads,variantReads;public bool InWatchlist;public ConcurrentDictionary<string,int> Paths=new();public static readonly byte[] Media=Encoding.ASCII.GetBytes("fixture media for range and transfer verification");
+ readonly TcpListener listener=new(IPAddress.Loopback,0);readonly CancellationTokenSource stop=new();int recordings;public int Port{get;}public byte[] Upload=[];public string Remote="",ApkContentType="";public int DevicePlays,DeviceDownloads;int actionReads,variantReads;public bool InWatchlist;public ConcurrentDictionary<string,int> Paths=new();public static readonly byte[] Media=Encoding.ASCII.GetBytes("fixture media for range and transfer verification");
  public Fixture(){listener.Start();Port=((IPEndPoint)listener.LocalEndpoint).Port;_=Accept();}
  async Task Accept(){try{while(!stop.IsCancellationRequested){var client=await listener.AcceptTcpClientAsync(stop.Token);_=Serve(client);}}catch(OperationCanceledException){}catch(SocketException){}}
  async Task Serve(TcpClient tcp)
@@ -109,6 +110,7 @@ sealed class Fixture:IAsyncDisposable
    if(path=="/v1/redirect"){await Reply(302,[],"Location: http://127.0.0.1:"+Port+"/v1/leak\r\n");return;}
    if(path=="/v1/file"){if(headers.TryGetValue("Range",out var range)){var parts=range.Replace("bytes=","").Split('-');int from=int.Parse(parts[0]),to=int.Parse(parts[1]);await Reply(206,Media.Skip(from).Take(to-from+1).ToArray(),$"Content-Range: bytes {from}-{to}/{Media.Length}\r\n");}else await Reply(200,Media);return;}
    if(path=="/v1/updates"){Upload=body;await Json(200,new{staged=true,version="0.1.0",message="Confirm the update on your OpenTiVo"});return;}
+   if(path=="/v1/android/apks"){Upload=body;ApkContentType=headers.GetValueOrDefault("Content-Type","");await Json(202,new{id="apk-fixture",installed=false});return;}
    if(path=="/v1/media/group/variants"){bool pending=Interlocked.Increment(ref variantReads)==1;await Json(200,new{pending,items=new[]{new{id="variant-a",title="One title",provider="Fixture provider A",stream_url="/v1/media/variant-a/stream"},new{id="variant-b",title="One title",provider="Fixture provider B",stream_url="/v1/media/variant-b/stream"}}.Take(pending?1:2)});return;}
    if(path=="/v1/media/action-id/actions"){if(Interlocked.Increment(ref actionReads)==1){await Json(200,new{pending=true});return;}await Json(200,new{play_on_tivo=true,download_to_tivo=true,watchlist_supported=true,in_watchlist=InWatchlist,wishlist_supported=false,download_state=DeviceDownloads>0?"queued":""});return;}
    if(path=="/v1/media/action-id/play-on-tivo"){DevicePlays++;await Json(202,new{message="Playing on your TiVo"});return;}

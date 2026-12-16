@@ -296,11 +296,14 @@ class AppearanceMenu(ServerMenu):
         from appearance import resolve,THEMES,LAYOUTS
         from uhd import enabled
         from art_crop_ocr import enabled as text_crops_enabled
+        from host_performance import profile,PROFILES
         values=resolve();self.page='appearance'
         rows=[('Themes: '+dict(THEMES)[values['theme']],self.themes),
               ('Layout: '+dict(LAYOUTS)[values['layout']],self.layouts),
               ('4K Support (Experimental): '+('On' if enabled() else 'Off'),self.toggle_uhd),
-              ('Text-aware thumbnail cropping: '+('On' if text_crops_enabled() else 'Off'),self.toggle_text_crops)]
+              ('Text-aware thumbnail cropping: '+('On' if text_crops_enabled() else 'Off'),self.toggle_text_crops),
+              ('Performance: '+dict(PROFILES)[profile()],self.performance),
+              ('Android TV Apps',self.android_apps)]
         if self.problem:rows.append((self.problem,None))
         if values!=self.applied:
             rows.append(('Apply and Restart',self.apply_appearance))
@@ -320,6 +323,29 @@ class AppearanceMenu(ServerMenu):
     def themes(self):
         from appearance import THEMES
         self.appearance_choices('theme','Themes',THEMES)
+
+    def android_apps(self):
+        from android_settings import open_menu
+        return open_menu(self.data,self.firmware,self.restart)
+
+    def performance(self):
+        from host_performance import describe,PROFILES
+        state=describe();self.page='performance'
+        rows=[(label+(' (selected)' if value==state['profile'] else ''),
+               lambda value=value:self.choose_performance(value)) for value,label in PROFILES]
+        effective=dict(PROFILES)[state['effective_profile']]
+        rows.append(('Auto selects '+('Low power' if state['auto_reasons'] else 'Full quality')+'. Current: '+effective+'.',None))
+        rows.append(('Low power reduces artwork processing and high-rate video work. Scheduling changes apply after restart.',None))
+        rows.append(('Apply and Restart',self.apply_appearance))
+        if self.problem:rows.append((self.problem,None))
+        rows.append(('Back to Appearance',self.appearance))
+        self.show_appearance_page('Performance',rows,self.appearance)
+
+    def choose_performance(self,value):
+        from host_performance import set_profile
+        try:set_profile(value);self.problem=''
+        except (OSError,ValueError):self.problem='Unable to save performance. Please try again.'
+        self.performance()
 
     def layouts(self):
         from appearance import LAYOUTS

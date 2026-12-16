@@ -6,6 +6,26 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Match build_linux_user_adapter.sh: the installed adapter includes the native
+# menu/application, presentation and network hooks as well as the core ABI.
+LINUX_USER_SOURCES = (
+    'hpk_clock.c', 'linux_user_dirent.c', 'linux_user_disk.c', 'system_info_host.c',
+    'rf_policy.c', 'channel_numbers.c', 'channel_categories.c', 'tmk_shm.c',
+    'hpk_guest_devices.c', 'fault_trace.c', 'tmk_locale.c', 'library_lists.c',
+    'series_bookmark.c', 'bookmark_preview.c', 'channel_cache_safety.c',
+    'channel_quality.c', 'torrents_browse_list.c', 'live_signal_recovery.c',
+    'paused_seek.c', 'fullscreen_trick_bar.c', 'miniplayer_aperture.c',
+    'jellyfin_media.c', 'settings_rpc_trace.c', 'legacy_libc.c',
+    'live_channel_presentation.c', 'guide_tune_trace.c', 'vod_launch_trace.c',
+    'settings_autoboot.c', 'banner_service.c', 'settings_channels.c',
+    'central_menu.c', 'central_layout.c', 'find_torrents.c', 'central_host.c',
+    'torrents_search_options.c', 'host_info.c', 'network_summary.c',
+    'thumbnail_layout.c', 'native_repaint.c', 'discovery_refresh.c',
+    'discovery_cards.c', 'myshows_options.c', 'download_route.c',
+    'device_name.c', 'channel_logos.c', 'network_wifi.c', 'phone_home.c',
+    'vudu_lifecycle.c', 'vudu_thread_policy.c', 'youtube_app.c', 'appact_mrv.c',
+)
+
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
@@ -42,10 +62,9 @@ def main():
         command.extend(("-isystem", str(path)))
     if args.trace_clock:
         command.append("-DOPENTE3_TRACE_CLOCK")
-    sources = ('hpk_clock.c','linux_user_dirent.c','linux_user_disk.c','tmk_shm.c','hpk_guest_devices.c','tmk_locale.c') if args.linux_user else ('hpk_clock.c',) if args.clock_only else () if args.frame_present else ("nexus_graphics.c", "nexus_media.c", "nexus_transport.c") if args.nexus else (
+    sources = LINUX_USER_SOURCES if args.linux_user else ('hpk_clock.c',) if args.clock_only else () if args.frame_present else ("nexus_graphics.c", "nexus_media.c", "nexus_transport.c") if args.nexus else (
         "hpk_clock.c", "hpk_guest_devices.c", "tmk_shm.c", "tmk_locale.c", "jellyfin_media.c",
     )
-    if args.linux_user:sources=(*sources,'jellyfin_media.c')
     command.extend(str(ROOT / "native" / name) for name in sources)
     if args.native_present:
         if not args.nexus or args.frame_present:
@@ -68,7 +87,7 @@ def main():
         if args.nexus:
             cli.error("--trace-body-config applies to the runtime shim, not --nexus")
         command.append(str(ROOT / "native/body_config_trace.c"))
-    if args.trace_settings:
+    if args.trace_settings and not args.linux_user:
         if args.nexus:
             cli.error('--trace-settings applies to the runtime shim, not --nexus')
         command.append(str(ROOT / 'native/settings_rpc_trace.c'))
@@ -101,4 +120,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

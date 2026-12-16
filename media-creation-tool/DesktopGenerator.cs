@@ -126,11 +126,11 @@ public static class DesktopGenerator
         report.Add($"desktop components ok={bundle.Files.Length} bad=0 template_logo_free=true template_font_policy=embedded-prior-helvetica");
         return bundle.Files.Length;
     }
-    static string ExpectedVhd()
+    static string ExpectedFirmware()
     {
         using var stream = Resource("bundle/payload/build.json"); using var doc = JsonDocument.Parse(stream);
-        var hash = doc.RootElement.GetProperty("vhd_sha256").GetString() ?? "";
-        if (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c))) throw new InvalidDataException("The supported VHD identity is missing.");
+        var hash = doc.RootElement.GetProperty("tivoapp_sha256").GetString() ?? "";
+        if (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c))) throw new InvalidDataException("The supported Premiere firmware identity is missing.");
         return hash;
     }
     internal static Task<DesktopFirmwareAssets> ReadLogoAsync(string input, IProgress<string>? progress = null,
@@ -147,7 +147,7 @@ public static class DesktopGenerator
                 string target = Path.Combine(work, row.Path.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!); CopyVerified(row, target);
             }
-            return await VhdAssetExtractor.ExtractLogoAsync(input, ExpectedVhd(), Path.Combine(work, "tools", "7z.exe"),
+            return await VhdAssetExtractor.ExtractLogoAsync(input, ExpectedFirmware(), Path.Combine(work, "tools", "7z.exe"),
                 Path.Combine(work, "firmware"), progress, cancellation).ConfigureAwait(false);
         }
         finally
@@ -191,7 +191,7 @@ public static class DesktopGenerator
                 cancellation.ThrowIfCancellationRequested(); var target = Path.Combine(work, row.Path.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!); CopyVerified(row, target);
             }
-            var extracted = selected?.Assets ?? await VhdAssetExtractor.ExtractLogoAsync(input, ExpectedVhd(), Path.Combine(work, "tools", "7z.exe"),
+            var extracted = selected?.Assets ?? await VhdAssetExtractor.ExtractLogoAsync(input, ExpectedFirmware(), Path.Combine(work, "tools", "7z.exe"),
                 Path.Combine(work, "firmware"), progress, cancellation).ConfigureAwait(false);
             selected?.RequireCurrentSource();
             cancellation.ThrowIfCancellationRequested(); progress?.Report("Creating OpenTiVo Desktop...");

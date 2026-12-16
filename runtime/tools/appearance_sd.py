@@ -196,7 +196,7 @@ def modal_frame_texture(original,size,edges,colour_key=False):
     for coverage,inside in zip(alpha.getdata(),inner.getdata()):
         edge=max(0,coverage-inside)/coverage if coverage else 0
         pixels.append((*(round(v*edge) for v in (173,120,149)),coverage))
-    image.putdata(pixels);out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    image.putdata(pixels);out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def recolour_blue(original,branding=()):
@@ -228,7 +228,7 @@ def recolour_blue(original,branding=()):
         darkness=min(1,luminance/12)
         rgb=tuple(round((a+(b-a)*amount)*darkness) for a,b in zip((23,10,16),(173,120,149)))
         pixels.append((*rgb,alpha))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG')
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1)
     return output.getvalue()
 
 
@@ -251,7 +251,7 @@ def white_new_badge(original):
         value=round(235*max(0,min(1,(high-luminance((r,g,b)))/(high-low))))
         if inner.getpixel((i%image.width,i//image.width))<max(0,a-40):value=235
         result.append((value,value,value,a))
-    image.putdata(result);out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    image.putdata(result);out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def white_menu_glyph(original):
@@ -265,7 +265,7 @@ def white_menu_glyph(original):
     # indicator beside the tick. Keep that colour while whitening the tick.
     image.putdata([(r,g,b,a) if g>r+10 and g>b+10 or r>g+20 and r>b+20
                    else (255,255,255,a) for r,g,b,a in image.getdata()])
-    out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def signal_osd_texture(original,size):
@@ -275,7 +275,7 @@ def signal_osd_texture(original,size):
         if source.format!='PNG' or source.size!=size:raise ValueError('Unrecognized signal notification frame')
         image=source.convert('RGBA')
     image.putdata([(*SIGNAL_OSD_BACKGROUND,a) for r,g,b,a in image.getdata()])
-    out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def sd_background_texture(original):
@@ -312,7 +312,7 @@ def sd_background_texture(original):
             strength=max(max(0,1-abs(distance)),.12*math.exp(-distance*distance/18))
             colour=tuple(round(v+(w-v)*strength) for v,w in zip(base,BORDER))
         pixels.append((*colour,a))
-    image.putdata(pixels);out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    image.putdata(pixels);out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def hd_menu_background_texture(original,tile):
@@ -349,7 +349,7 @@ def hd_menu_background_texture(original,tile):
             coverage=max(0,min(1,(r-back-3)/(145-back-3)))
             colour=tuple(round(v+(w-v)*coverage) for v,w in zip(colour,(154,148,150)))
         pixels.append((*colour,a))
-    image.putdata(pixels);out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    image.putdata(pixels);out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def guide_header_texture(original):
@@ -396,7 +396,7 @@ def guide_header_texture(original):
             not (912<=x<1280 and y<207) and (r,g,b,a)==(0,0,0,255)):
             colour=(0,0,0);a=0
         pixels.append((*colour,a))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def guide_video_footer_texture(original):
@@ -412,7 +412,7 @@ def guide_video_footer_texture(original):
         r,g,b,a=result.getpixel((x,0))
         if (r,g,b)!=(2,2,2):raise ValueError('Unrecognized native Guide footer rim')
         result.putpixel((x,0),(0,0,0,0))
-    output=io.BytesIO();result.save(output,'PNG');return output.getvalue()
+    output=io.BytesIO();result.save(output,'PNG', compress_level=1);return output.getvalue()
 
 
 def playback_texture(original,role,cap_side=None):
@@ -469,7 +469,7 @@ def playback_texture(original,role,cap_side=None):
             elif r==g==b and r<=16:
                 colour=(0,0,0)  # Native transport timebox's RGB14 backing.
         pixels.append((*colour,a))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def timebox_geometry(original,cap_side=None):
@@ -508,7 +508,7 @@ def timebox_geometry(original,cap_side=None):
         if cap_side is None and a and (max(r,g,b)>20 or max(r,g,b)-min(r,g,b)>14):
             colour=(r,g,b)
         pixels.append((*colour,coverage))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def outline_transport_glyph(original):
@@ -532,7 +532,7 @@ def outline_transport_glyph(original):
     if not interior.getbbox():interior=mask.filter(ImageFilter.MinFilter(3))
     image.putdata([(0,0,0,a) if inside else (r,g,b,a)
                    for (r,g,b,a),inside in zip(image.getdata(),interior.getdata())])
-    output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def replay_base_geometry(original):
@@ -565,7 +565,7 @@ def replay_base_geometry(original):
             r,g,b,a=image.getpixel((x,y))
             if r==g==b==0 and alpha.getpixel((x,y))>a:image.putpixel((x,y),(*PLAYBACK_PLUM,a))
     image.putalpha(alpha)
-    output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 # These are resource-declared decorative texture paths, not directory-wide

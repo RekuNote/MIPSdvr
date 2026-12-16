@@ -24,6 +24,7 @@ OWNERS = 'jellyfin/logos/owners.json'
 PREFERENCES = 'jellyfin/channel-number-preferences.json'
 PENDING = 'jellyfin/tvlist-channel-assets-pending.json'
 PROMOTION = 'jellyfin/tvlist-channel-assets-promotion.json'
+VISIBILITY = 'jellyfin/tvlist-channel-visibility.json'
 _PNG_END = b'\x00\x00\x00\x00IEND\xaeB`\x82'
 
 
@@ -88,7 +89,7 @@ def _prefs(value):
 
 
 def validate_assets(bundle):
-    if (not isinstance(bundle, dict) or set(bundle) not in ({'version', 'logos'}, {'version', 'logos', 'numbers'})
+    if (not isinstance(bundle, dict) or not {'version','logos'}<=set(bundle) or set(bundle)-{'version','logos','numbers','visibility'}
             or type(bundle.get('version')) is not int or bundle['version'] != 1
             or not isinstance(bundle['logos'], list) or len(bundle['logos']) > MAX_CHANNELS):
         raise _error()
@@ -109,6 +110,9 @@ def validate_assets(bundle):
     result['logos'].sort(key=lambda row: row['id'])
     if 'numbers' in bundle:
         result['numbers'] = _prefs(bundle['numbers'])
+    if 'visibility' in bundle:
+        from tvlist_channel_visibility import validate
+        result['visibility']=validate(bundle['visibility'])
     return result
 
 
@@ -139,7 +143,7 @@ def _owners(value):
 
 
 def _allowed(relative):
-    if relative in (OWNERS, PREFERENCES, PENDING):
+    if relative in (OWNERS, PREFERENCES, PENDING, VISIBILITY):
         return True
     match = re.fullmatch(r'jellyfin/logos/(?:original/)?([1-9][0-9]{0,4})\.(png|identity)', relative or '')
     return bool(match and int(match[1]) <= 65535 and (match[2] == 'png' or '/original/' in relative))
@@ -242,11 +246,16 @@ def _cached_logos(data, owners, only=None):
 def export_assets(data):
     """Export every UUID-owned cached logo, including temporarily absent channels."""
     found = _cached_logos(data, _owners(_saved(data, OWNERS, {})))
+    pending=validate_assets(_saved(data,PENDING,{'version':1,'logos':[]}))
+    found.update({row['id']:_decode(row['png'],MAX_PNG_BYTES) for row in pending['logos']})
     result = {'version': 1, 'logos': [{'id': identity, 'png': base64.b64encode(raw).decode('ascii')}
                                    for identity, raw in found.items()]}
     preferences = numbers.preferences(_saved(data, PREFERENCES, None))
-    if preferences['mode'] == 'custom':
-        result['numbers'] = preferences
+    if preferences['mode'] == 'custom' or 'numbers' in pending:
+        result['numbers'] = {'version':1,'mode':'custom','overrides':{**preferences['overrides'],**pending.get('numbers',{}).get('overrides',{})}}
+    from tvlist_channel_visibility import export
+    visibility=export(data)
+    if visibility:result['visibility']=visibility
     return validate_assets(result)
 
 
@@ -321,6 +330,16 @@ def prepare_assets(data, bundle, entries=None):
         held['numbers'] = {'version': 1, 'mode': 'custom', 'overrides': unknown}
     if held != pending:
         put(PENDING, _wire(held) if held['logos'] or 'numbers' in held else None)
+    if bundle.get('visibility'):
+        from tvlist_channel_visibility import pending as visibility_pending,current,stage
+        wanted=visibility_pending(data);actual=current(data,entries)
+        from unavailable_hides import state_ids,STATE
+        automatic=state_ids(data,STATE)
+        for identity,hidden in bundle['visibility'].items():
+            if identity in actual and actual[identity][1]==hidden and not (hidden and actual[identity][0] in automatic):wanted.pop(identity,None)
+            else:wanted[identity]=hidden
+        saved=visibility_pending(data)
+        if wanted!=saved:put(VISIBILITY,_wire(stage(data,wanted)) if wanted else None)
     _plan(data, plan)
     return plan
 
@@ -328,7 +347,7 @@ def prepare_assets(data, bundle, entries=None):
 def _plan(data, plan):
     if (not isinstance(plan, dict) or set(plan) != {'version', 'before', 'after'} or type(plan['version']) is not int
             or plan['version'] != 1 or not isinstance(plan['before'], dict) or not isinstance(plan['after'], dict)
-            or set(plan['before']) != set(plan['after']) or len(plan['before']) > MAX_CHANNELS * 3 + 3):
+            or set(plan['before']) != set(plan['after']) or len(plan['before']) > MAX_CHANNELS * 3 + 4):
         raise _error()
     result = {}; total = 0
     for relative in plan['before']:
@@ -355,6 +374,9 @@ def _plan(data, plan):
                     _owners(_json(raw))
                 elif relative == PREFERENCES:
                     numbers.preferences(_json(raw))
+                elif relative == VISIBILITY:
+                    from tvlist_channel_visibility import validate_staged
+                    validate_staged(_json(raw))
                 else:
                     validate_assets(_json(raw))
             pair.append(raw)

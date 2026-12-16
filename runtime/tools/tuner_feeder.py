@@ -22,6 +22,16 @@ TUNERS=4
 IDLE=10
 CHUNK=188*64
 CLIENT_BYTES=8*1024*1024
+CLIENT_STALL_SECONDS=1
+REOPEN_ATTEMPTS=2
+REOPEN_STABLE_SECONDS=30
+# Backoff before reopen N is REOPEN_BACKOFF_SECONDS*N, so the worst-case wait before
+# the final detach is REOPEN_BACKOFF_SECONDS*(1+...+REOPEN_ATTEMPTS) = 3 s.
+REOPEN_BACKOFF_SECONDS=1.0
+# A Jellyfin PlaybackInfo timeout or a single refused connection is retried on the
+# same owner while the firmware is still attached; only the final failure detaches.
+OPEN_RETRY_ATTEMPTS=1
+OPEN_RETRY_BACKOFF=1.0
 
 
 def data():
@@ -57,9 +67,10 @@ class Tuner:
         self.owner=None;self.owner_worker=None;self.owner_wake=threading.Event();self.owner_shutdown=threading.Event()
         self.epoch=None
         self.video_history=History()
+        self.client_space=threading.Event();self.source_reopens=0;self.backpressure_waits=0
 
     def attach(self,connection):
-        output=queue.Queue(maxsize=(CLIENT_BYTES+CHUNK-1)//CHUNK)
+        output=queue.Queue(maxsize=max(1,CLIENT_BYTES//CHUNK))
         retired=None
         with self.lock:
             identity=tuned(self.index)
@@ -86,6 +97,7 @@ class Tuner:
                 return
             while True:
                 chunk=output.get()
+                self.client_space.set()
                 if chunk is None:break
                 connection.sendall(chunk)
         except OSError:pass
@@ -125,14 +137,25 @@ class Tuner:
         try:
             offset()
             owner=source.source_for(identity) if hasattr(source,'source_for') else source
-            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset(),diagnostic_context=self.index)
-        except Exception:
+            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset(),diagnostic_context=self.index,continuity=ticket.epoch.continuity)
+        except Exception as error:
             offset()  # A cancelled old ticket must not fetch another source.
+            # A transport failure does not invalidate the channel's owner.
+            # Rebuilding every provider here multiplied a source timeout by
+            # unrelated provider discovery before the existing retry could run.
+            from urllib.error import HTTPError
+            cause=error
+            for _ in range(4):
+                if isinstance(cause,HTTPError):
+                    if cause is error or cause.code>=500:raise
+                elif isinstance(cause,OSError):raise
+                cause=getattr(cause,'__cause__',None)
+                if cause is None:break
             # Channels added in Jellyfin after start-up: rebuild the source once.
             from jellyfin_source import configured_source
             source=configured_source('api')
             owner=source.source_for(identity) if hasattr(source,'source_for') else source
-            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset(),diagnostic_context=self.index)
+            stream=LiveStream(owner.client,identity,self.ffmpeg,best=True,realtime=True,timestamp_offset=offset(),diagnostic_context=self.index,continuity=ticket.epoch.continuity)
         return stream,source
 
     def _own_streams(self):
@@ -146,20 +169,37 @@ class Tuner:
                 owner=self.owner
                 if owner is None or owner.cancel.is_set():continue
                 owner.started=True
-            stream=None
+            stream=None;reopens=0
             try:
-                stream,source=self._open_stream(owner.identity,owner.source,ticket=owner)
-                with self.lock:
-                    owner.stream=stream
-                    publish=self.owner is owner and not owner.cancel.is_set() and owner.epoch is self.epoch
-                    if publish:
-                        self.stream=stream;self.identity=owner.identity;self.source=source
-                        self.video_history.reset(owner.epoch)
-                        self.clock.begin_stream(owner.timestamp_offset)
-                        owner.ready.set()
-                if publish:
-                    print(f'OPENTE3_TUNER_FEED tuner={self.index} channel={owner.identity}',flush=True)
-                    self.pump(stream,owner)
+                while not owner.cancel.is_set():
+                    try:
+                        stream,source=self._open_with_retry(owner)
+                        with self.lock:
+                            owner.stream=stream
+                            publish=self.owner is owner and not owner.cancel.is_set() and owner.epoch is self.epoch
+                            if publish:
+                                self.stream=stream;self.identity=owner.identity;self.source=source;owner.source=source
+                                if not reopens:self.video_history.reset(owner.epoch)
+                                self.clock.begin_stream(owner.timestamp_offset)
+                                owner.ready.set()
+                        if not publish:break
+                        began=time.monotonic();clock_ticks=self.clock.ticks
+                        print(f'OPENTE3_TUNER_FEED tuner={self.index} channel={owner.identity}',flush=True)
+                        failure=self.pump(stream,owner,recover=True)
+                    finally:
+                        self._close_stream(stream);stream=None
+                    with self.lock:
+                        current=self.owner is owner and not owner.cancel.is_set() and owner.epoch is self.epoch
+                        if not current or not isinstance(failure,(EOFError,TimeoutError,OSError)):break
+                        if (time.monotonic()-began>=REOPEN_STABLE_SECONDS and
+                            self.clock.ticks-clock_ticks>=REOPEN_STABLE_SECONDS*90000):reopens=0
+                        if reopens>=REOPEN_ATTEMPTS:
+                            self._detach_locked();break
+                        reopens+=1;self.source_reopens+=1
+                    # Keep this exact owner/epoch and queued bytes while a new
+                    # mux is opened. Its existing overlap/clock path decides
+                    # what may be emitted, never a client reconnection.
+                    if owner.cancel.wait(REOPEN_BACKOFF_SECONDS*reopens):break
             except Exception as error:
                 with self.lock:
                     if self.owner is owner:
@@ -172,7 +212,15 @@ class Tuner:
                 self._close_stream(stream)
                 owner.ready.set();owner.done.set()
 
-    def pump(self,stream,owner=None):
+    def _open_with_retry(self,owner):
+        for attempt in range(OPEN_RETRY_ATTEMPTS+1):
+            try:return self._open_stream(owner.identity,owner.source,ticket=owner)
+            except Exception:
+                if attempt>=OPEN_RETRY_ATTEMPTS or owner.cancel.is_set() or self.owner is not owner:raise
+                if owner.cancel.wait(OPEN_RETRY_BACKOFF*(attempt+1)):raise
+        raise RuntimeError('unreachable')
+
+    def pump(self,stream,owner=None,*,recover=False):
         failure=None;retired=None
         try:
             while True:
@@ -186,9 +234,15 @@ class Tuner:
                     if not chunk:
                         failure=TimeoutError() if getattr(stream,'read_timed_out',False) else EOFError()
                         break
-                    # read() can return64KiB; queues are budgeted in CHUNK
-                    # units. Preserve their8MiB cap and byte-stream ordering.
-                    for offset in range(0,len(chunk),CHUNK):self.broadcast(chunk[offset:offset+CHUNK])
+                # A six-second initial input burst can exceed8MiB at HD
+                # bitrates. Let healthy consumers drain rather than dropping
+                # them or increasing their cap. One laggard never blocks a
+                # client that still has room.
+                for offset in range(0,len(chunk),CHUNK):
+                    if not self._wait_for_space(stream):return
+                    with self.lock:
+                        if self.stream is not stream:return
+                        self.broadcast(chunk[offset:offset+CHUNK])
         except Exception as error:failure=error
         finally:
             with self.lock:
@@ -197,8 +251,24 @@ class Tuner:
                         report=self.failures.record(failure)
                         if report is not None:
                             print('OPENTE3_TUNER_FEED_FAILED '+json.dumps(dict(tuner=self.index,**report),sort_keys=True),flush=True)
-                    retired=self._detach_locked()
+                    if (recover and owner is not None and self.owner is owner and not owner.cancel.is_set() and
+                        isinstance(failure,(EOFError,TimeoutError,OSError)) and not getattr(stream,'terminal_eof',False)):
+                        self.stream=None;owner.stream=None
+                    else:retired=self._detach_locked()
             if owner is None:self._retire(retired)
+        return failure
+
+    def _wait_for_space(self,stream):
+        deadline=time.monotonic()+CLIENT_STALL_SECONDS;counted=False
+        while True:
+            with self.lock:
+                if self.stream is not stream:return False
+                if not self.clients or any(not getattr(output,'full',lambda:False)() for output in self.clients):return True
+                if not counted:self.backpressure_waits+=1;counted=True
+                self.client_space.clear()
+            remaining=deadline-time.monotonic()
+            if remaining<=0:return True # Existing overflow policy retires stuck clients.
+            self.client_space.wait(min(.05,remaining))
 
     def end_output(self,output,discard=False):
         if discard:
@@ -218,6 +288,7 @@ class Tuner:
     def broadcast(self,chunk):
         """Called with the tuner lock; one slow client cannot damage another."""
         self.bytes_received+=len(chunk);self.clock.feed(chunk)
+        if self.epoch is not None:self.epoch.continuity.emitted(chunk)
         self.video_history.feed(chunk)
         for output in list(self.clients):
             try:output.put_nowait(chunk)
@@ -229,6 +300,7 @@ class Tuner:
                 print(f'OPENTE3_TUNER_CLIENT_OVERFLOW tuner={self.index}',flush=True)
 
     def _detach_locked(self,retune=False):
+        self.client_space.set()
         self.video_history.reset()
         stream,self.stream=self.stream,None
         owner,self.owner=self.owner,None
@@ -281,7 +353,10 @@ class Tuner:
         with self.lock:
             return dict(tuner=self.index,clients=len(self.clients),stream_active=self.stream is not None,
                         client_overflows=self.client_overflows,retunes=self.retunes,bytes_received=self.bytes_received,
+                        source_reopens=self.source_reopens,backpressure_waits=self.backpressure_waits,
                         clock=self.clock.snapshot(),failures=self.failures.snapshot(),progress=dict(getattr(self.stream,'progress',{})),
+                        continuity=dict(applied=self.epoch.continuity.applied,suppressed_bytes=self.epoch.continuity.suppressed,
+                                        eligible=bool(self.epoch.continuity.enabled and self.epoch.continuity.ledger is not None)) if self.epoch else None,
                         warnings=dict(getattr(self.stream,'warning_counts',{})))
 
 

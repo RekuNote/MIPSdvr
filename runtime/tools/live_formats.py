@@ -2,6 +2,7 @@
 from collections import OrderedDict
 import hashlib
 import json
+import re
 import subprocess
 import threading
 import time
@@ -9,6 +10,43 @@ import time
 _cache=OrderedDict()
 _lock=threading.Lock()
 _pending={}
+
+
+def manifest_formats(media,manifest):
+    """Use a complete selected AVC/AAC declaration without another reader.
+
+    The ordinary FFmpeg demux probe still discovers actual stream parameters
+    and late audio. This only avoids the separate compatibility ffprobe when
+    the already-fetched selected master declares both codecs unambiguously.
+    Unknown/missing codecs retain the existing discovery/conversion path.
+    """
+    streams=media.get('MediaStreams') or []
+    if any(s.get('Type')=='Video' and s.get('Codec') for s in streams):return media
+    if not isinstance(manifest,bytes) or len(manifest)>512*1024:return media
+    try:text=manifest.decode('utf-8-sig')
+    except UnicodeError:return media
+    from hls_manifest import ATTR
+    declarations=[dict(ATTR.findall(line.partition(':')[2])) for line in text.splitlines() if line.startswith('#EXT-X-STREAM-INF:')]
+    if len(declarations)!=1:return media
+    value=declarations[0].get('CODECS','')
+    if len(value)<2 or value[0]!='"' or value[-1]!='"':return media
+    codecs=[c.strip() for c in value[1:-1].split(',')]
+    if len(codecs)!=2:return media
+    profiles={66:('Baseline',8),77:('Main',8),88:('Extended',8),100:('High',8),110:('High10',10),122:('High422',10),244:('High444',10)}
+    video=audio=None
+    for codec in codecs:
+        match=re.fullmatch(r'avc[13]\.([0-9a-fA-F]{6})',codec)
+        if match:
+            profile=profiles.get(int(match[1][:2],16))
+            if video is not None or profile is None:return media
+            video=dict(Type='Video',Codec='h264',Profile=profile[0],BitDepth=profile[1])
+        elif codec in ('mp4a.40.2','mp4a.40.5','mp4a.40.29'):
+            if audio is not None:return media
+            audio=dict(Type='Audio',Codec='aac')
+        else:return media
+    if video is None or audio is None:return media
+    if any(s.get('Type')=='Audio' and s.get('Codec') and s['Codec'].lower()!='aac' for s in streams):return media
+    return dict(media,MediaStreams=[video,audio])
 
 
 def formats(media,path,headers,client,identity,ffmpeg):

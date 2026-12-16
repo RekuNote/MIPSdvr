@@ -7,6 +7,21 @@ from linux_host import runtime_account,user_command
 
 STORAGE_STARTUP_TIMEOUT=180
 
+def prepare_android_control(data,host_config=Path('/etc/opente3/host.json')):
+    # Bind the same service-owned control directory on the very first boot,
+    # before Android is installed/enabled. Later presenter publications then
+    # reach this namespace without another runtime restart. This only prepares
+    # empty IPC paths; it never starts Android or requires its packages/images.
+    if not host_config.is_file():return False
+    try:
+        from android_access import prepare
+        prepare(data)
+    except (ImportError,OSError,ValueError,RuntimeError) as error:
+        # A broken optional Android setup must not prevent normal DVR startup.
+        print('OPENTE3_ANDROID_CONTROL_SKIPPED '+type(error).__name__,flush=True)
+        return False
+    return True
+
 def wait_storage_mount(storage,disk_mount):
     # A DVR overlay can contain millions of pages. Its mandatory exact page
     # count must finish before FUSE becomes ready, especially with a cold cache.
@@ -28,6 +43,7 @@ def main():
     lock=(data/'linux-runtime.lock').open('a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:raise SystemExit('An MIPSdvr translation session is already running; attach its viewer instead')
+    if '--ui-session' in sys.argv:prepare_android_control(data)
     subprocess.run([sys.executable,str(ROOT/'tools/prepare_linux_translation_fs.py')],check=True)
     storage=None;storage_log=None;backend=None;disk_mount=target/'disk-views'
     try:

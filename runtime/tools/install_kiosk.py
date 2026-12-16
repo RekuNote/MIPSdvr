@@ -16,7 +16,8 @@ def stage_boot_art():
         env.update(OPENTE3_TRANSLATION_DATA=str(data),OPENTE3_RUNTIME_USER=host_settings()['user'])
         subprocess.run(['/usr/bin/python3','/opt/opente3/project/tools/prepare_linux_translation_fs.py'],env=env,check=True,stdout=subprocess.DEVNULL)
     target=data/'boot/AlmostThere.png';target.parent.mkdir(exist_ok=True);target.parent.chmod(0o755)
-    shutil.copyfile(source,target);target.chmod(0o644)
+    from boot_art import load as load_boot_art
+    load_boot_art(source).save(target,format='PNG',compress_level=1);target.chmod(0o644)
     from desktop_branding import install as install_desktop
     account=pwd.getpwnam(host_settings()['user'])
     install_desktop(Path(account.pw_dir),account.pw_uid,account.pw_gid,data/'linuxfs/firmware')

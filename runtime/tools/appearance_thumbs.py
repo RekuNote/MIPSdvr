@@ -52,7 +52,7 @@ def texture(original,regional,count):
     fitted=ImageOps.contain(image,size,Image.Resampling.LANCZOS)
     result=Image.new('RGBA',size)
     result.alpha_composite(fitted,((size[0]-fitted.width)//2,(size[1]-fitted.height)//2))
-    output=io.BytesIO();result.save(output,format='PNG');return output.getvalue()
+    output=io.BytesIO();result.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def prepare(session,firmware,overlays=(),config=None):

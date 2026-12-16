@@ -11,7 +11,9 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from art_crop import crop_4x3,ranked_browse_crop,VERSION,PREVIOUS_VERSION,LOW_END,profile_version
+from art_crop import crop_4x3,ranked_browse_crop,VERSION,PREVIOUS_VERSION,profile_version
+from art_crop_ocr import enabled as text_crop_enabled
+from host_performance import low_end
 from urllib.error import HTTPError
 from urllib.parse import urljoin,urlsplit
 from urllib.request import Request, urlopen,build_opener,HTTPRedirectHandler
@@ -76,7 +78,7 @@ def _fetch_provider_logo(server):
             if opened.width<1 or opened.height<1 or max(opened.size)>4096:raise ValueError('Provider icon dimensions exceed bound')
             opened.load();small=ImageOps.contain(opened.convert('RGBA'),(32,32),Image.Resampling.LANCZOS)
         canvas=Image.new('RGBA',(32,32));canvas.paste(small,((32-small.width)//2,(32-small.height)//2))
-        output=io.BytesIO();canvas.save(output,format='PNG');return output.getvalue()
+        output=io.BytesIO();canvas.save(output,format='PNG',compress_level=1);return output.getvalue()
     for url in dict.fromkeys(icons):
         try:return image(url)
         except (OSError,ValueError):continue
@@ -181,7 +183,7 @@ class Artwork:
                 if opened.format!='PNG' or max(opened.size)>4096:raise ValueError('Invalid channel logo')
                 opened.load();small=fit_image(opened,(32,32))
             canvas=Image.new('RGBA',(32,32));canvas.paste(small,((32-small.width)//2,(32-small.height)//2))
-            output=io.BytesIO();canvas.save(output,format='PNG');data=output.getvalue()
+            output=io.BytesIO();canvas.save(output,format='PNG',compress_level=1);data=output.getvalue()
         except (OSError,ValueError):data=None
         if data:
             with self.lock:self.channel_partner_logos[major]=data
@@ -438,7 +440,8 @@ class Artwork:
         try:
             from PIL import Image,ImageStat
             import io
-            sample=Image.open(io.BytesIO(data)).convert('L').resize((32,24))
+            from artwork_pixels import rgb as decode_rgb
+            sample=decode_rgb(data,size=(64,48)).convert('L').resize((32,24))
             low,high=sample.getextrema()
             valid=high-low>=8 and ImageStat.Stat(sample).stddev[0]>=1
         except (OSError,ValueError):valid=False
@@ -541,7 +544,7 @@ class Artwork:
                                 candidate=crop_4x3(candidate,title,focus_title=focus_title);rank=(False,-1.0,0.0)
                             if best is None or rank>best[0]:best=(rank,candidate)
                             # Without title detection there is nothing to compare.
-                            if LOW_END or rank[0] and rank[1]>=-.12:break
+                            if low_end() or not text_crop_enabled() or rank[0] and rank[1]>=-.12:break
                         except (OSError,ValueError):continue
                     if best is None:continue
                     data=best[1]

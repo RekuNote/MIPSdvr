@@ -14,6 +14,28 @@ APP=Path('/opt/opente3/project')
 DATA=Path('/var/lib/opente3')
 
 
+def expand_image(source, destination, record):
+    """Verify the complete owner image while retaining empty ranges as holes."""
+    destination=Path(destination);created=False;complete=False
+    digest=hashlib.sha256();size=0
+    try:
+        with destination.open('xb') as output:
+            created=True
+            with gzip.open(source,'rb') as compressed:
+                while block:=compressed.read(4*1024*1024):
+                    size+=len(block)
+                    if size>record['source_bytes']:raise RuntimeError('Image exceeds its verified size')
+                    digest.update(block)
+                    if block.count(0)==len(block):output.seek(len(block),1)
+                    else:output.write(block)
+            output.truncate(size)
+        if digest.hexdigest()!=record['sha256'] or size!=record['source_bytes']:
+            raise RuntimeError('Image checksum or size differs from the verified source')
+        complete=True
+    finally:
+        if created and not complete:destination.unlink(missing_ok=True)
+
+
 def write(path,body,mode=0o644):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(body);path.chmod(mode)
@@ -92,11 +114,8 @@ def main():
     for name,destination in [('runtime.ext4',DATA/'runtime.ext4'),('premiere.vhd',APP/'downloads/TCD746320-20.7.4d.RC15.vhd')]:
         destination.parent.mkdir(parents=True,exist_ok=True)
         if destination.exists():raise RuntimeError(f'Refusing to overwrite existing runtime data: {destination}')
-        record=manifest[name];digest=hashlib.sha256();size=0
-        with gzip.open(media/record['file'],'rb') as source,destination.open('xb') as output:
-            while block:=source.read(4*1024*1024):output.write(block);digest.update(block);size+=len(block)
-        if digest.hexdigest()!=record['sha256'] or size!=record['source_bytes']:
-            raise RuntimeError(f'Bundle integrity mismatch for {name}')
+        record=manifest[name]
+        expand_image(media/record['file'],destination,record)
     (APP/'downloads/TCD746320-20.7.4d.RC15.vhd').chmod(0o444)
     copy_runtime_data(media)
     shutil.copyfile(media/'firmware-manifest.json',DATA/'firmware-manifest.json')
@@ -135,6 +154,7 @@ def service_definitions(account):
     from desktop_api import unit as desktop_unit
     from local_channels import helper_unit
     from torrents import helper_unit as torrents_unit
+    from android_runtime import service_unit as android_unit,presenter_service_unit as android_presenter_unit
     return {
       'opentivo-boot-splash.service':'''[Unit]
 Description=Update MIPSdvr Plymouth sizing for connected displays
@@ -149,6 +169,8 @@ UMask=0022
       'opentivo-desktop.service':desktop_unit(),
       'opentivo-local-channels-setup.service':helper_unit(),
       'opentivo-torrents-setup.service':torrents_unit(),
+      'opentivo-android.service':android_unit(),
+      'opentivo-android-presenter.service':android_presenter_unit(),
       'opentivo-youtube-prepare.service':'''[Unit]
 Description=Prepare MIPSdvr full-screen YouTube application
 After=local-fs.target

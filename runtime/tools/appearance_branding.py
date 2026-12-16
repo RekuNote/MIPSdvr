@@ -35,7 +35,7 @@ def warm(original,mask_original=None,header=False):
         luminance=(r*299+g*587+b*114)/1000
         pixels.append((min(255,round(luminance*1.04)),min(255,round(luminance*.99)),
                        min(255,round(luminance*.94)),a))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG')
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1)
     return output.getvalue()
 
 

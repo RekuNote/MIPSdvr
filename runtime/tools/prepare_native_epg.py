@@ -16,6 +16,101 @@ from native_display_text import display_text
 from epg_titles import programme_title,showing_bits as programme_bits
 
 
+class ProgrammeWindow(list):
+    """A complete provider window retained by the refresher's local cache."""
+    def __init__(self,window):
+        super().__init__();self.window=window
+
+
+# Actual Premiere schema: showing has no DELETE trigger. Deleting schedule
+# invokes soClobberSchedule; deleting program invokes poClobberProgram. Never
+# reconcile those objects or MFS here, and retain all recording references.
+RECONCILE_SQL = '''DELETE FROM showing
+ WHERE stationId=$stationFsid AND (stationTime>>32)=CAST($stationFsid AS INTEGER)
+ AND startTime<$windowEnd AND endTime>$windowStart
+ AND stationTime NOT IN (SELECT stationTime FROM opente3EpgExpected)
+ AND programId IN (SELECT programId FROM program WHERE (tmsId>>48)=32766 AND serverId=programId)
+ AND programId NOT IN (SELECT programId FROM opente3EpgRecorded)'''
+
+RECONCILE_PROCEDURES = r'''
+proc opente3ReconcileShowings {stationFsid windowStart windowEnd rows major} {
+ if {$windowStart<=0 || $windowEnd<=$windowStart || $windowEnd-$windowStart>28800} {return}
+ pg eval {CREATE TEMP TABLE IF NOT EXISTS opente3EpgExpected(stationTime INTEGER PRIMARY KEY)}
+ pg eval {CREATE TEMP TABLE IF NOT EXISTS opente3EpgRecorded(programId INTEGER PRIMARY KEY)}
+ pg eval {DELETE FROM opente3EpgExpected}
+ pg eval {DELETE FROM opente3EpgRecorded}
+ foreach row $rows {
+  set begin [lindex $row 2]
+  set stationTime [expr {(wide($stationFsid)<<32)|wide($begin)}]
+  pg eval {INSERT OR IGNORE INTO opente3EpgExpected VALUES($stationTime)}
+ }
+ # Missing/busy/unreadable reference data cannot authorize guide deletion.
+ # All past/current/future recordings protect their programme ID, regardless
+ # of station. This opens only the original read-only SQLite interface.
+ set ready 0
+ if {[file exists /db/RecordingDb.sqlite]} {
+  set ::opente3EpgReferenceDeadline [expr {[clock seconds]+2}]
+  catch {
+   sqlite3 opente3EpgRecordings /db/RecordingDb.sqlite -readonly 1 -create 0
+   opente3EpgRecordings timeout 80
+   opente3EpgRecordings progress 500 {expr {[clock seconds]>=$::opente3EpgReferenceDeadline}}
+   opente3EpgRecordings eval {PRAGMA query_only=ON}
+   if {[opente3EpgRecordings onecolumn {PRAGMA query_only}]!=1} {error RECORDING_READ_ONLY}
+   set references 0
+   opente3EpgRecordings eval {SELECT DISTINCT programId FROM vShowing WHERE programId IS NOT NULL LIMIT 10001} reference {
+    if {[incr references]>10000 || ![regexp {^[0-9]{1,18}$} $reference(programId)]} {error RECORDING_REFERENCE_BOUND}
+    set recordedProgram $reference(programId)
+    pg eval {INSERT OR IGNORE INTO opente3EpgRecorded VALUES($recordedProgram)}
+   }
+   set ready 1
+  }
+  catch {opente3EpgRecordings close}
+ }
+ if {!$ready} {
+  puts "OPENTE3_NATIVE_EPG_RECONCILE number=$major skipped=recording-reference-unavailable"
+  return
+ }
+ pg eval {@RECONCILE_SQL@}
+ puts "OPENTE3_NATIVE_EPG_RECONCILE number=$major removed=[pg changes]"
+}
+'''.replace('@RECONCILE_SQL@',RECONCILE_SQL)
+
+
+PLACEHOLDER_OVERVIEW='No programme information is available for this channel.'
+PLACEHOLDER_MINIMUM=600   # shorter gaps would only add slivers to the Guide
+
+
+def placeholder_title(name):
+    """The channel's own name without source tags such as [Not 24/7]."""
+    original=programme_title(name or '');title=original
+    while True:
+        updated=re.sub(r'\s*(\[[^\[\]]*\]|\([^()]*\))\s*$','',title)
+        if updated==title or not updated:break
+        title=updated
+    return title or original or 'Unknown channel'
+
+
+def placeholder_gaps(listed,window_start,window_end):
+    """Whole-hour pieces of the window that no provider listing covers.
+
+    Without a showing the original banner says "Title Not Found". Pieces
+    follow clock hours and the hour-aligned window, so they stay identical
+    between refreshes until real listings arrive and replace them.
+    """
+    gaps=[];at=window_start
+    for begin,end in sorted((max(b,window_start),min(e,window_end)) for b,e in listed if e>window_start and b<window_end):
+        if begin>at:gaps.append((at,begin))
+        at=max(at,end)
+    if at<window_end:gaps.append((at,window_end))
+    pieces=[]
+    for begin,end in gaps:
+        while begin<end:
+            edge=min(end,(begin//3600+1)*3600)
+            if edge-begin>=PLACEHOLDER_MINIMUM:pieces.append((begin,edge))
+            begin=edge
+    return pieces
+
+
 def movie_year(item):
     """A malformed source year is unknown, never a native banner suffix.
 
@@ -77,7 +172,7 @@ proc transaction {body} {
 }
 set imported 0
 set stations 0
-proc importStation {identity major minor callsign programmes} {
+proc importStation {identity major minor callsign programmes {windowStart 0} {windowEnd 0}} {
  global db imported stations catalogueCount
  set rawIds [npk eval {SELECT channelId FROM CsChannel WHERE channelSourceId=1 AND majorNumber=$major AND minorNumber=$minor}]
  if {[llength $rawIds]!=1} {error "Expected exactly one native source channel: $major"}
@@ -92,6 +187,7 @@ proc importStation {identity major minor callsign programmes} {
   dbobj $station set Name $callsign
   dbobj $station set CallSign $callsign
   set stationFsid [dbobj $station fsid]
+  if {[dbobj $station get ServerId] ne "OpenTE3JellyfinStation$identity"} {error OPENTE3_FOREIGN_STATION}
  }
  set rows {}
  foreach item $programmes {
@@ -227,6 +323,7 @@ proc importStation {identity major minor callsign programmes} {
    }
    pg eval {INSERT OR REPLACE INTO showing (stationTime,programId,startTime,endTime,stationDayServerId,stationId,partIndex,partCount,premiere,live,bits,reason,dontIndex,totalDuration,seriesId) VALUES($stationTime,$programId,$begin,$end,$scheduleId,$stationFsid,1,1,0,$isLive,$showingBits,1,0,$end-$begin,NULLIF($seriesId,''))}
   }
+  opente3ReconcileShowings $stationFsid $windowStart $windowEnd $rows $major
   set checkTime [clock seconds]
   set actual [pg onecolumn {SELECT COUNT(*) FROM showing WHERE stationId=$stationFsid AND endTime>$checkTime}]
   if {$actual<1} {error OPENTE3_NO_CURRENT_SHOWINGS}
@@ -251,16 +348,21 @@ proc importStation {identity major minor callsign programmes} {
  dbclose $db
  set db [dbopen /]
 }
-'''
+'''+RECONCILE_PROCEDURES
 
 
 def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers=None,start=None,budget=None,first=(),skip=None):
     if not 1<=hours<=8 or not 1<=limit<=1000:
         raise ValueError('Native guide import needs 1–8 hours and at most 1000 channels')
-    channels=[]
+    channels=[];channel_total=None
     for offset in range(0,10000,200):
-        page=source.channels(offset,200);channels.extend(page['Items'])
-        if offset+len(page['Items'])>=page['TotalRecordCount']:break
+        page=source.channels(offset,200);items=page.get('Items');total=page.get('TotalRecordCount')
+        if (not isinstance(items,list) or type(total) is not int or total<0
+                or channel_total is not None and total!=channel_total
+                or len(items)!=min(200,max(0,total-offset))):
+            raise ValueError('Incomplete native guide channel inventory')
+        channel_total=total;channels.extend(items)
+        if offset+len(items)>=total:break
     else:raise ValueError('Channel inventory exceeds import bound')
     entries=allocate_numbers(channels)
     providers={uuid.UUID(c['Id']).hex:c.get('_server',getattr(source,'provider_section','jellyfin')) for c in channels}
@@ -290,10 +392,30 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
     groups={e['id']:[] for e in entries}
     for offset in range(0,len(entries),20):
         ids=[e['id'] for e in entries[offset:offset+20]]
+        expected=None;seen=set()
         for at in range(0,2000,200):
             page=source.programs(ids,window_start,window_end,at,200)
-            for item in page['Items']:groups[uuid.UUID(item['ChannelId']).hex].append(item)
-            if at+len(page['Items'])>=page['TotalRecordCount']:break
+            items=page.get('Items');total=page.get('TotalRecordCount')
+            if (page.get('Incomplete') or not isinstance(items,list) or type(total) is not int
+                    or total<0 or expected is not None and total!=expected
+                    or len(items)!=min(200,max(0,total-at))):
+                raise ValueError('Incomplete native programme window')
+            expected=total
+            for item in items:
+                identity=uuid.UUID(item['ChannelId']).hex
+                key=identity,uuid.UUID(item['Id']).hex
+                begin=datetime.fromisoformat(item['StartDate'].replace('Z','+00:00'))
+                end=datetime.fromisoformat(item['EndDate'].replace('Z','+00:00'))
+                if identity not in ids or key in seen or begin.tzinfo is None or end.tzinfo is None:
+                    raise ValueError('Invalid native programme identity or time bounds')
+                seen.add(key)
+                # Jellyfin also returns listings that only touch the window's
+                # edges (ending at its start, starting at its end). Those, and
+                # empty or zero-length rows, cannot affect this window; one of
+                # them must not stop every channel's guide from refreshing.
+                if end<=begin or end<=window_start or begin>=window_end or not programme_title(item['Name']):continue
+                groups[identity].append(item)
+            if at+len(items)>=total:break
         else:raise ValueError('Native programme batch exceeds bound')
     from video_quality import read as quality_read,HD
     quality=quality_read()
@@ -301,8 +423,9 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
            'if {[catch {set genreReady [opente3BootstrapGenres]}]} {puts "OPENTE3_NATIVE_GENRE_BOOTSTRAP ready=0 failed=1"} elseif {!$genreReady} {puts "OPENTE3_NATIVE_GENRE_BOOTSTRAP ready=0 foreign=1"}']
     if budget:lines.append(f'set importDeadline [expr {{[clock seconds]+{int(budget)}}}]')
     if first:entries=sorted(entries,key=lambda e:(e['number'][0] not in first,e['number']))
-    count=0;active=[];records={}
+    count=0;filled=0;active=[];records={};listed={}
     now_ts=int(now.timestamp())
+    span=(int(window_start.timestamp()),int(window_end.timestamp()))
     for entry in entries:
         items=[]
         for item in groups[entry['id']]:
@@ -310,12 +433,10 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
             end=int(datetime.fromisoformat(item['EndDate'].replace('Z','+00:00')).timestamp())
             if end>begin and end>int(window_start.timestamp()):items.append((item,begin,end))
         # An absent EPG window should not prevent every other channel's native
-        # banner metadata from loading.
-        if not items:continue
-        # The leading hour is kept for the guide grid, but a station whose
-        # listings have all ended has nothing current to import.
-        if not any(end>now_ts for _,_,end in items):continue
-        programmes=[]
+        # banner metadata from loading. Later windows only extend real
+        # listings; the current one also fills gaps with placeholders below.
+        if not items and start is not None:continue
+        programmes=ProgrammeWindow(span)
         for item,begin,end in items:
             key=uuid.UUID(item['Id']).hex
             year=movie_year(item)
@@ -330,18 +451,31 @@ def prepare(source,output,hours=3,limit=1000,channel_number=None,channel_numbers
                 text(display_text(item.get('EpisodeTitle')))+' '+text(display_text(item.get('Overview')))+
                 f' {int(not item.get("IsMovie",False))} {int(bool(item.get("IsLive")))} {int(year)} {showing_bits} {series_fields} '+
                 '[list '+' '.join(map(str,programme_labels(item)))+']]'))
-        if not programmes:continue
         major,minor=entry['number']
+        # The refresher judges real provider coverage from these spans, so
+        # placeholders never hide listings that are running out.
+        listed[major]=[(begin,end) for begin,end,_ in programmes]
+        if start is None:
+            title=placeholder_title(entry['name'])
+            observed=quality.get(entry['id'])
+            bits=programme_bits({},bool(observed['bits']&HD) if observed else False)
+            for begin,end in placeholder_gaps(listed[major],*span):
+                key=uuid.uuid5(uuid.NAMESPACE_URL,f'opente3:no-listing:{entry["id"]}:{begin}:{end}').hex
+                programmes.append((begin,end,f'lappend programmes [list {key} {begin} {end} '+text(title)+' '+
+                    text('')+' '+text(PLACEHOLDER_OVERVIEW)+f' 1 0 0 {bits} {{}} {{}} {{}} [list ]]'))
+        if not programmes:continue
         # (begin, end, exact import line): the refresher compares these.
         if skip is not None and skip(major,programmes):continue
-        active.append(entry);records[major]=programmes;count+=len(programmes)
+        # Real listings come first; placeholders follow and are counted apart.
+        real=len(listed[major])
+        active.append(entry);records[major]=programmes;count+=real;filled+=len(programmes)-real
         lines.append('set programmes {}');lines.extend(line for _,_,line in programmes)
-        station=f'importStation {entry["id"]} {major} {minor or -1} '+text(entry['name'])+' $programmes'
+        station=f'importStation {entry["id"]} {major} {minor or -1} '+text(entry['name'])+' $programmes '+str(programmes.window[0])+' '+str(programmes.window[1])
         lines.append('if {[clock seconds]<$importDeadline} {'+station+'}' if budget else station)
     lines += ['dbclose $db','npk close','pg close',
               'puts "OPENTE3_NATIVE_EPG_COMPLETE stations=$stations programmes=$imported"','flush stdout','exit']
     output.write_text('\n'.join(lines)+'\n',encoding='ascii')
-    return {'channels':len(active),'programmes':count,'hours':hours,'numbers':[e['number'][0] for e in active],'records':records}
+    return {'channels':len(active),'programmes':count,'hours':hours,'numbers':[e['number'][0] for e in active],'records':records,'listed':listed,'placeholders':filled}
 
 
 if __name__=='__main__':

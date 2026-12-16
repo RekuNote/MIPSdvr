@@ -20,8 +20,7 @@ class Installer(Gtk.Window):
         # 'install' erases the drive; 'update' keeps an existing MIPSdvr's data.
         self.mode='install';self.existing={}
         self.preview='--preview' in sys.argv
-        # Installed-system copy of the network page, opened by
-        # opentivo-network-watchdog after 10 minutes without internet.
+        # Installed-system network page, opened manually with --network-only.
         self.network_only='--network-only' in sys.argv
         if self.network_only:self.step=4
         self.logo=GdkPixbuf.Pixbuf.new_from_file(str(Path(__file__).with_name('tivo-white.png')))

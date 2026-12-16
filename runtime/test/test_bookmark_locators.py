@@ -52,7 +52,7 @@ class BookmarkLocators(unittest.TestCase):
         self.assertEqual(row['collectionType'],'series')
         self.assertEqual(object_id(row,'myShowsItemSearch'),str((17<<32)|self.series))
         self.assertEqual(row['myShowsItemId'],f'tivo:cl.{self.series}')
-        self.assertEqual(row['attribute'],['tvSeries']);self.assertTrue(row['isFolder'])
+        self.assertEqual(row['attribute'],['tvSeries']);self.assertFalse(row['isFolder'])
         self.assertEqual(row['collectionForCollectionId']['collectionType'],'series')
 
     def test_old_fake_series_content_is_normalized_in_memory_without_read_side_disk_write(self):
@@ -109,7 +109,7 @@ class BookmarkLocators(unittest.TestCase):
         self.episodes();self.store(self.series)
         row=self.catalog.bookmark_rows('tsn:test')[0]
         self.assertEqual(row['count'],2);self.assertEqual(row['myShowsItemId'],f'tivo:cl.{self.series}')
-        self.assertTrue(row['isFolder']);self.assertEqual(row['attribute'],['tvSeries'])
+        self.assertFalse(row['isFolder']);self.assertEqual(row['attribute'],['tvSeries'])
         self.assertEqual(row['collectionForCollectionId']['description'],'Series plot')
         self.assertNotIn('contentId',row);self.assertNotIn('contentId',self.catalog.bookmarks[str(self.series)])
 

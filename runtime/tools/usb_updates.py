@@ -492,7 +492,7 @@ class Monitor:
         present=set();mounts=[]
         def walk(node,usb=False):
             usb=usb or node.get('tran')=='usb'
-            if usb and node.get('fstype') in ('vfat','exfat','ext4','iso9660','ntfs','ntfs3') and str(node.get('label') or '').casefold()!='homeworkforprobation':
+            if usb and node.get('fstype') in ('vfat','exfat','ext4','iso9660','ntfs','ntfs3'):
                 device=node['path'];present.add(device)
                 existing=[p for p in node.get('mountpoints') or [] if p]
                 if existing:mounts.append(Path(existing[0]))

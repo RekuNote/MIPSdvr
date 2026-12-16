@@ -42,6 +42,7 @@ class NativeDrawOwners:
     """
     def __init__(self):
         self.silicon=set();self.hd=set();self.completed_silicon=set();self.path=None;self.offset=0;self.tail=''
+        self.presented_size=None
 
     def update(self,path):
         path=Path(path)
@@ -61,7 +62,15 @@ class NativeDrawOwners:
         except OSError:
             pass
 
-    def cache_maintenance(self,owner,mode,boundary=0):
+    def cache_maintenance(self,owner,mode,boundary=0,size=None):
+        # Suspend releases Encore's mode before the next UI has completed its
+        # draw. The mode=0 Checkpoint fallback and primary work copies can then
+        # expose a 720x480 scratch/scanout surface over the last HD frame. Only
+        # an original SiHost Update or classic Display completion may perform
+        # that downgrade. Genuine SD commits switch immediately, including
+        # black frames; initial SD output does not require a previous HD draw.
+        if boundary==0 and size==(720,480) and self.presented_size==(1280,720):
+            return True
         if boundary==2:
             # Original classic MwOsdScreen::Display has its own completed
             # surface boundary; it is not Silicon Update or cache work.
@@ -171,7 +180,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                             startup=StartupFrames(session.get('first_run',False)) if session.get('hold_boot_frame') else None
                         owners.update(session['serial_log'])
                         mode=struct.unpack('>I',source.read_heap(86388,4))[0]
-                    if held_candidate is None and owners.cache_maintenance(owner,mode,boundary):
+                    if held_candidate is None and owners.cache_maintenance(owner,mode,boundary,(width,height)):
                         # Diagnostic only: examine original cache pixels without
                         # publishing a partial surface as a completed frame.
                         cached=read_held_pixels(source,sequence,offset,pitch,width,height,owner) if cache_captures else None
@@ -193,7 +202,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                         if trace:
                             with trace.open('a',encoding='utf-8') as log:
                                 log.write(json.dumps({'time_ns':time.time_ns(),'owner':owner,
-                                    'sequence':sequence,'skipped':'SiHost CPU cache maintenance'})+'\n')
+                                    'sequence':sequence,'skipped':'intermediate graphics work'})+'\n')
                         continue
                     if held_candidate is None:
                         pixels = read_held_pixels(source, sequence, offset, pitch, width, height, owner)
@@ -207,6 +216,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                     if network:
                         generation+=2
                         network.publish(pixels,width,height,generation)
+                        owners.presented_size=(width,height)
                         if peer is not None:udp.sendto(struct.pack('>2I',0x4f54414b,sequence),peer)
                         if event_log:event_log.write(json.dumps({'monotonic_ns':time.monotonic_ns(),'time_ns':time.time_ns(),
                             'generation':generation,'owner':owner,'boundary':boundary,'width':width,'height':height,'crc32':zlib.crc32(pixels),
@@ -223,6 +233,7 @@ def run(session_path, output, port=11404, trace=None,tcp_port=None,events=None,c
                     generation += 1
                     memory[:HEADER.size] = HEADER.pack(b'OTFB', width, height, generation, time.time_ns())
                     if linux_heap:memory.flush(0,PIXEL_OFFSET)
+                    owners.presented_size=(width,height)
                     if peer is not None:udp.sendto(struct.pack('>2I', 0x4f54414b, sequence), peer)
                     if trace:
                         from PIL import Image, ImageStat

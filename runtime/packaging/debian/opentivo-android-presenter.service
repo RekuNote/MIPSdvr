@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenTiVo Android presentation bridge
+After=opentivo-android.service
+Requires=opentivo-android.service
+ConditionPathExists=/var/lib/opente3/android/enabled
+StartLimitIntervalSec=600
+StartLimitBurst=2
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/opente3/project/tools/android_presenter.py
+Environment=OPENTE3_TRANSLATION_DATA=/var/lib/opente3
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

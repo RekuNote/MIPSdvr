@@ -17,40 +17,61 @@ public static class VhdAssetExtractor
 {
     public const string LogoPath = "tvlib/assets/com/tivo/applib/ResAppLibImages/applib/images/hydra/hydra_image_tivo_logo_menu_atmospheric.png";
     public const string LightFontPath = "tvlib/font/haxe/HelveticaNeueLTPro-Lt-45-1.11.ttf";
+    public const string FirmwarePath = "tvbin/tivoapp";
+    public const string SupportedFirmwareSha256 = "4a75a9460de6d37cb0d41a0d30fc16c84250662b24b92f1844418a03c1764482";
+    static readonly IReadOnlyDictionary<string, string> ResourceHashes = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [LogoPath] = "9fd89290b4c703463eb0a06ce88e48d0875e26426aa71b78c5301c8e2947596f",
+        [LightFontPath] = "ca4e493513f369e0e96318ab6796df96970425bbb8b6af339699ea7d24eefb85"
+    };
     internal static readonly string[] AssetPaths = [LogoPath, LightFontPath];
     const int MaxAssetBytes = 4 * 1024 * 1024;
     const long MaxRootBytes = 512L * 1024 * 1024;
 
-    public static Task<DesktopFirmwareAssets> ExtractAsync(string vhdPath, string expectedVhdSha,
+    public static Task<DesktopFirmwareAssets> ExtractAsync(string vhdPath, string expectedFirmwareSha,
         string sevenZipPath, string workDir, IProgress<string>? progress = null, CancellationToken cancellation = default) =>
-        ExtractCoreAsync(vhdPath, expectedVhdSha, sevenZipPath, workDir, true, progress, cancellation);
+        ExtractCoreAsync(vhdPath, expectedFirmwareSha, sevenZipPath, workDir, true, progress, cancellation);
 
-    public static Task<DesktopFirmwareAssets> ExtractLogoAsync(string vhdPath, string expectedVhdSha,
+    public static Task<DesktopFirmwareAssets> ExtractLogoAsync(string vhdPath, string expectedFirmwareSha,
         string sevenZipPath, string workDir, IProgress<string>? progress = null, CancellationToken cancellation = default) =>
-        ExtractCoreAsync(vhdPath, expectedVhdSha, sevenZipPath, workDir, false, progress, cancellation);
+        ExtractCoreAsync(vhdPath, expectedFirmwareSha, sevenZipPath, workDir, false, progress, cancellation);
 
-    static async Task<DesktopFirmwareAssets> ExtractCoreAsync(string vhdPath, string expectedVhdSha,
+    static async Task<DesktopFirmwareAssets> ExtractCoreAsync(string vhdPath, string expectedFirmwareSha,
         string sevenZipPath, string workDir, bool includeFonts, IProgress<string>? progress, CancellationToken cancellation)
     {
-        if (expectedVhdSha.Length != 64 || expectedVhdSha.Any(c => !char.IsAsciiHexDigit(c)))
-            throw new ArgumentException("The supported VHD checksum is invalid.", nameof(expectedVhdSha));
+        if (!SupportedFirmwareSha256.Equals(expectedFirmwareSha, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The supported Premiere firmware identity is invalid.", nameof(expectedFirmwareSha));
         if (!File.Exists(sevenZipPath)) throw new FileNotFoundException("The bundled archive reader is unavailable.", sevenZipPath);
         // FileShare.Read also prevents a new Windows writer/deleter from opening
         // this file while its checksum and all subsequent reads use this handle.
         await using var input = new FileStream(vhdPath, FileMode.Open, FileAccess.Read, FileShare.Read,
             1024 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess);
-        if (input.Length < 2048 || input.Length > 64L * 1024 * 1024 * 1024)
+        if (input.Length < 2048 || input.Length > 4L * 1024 * 1024 * 1024 * 1024 + 512)
             throw new InvalidDataException("The selected VHD has an unsupported physical size.");
         progress?.Report("Checking the supplied Premiere image…");
+        // This digest identifies this owner's disk for subsequent copy checks.
+        // Firmware compatibility is established inside its root filesystem.
         var actualHash = await SHA256.HashDataAsync(input, cancellation);
-        if (!CryptographicOperations.FixedTimeEquals(actualHash, Convert.FromHexString(expectedVhdSha)))
-            throw new InvalidDataException("The VHD does not match the supported Premiere image.");
         var sourceHash = Convert.ToHexString(actualHash).ToLowerInvariant();
         var reader = new VhdReader(input);
-        var root = reader.FindRoot();
+        var errors = new List<string>();
+        foreach (var root in reader.FindRoots())
+        {
+            try
+            {
+                return await ExtractRootAsync(reader, root, sourceHash, sevenZipPath, workDir, includeFonts, progress, cancellation);
+            }
+            catch (InvalidDataException error) { errors.Add($"Root partition {root.Index}: {error.Message}"); }
+        }
+        throw new InvalidDataException("No supported Premiere 20.7.4d.RC15 firmware was found. " + string.Join(" ", errors));
+    }
+
+    static async Task<DesktopFirmwareAssets> ExtractRootAsync(VhdReader reader, RootPartition root, string sourceHash,
+        string sevenZipPath, string workDir, bool includeFonts, IProgress<string>? progress, CancellationToken cancellation)
+    {
         var superblock = new byte[(int)Math.Min(119, root.Length)]; reader.Read(root.Offset, superblock);
         long copyLength = SquashFsCopyLength(superblock, root.Length);
-        string[] requestedPaths = includeFonts ? AssetPaths : [LogoPath];
+        string[] requestedPaths = includeFonts ? [FirmwarePath, .. AssetPaths] : [FirmwarePath, LogoPath];
         var scratchParent = Path.GetFullPath(workDir);
         Directory.CreateDirectory(scratchParent);
         if ((File.GetAttributes(scratchParent) & FileAttributes.ReparsePoint) != 0)
@@ -83,10 +104,14 @@ public static class VhdAssetExtractor
             foreach (var path in requestedPaths)
             {
                 var bytes = await Run7ZipAsync(sevenZipPath,
-                    ["x", "-so", "-y", "-spd", "-bd", "-bsp0", "--", image, path], MaxAssetBytes, cancellation);
+                    ["x", "-so", "-y", "-spd", "-bd", "-bsp0", "--", image, path], AssetLimit(path), cancellation);
                 if (bytes.LongLength != sizes[path]) throw new InvalidDataException("An extracted Desktop resource has an unexpected length.");
                 assets.Add(path, bytes);
             }
+            ValidateFirmware(assets[FirmwarePath]);
+            foreach (var path in requestedPaths.Where(path => path != FirmwarePath))
+                if (!Hash(assets[path]).Equals(ResourceHashes[path], StringComparison.Ordinal))
+                    throw new InvalidDataException($"The supported firmware resource differs: {path}.");
             ValidateLogo(assets[LogoPath]);
             var fonts = new List<DesktopFirmwareFont>();
             if (includeFonts)
@@ -97,6 +122,8 @@ public static class VhdAssetExtractor
             var provenance = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["source_vhd_sha256"] = sourceHash,
+                ["source_vhd_bytes"] = reader.PhysicalLength.ToString(CultureInfo.InvariantCulture),
+                ["tivoapp_sha256"] = Hash(assets[FirmwarePath]),
                 ["root_partition"] = root.Index.ToString(CultureInfo.InvariantCulture),
                 ["root_offset_bytes"] = root.Offset.ToString(CultureInfo.InvariantCulture),
                 ["root_size_bytes"] = root.Length.ToString(CultureInfo.InvariantCulture),
@@ -127,6 +154,14 @@ public static class VhdAssetExtractor
         }
     }
 
+    static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    static int AssetLimit(string path) => path == FirmwarePath ? 64 * 1024 * 1024 : MaxAssetBytes;
+    internal static void ValidateFirmware(byte[] bytes)
+    {
+        if (!Hash(bytes).Equals(SupportedFirmwareSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("The image must contain the supported Premiere 20.7.4d.RC15 tvbin/tivoapp; its firmware checksum differs.");
+    }
+
     internal static void ValidateDesktopLight(DesktopFirmwareFont font)
     {
         // The image also contains Helvetica Neue Condensed faces whose OS/2
@@ -141,7 +176,7 @@ public static class VhdAssetExtractor
     {
         expectedPaths ??= AssetPaths;
         if (expectedPaths.Count < 1 || expectedPaths.Distinct(StringComparer.Ordinal).Count() != expectedPaths.Count ||
-            expectedPaths.Any(path => !AssetPaths.Contains(path, StringComparer.Ordinal)))
+            expectedPaths.Any(path => path != FirmwarePath && !AssetPaths.Contains(path, StringComparer.Ordinal)))
             throw new InvalidDataException("The requested VHD resources are unsupported.");
         var result = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var block in listing.Replace("\r\n", "\n").Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
@@ -159,7 +194,7 @@ public static class VhdAssetExtractor
             if (!expectedPaths.Contains(path, StringComparer.Ordinal) || fields.GetValueOrDefault("Folder") == "+" ||
                 fields.GetValueOrDefault("Attributes", "").StartsWith('D') ||
                 !long.TryParse(fields.GetValueOrDefault("Size"), NumberStyles.None, CultureInfo.InvariantCulture, out long size) ||
-                size <= 0 || size > MaxAssetBytes || !result.TryAdd(path, size))
+                size <= 0 || size > AssetLimit(path) || !result.TryAdd(path, size))
                 throw new InvalidDataException("The VHD resource listing is incomplete or unsafe.");
         }
         if (result.Count != expectedPaths.Count) throw new InvalidDataException("The requested logo or font resources were not found in the VHD.");
@@ -338,6 +373,7 @@ public static class VhdAssetExtractor
         readonly int blockSize, bitmapSize;
         readonly Dictionary<int, byte[]> bitmaps = new();
         internal long VirtualLength { get; }
+        internal long PhysicalLength => file.Length;
         internal uint Kind { get; }
         long PhysicalLimit => file.Length - 512;
 
@@ -383,13 +419,16 @@ public static class VhdAssetExtractor
             }
         }
 
-        internal RootPartition FindRoot()
+        internal RootPartition FindRoot() => FindRoots()[0];
+
+        internal IReadOnlyList<RootPartition> FindRoots()
         {
             var first = new byte[512]; Read(512, first);
             if (first[0] != 'P' || first[1] != 'M') throw new InvalidDataException("The VHD has no supported Apple partition map.");
             uint count = Be32(first, 4);
             if (count < 1 || count > 128) throw new InvalidDataException("Invalid VHD partition count.");
-            RootPartition? root = null;
+            var roots = new List<RootPartition>();
+            var names = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 1; i <= count; i++)
             {
                 var entry = new byte[512]; Read(i * 512L, entry);
@@ -398,14 +437,16 @@ public static class VhdAssetExtractor
                 if (offset > VirtualLength || length > VirtualLength - offset) throw new InvalidDataException("A VHD partition points outside the virtual disk.");
                 string name = Encoding.ASCII.GetString(entry, 16, 32).Split('\0')[0];
                 string type = Encoding.ASCII.GetString(entry, 48, 32).Split('\0')[0];
-                if (name != "Root 1" || type != "Ext2") continue;
-                if (root != null || length < 96 || length > MaxRootBytes) throw new InvalidDataException("Unsupported VHD firmware partition size.");
+                if (name is not ("Root 1" or "Root 2") || type != "Ext2") continue;
+                if (!names.Add(name) || length < 96 || length > MaxRootBytes) throw new InvalidDataException("Unsupported VHD firmware partition size.");
                 var magic = new byte[4]; Read(offset, magic);
                 if (!magic.AsSpan().SequenceEqual("sqsh"u8) && !magic.AsSpan().SequenceEqual("hsqs"u8))
-                    throw new InvalidDataException("The selected firmware partition is not SquashFS.");
-                root = new RootPartition(i, offset, length);
+                    continue; // The alternate software bank may be empty or use another filesystem.
+                var candidate = new RootPartition(i, offset, length);
+                if (name == "Root 1") roots.Insert(0, candidate); else roots.Add(candidate);
             }
-            return root ?? throw new InvalidDataException("The VHD’s firmware resource partition was not found.");
+            if (roots.Count == 0) throw new InvalidDataException("The VHD’s SquashFS firmware root partition was not found.");
+            return roots;
         }
 
         internal void Read(long offset, Span<byte> destination)

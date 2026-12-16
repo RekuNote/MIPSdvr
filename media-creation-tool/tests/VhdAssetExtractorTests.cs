@@ -8,7 +8,7 @@ using MIPSdvrMedia;
 static class Program
 {
     const int VirtualBytes = 262144, Block = 65536, Bitmap = 512, Data0 = 2048, Data1 = Data0 + Bitmap + Block;
-    const string SupportedSha = "4d0f56582b6fff447789f30aaa410b5f32026ec1c680d6fc4f8580f8cc9a59de";
+    const string SupportedSha = VhdAssetExtractor.SupportedFirmwareSha256;
     static int checks;
 
     static async Task Main(string[] args)
@@ -17,7 +17,6 @@ static class Program
         {
             using var input = new FileStream(args[1], FileMode.Open, FileAccess.Read, FileShare.Read);
             string hash = Convert.ToHexString(await SHA256.HashDataAsync(input)).ToLowerInvariant();
-            if (hash != SupportedSha) throw new InvalidDataException("Unsupported source VHD.");
             var reader = new VhdAssetExtractor.VhdReader(input); var root = reader.FindRoot();
             var header = new byte[119]; reader.Read(root.Offset, header);
             Console.WriteLine(JsonSerializer.Serialize(new { source_vhd_sha256 = hash, root_partition = root.Index,
@@ -51,6 +50,7 @@ static class Program
             }, new JsonSerializerOptions { WriteIndented = true }));
             return;
         }
+        if (args.Length != 0) throw new ArgumentException("Unknown VHD test mode.");
         string directory = Path.Combine(Path.GetTempPath(), "mipsdvr-vhd-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var paths = new List<string>();
@@ -97,6 +97,13 @@ static class Program
                 var root = reader.FindRoot(); var bytes = new byte[4]; reader.Read(root.Offset, bytes);
                 Assert(bytes.SequenceEqual("sqsh"u8.ToArray()), "Fixed VHD maps original SquashFS bytes directly");
             });
+            var personal = Fixed(); personal[^444] = 0x79; personal[17] = 0x36;
+            Checksum(personal.AsSpan(personal.Length - 512), 64);
+            With(personal, (reader, _) => Assert(reader.FindRoot().Index == 4,
+                "Personal disk/footer metadata need not match a published whole-file hash"));
+            var alternate = Fixed(); Encoding.ASCII.GetBytes("Root 2").CopyTo(alternate, 4 * 512 + 16);
+            With(alternate, (reader, _) => Assert(reader.FindRoots().Count == 1,
+                "Supported firmware can reside in the alternate root bank"));
             var damaged = Dynamic(); damaged[^512] ^= 1; Reject(damaged, "Bad footer cookie rejected");
             damaged = Dynamic(); damaged[^20] ^= 1; Reject(damaged, "Bad footer checksum rejected");
             damaged = Dynamic(); damaged[512 + 100] ^= 1; Reject(damaged, "Bad dynamic header checksum rejected");
@@ -112,6 +119,11 @@ static class Program
             Throws<InvalidDataException>(() => VhdAssetExtractor.ParseListing(validListing.Replace("Folder = -", "Folder = +")), "Directory resource rejected");
             string logoListing = "Path = " + VhdAssetExtractor.LogoPath + "\nSize = 100\nFolder = -";
             Assert(VhdAssetExtractor.ParseListing(logoListing, [VhdAssetExtractor.LogoPath]).Count == 1, "Logo-only archive whitelist requests no font");
+            string firmwareListing = "Path = " + VhdAssetExtractor.FirmwarePath + "\nSize = 45032732\nFolder = -";
+            Assert(VhdAssetExtractor.ParseListing(firmwareListing, [VhdAssetExtractor.FirmwarePath]).Count == 1,
+                "Original tivoapp has a separate bounded executable size limit");
+            Throws<InvalidDataException>(() => VhdAssetExtractor.ValidateFirmware("another firmware"u8.ToArray()),
+                "Wrong firmware remains rejected independently of its disk container");
             Throws<InvalidDataException>(() => VhdAssetExtractor.ParseListing(validListing, [VhdAssetExtractor.LogoPath]), "Logo-only extraction rejects unexpected fonts");
             Throws<InvalidDataException>(() => VhdAssetExtractor.ParseListing(logoListing, ["../escape"]), "Custom whitelist cannot authorize a foreign resource");
             foreach (bool big in new[] { true, false })
@@ -143,14 +155,16 @@ static class Program
             Throws<InvalidDataException>(() => VhdAssetExtractor.ValidateDesktopLight(light with { SourcePath = "external/font.ttf" }), "Font source remains the exact VHD resource path");
             var malformedFont = FakeFont(); Put32(malformedFont, 20, uint.MaxValue);
             Throws<InvalidDataException>(() => VhdAssetExtractor.ReadFont("fonts/test.ttf", malformedFont), "Out-of-file SFNT table rejected");
-            string wrongImage = Path.Combine(directory, "wrong.vhd"); paths.Add(wrongImage); File.WriteAllBytes(wrongImage, Dynamic());
+            string wrongImage = Path.Combine(directory, "wrong.vhd"); paths.Add(wrongImage);
+            var noFilesystem = Dynamic(); noFilesystem[Data1 + Bitmap] = 0;
+            File.WriteAllBytes(wrongImage, noFilesystem);
             string unused = Path.Combine(directory, "must-not-be-created");
-            await ThrowsAsync<InvalidDataException>(() => VhdAssetExtractor.ExtractAsync(wrongImage, new string('0', 64), Environment.ProcessPath!, unused), "Wrong source checksum rejected before work-directory writes/helper launch");
+            await ThrowsAsync<InvalidDataException>(() => VhdAssetExtractor.ExtractAsync(wrongImage, SupportedSha, Environment.ProcessPath!, unused), "Malformed filesystem rejected before work-directory writes/helper launch");
             Assert(!Directory.Exists(unused), "Rejected VHD leaves no output directory");
-            await ThrowsAsync<InvalidDataException>(() => VhdAssetExtractor.ExtractLogoAsync(wrongImage, new string('0', 64), Environment.ProcessPath!, unused), "Logo-only path also requires full source checksum before writes/helper launch");
+            await ThrowsAsync<InvalidDataException>(() => VhdAssetExtractor.ExtractLogoAsync(wrongImage, SupportedSha, Environment.ProcessPath!, unused), "Logo-only path still validates the filesystem before helper launch");
             Assert(!Directory.Exists(unused), "Rejected logo-only input leaves no output directory");
             using var cancel = new CancellationTokenSource(); cancel.Cancel();
-            await ThrowsAsync<OperationCanceledException>(() => VhdAssetExtractor.ExtractAsync(wrongImage, Hash(File.ReadAllBytes(wrongImage)), Environment.ProcessPath!, unused, cancellation: cancel.Token), "Cancellation before source read has no output mutation");
+            await ThrowsAsync<OperationCanceledException>(() => VhdAssetExtractor.ExtractAsync(wrongImage, SupportedSha, Environment.ProcessPath!, unused, cancellation: cancel.Token), "Cancellation before source read has no output mutation");
             Assert(!Directory.Exists(unused), "Cancelled VHD leaves no output directory");
             Console.WriteLine($"{checks} checks passed. No firmware assets, OS, device or input image was changed.");
         }

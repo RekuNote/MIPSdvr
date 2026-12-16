@@ -27,11 +27,16 @@ from urllib.parse import urlencode,urlsplit,parse_qs
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 import uuid
 from local_channels_tvlist import IPC_BYTES
+from local_channels import TvListRecordingConflict
 
 STATE=Path('/var/lib/opentivo-local-channels')
 CACHE=Path('/var/cache/opentivo-local-channels')
 PUBLIC=Path('/run/opentivo-local-channels')
 DATA=Path('/var/lib/opente3')
+# The installed service starts without OPENTE3_TRANSLATION_DATA. Guest calls
+# (hidden-channel export/import through tivosh) find the running session
+# from it, and would otherwise look in a developer folder.
+os.environ.setdefault('OPENTE3_TRANSLATION_DATA',str(DATA))
 ENGINE='opentivo-local-channels.service'
 ENGINE_UNIT=Path('/etc/systemd/system')/ENGINE
 BASE='http://127.0.0.1:8097'
@@ -287,7 +292,7 @@ class Manager:
             return copy.deepcopy(self.tvlist_result)
 
     def _tvlist_result(self,job,state,error=None):
-        result=dict(ok=state not in ('failed','recovery-needed'),pending=state in ('queued','applying'),
+        result=dict(ok=state not in ('failed','recovery-needed'),pending=state in ('queued','applying','waiting-recording'),
                     id=job['id'],state=state,streams=len(job['document']['streams']),epg=len(job['document']['epg']))
         if error:result['error']=error
         with self.lock:
@@ -315,6 +320,7 @@ class Manager:
             job=dict(version=1,id=uuid.uuid4().hex,phase='queued',document=journal_document)
             if assets is not None:job['assets_plan']=assets
             if merged==self.values and (not assets or not assets['after']):return self._tvlist_result(job,'complete')
+            self._tvlist_recording_guard()
             # Queue the entire validated document; source settings remain the
             # previous complete configuration until the engine accepts it.
             atomic(self.tvlist_path,job);self.tvlist_job=job
@@ -379,15 +385,41 @@ class Manager:
     def _rollback_tvlist(self,job,api):
         from local_channels_tvlist import playlist_files
         from tvlist_channel_assets import recover_assets
+        self._tvlist_recording_guard()
         self._restore_tvlist_files(job.get('stream_files',{}))
         api.call('System/Configuration/livetv','POST',job['backend_before'])
         playlist_files(self.root,job.get('playlist_files',{}),restore=True)
         if job.get('assets_plan'):recover_assets(DATA,job['assets_plan'])
         with self.lock:self.values=copy.deepcopy(job['before']);self._persist()
 
+    def _tvlist_first_run(self):
+        return (DATA/'first-run-active').is_file() and read_json(DATA/'first-run-input.json',{}).get('source_selection') is True
+
+    def _tvlist_recording_guard(self):
+        if self._tvlist_first_run():return
+        from desktop_activity import NativeReader,lease
+        unknown='The DVR could not confirm whether it is recording. Wait for native recording status before importing a .TVLIST file.'
+        try:
+            identity=lease(DATA)
+            if identity is None:raise ValueError('No native session')
+            value=NativeReader(DATA)(identity)
+            if (not isinstance(value,dict) or value.get('recording_available') is not True or
+                    not isinstance(value.get('recordings'),list)):
+                raise ValueError('Native recording status unavailable')
+        except Exception:raise TvListRecordingConflict(unknown) from None
+        if value['recordings']:
+            raise TvListRecordingConflict('The DVR is recording. Wait for recordings to finish before importing a .TVLIST file.')
+
     def _tvlist_reload(self):
-        first_run=(DATA/'first-run-active').is_file() and read_json(DATA/'first-run-input.json',{}).get('source_selection') is True
-        if not first_run:DATA.mkdir(parents=True,exist_ok=True);(DATA/'debian-service-stop.flag').touch()
+        if not self._tvlist_first_run():
+            self._tvlist_recording_guard()
+            DATA.mkdir(parents=True,exist_ok=True);(DATA/'debian-service-stop.flag').touch()
+
+    def _finish_tvlist(self,job):
+        # Keep the committed journal until a safe reload has been requested.
+        self._tvlist_reload()
+        self._tvlist_result(job,'complete');self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
+        self._publish('ready',False,'Local Channels source list imported.',100)
 
     def _run_tvlist(self,job):
         """One engine configuration transaction; retain a private crash journal."""
@@ -395,9 +427,9 @@ class Manager:
         from tvlist_channel_assets import prepare_assets,apply_assets
         api=None;prepared=job.get('phase')=='prepared';committed=job.get('phase')=='committed'
         try:
+            self._tvlist_recording_guard()
             if job.get('phase')=='committed':
-                self._tvlist_result(job,'complete');self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
-                self._publish('ready',False,'Local Channels source list imported.',100);self._tvlist_reload();return
+                self._finish_tvlist(job);return
             credentials=read_json(self.root/'credentials.json',{});api=self.api_factory(credentials['admin_token'])
             if prepared:
                 self._rollback_tvlist(job,api)
@@ -416,6 +448,7 @@ class Manager:
                 job['assets_plan']=prepare_assets(DATA,job['document'].pop('assets'))
             atomic(self.tvlist_path,job);prepared=True
             self._tvlist_result(job,'applying');self._publish('sources',True,'Applying imported Local Channels sources.',40)
+            self._tvlist_recording_guard()
             playlist_files(self.root,job['playlist_files'])
             updated=self._tvlist_backend(merged,configured)
             api.call('System/Configuration/livetv','POST',updated)
@@ -423,7 +456,9 @@ class Manager:
             if not task:raise LocalChannelsError('The local guide refresh is not available.')
             if task.get('State')!='Running':api.call('ScheduledTasks/Running/'+task['Id'],'POST')
             self._wait_for_guide(api,task['Id'])
+            self._tvlist_recording_guard()
             if job.get('assets_plan'):apply_assets(DATA,job['assets_plan'])
+            self._tvlist_recording_guard()
             merged['revision']=before.get('revision',0)+1;merged['applied_revision']=merged['revision']
             with self.lock:
                 if self.values!=before:raise LocalChannelsError('The source configuration changed during import.')
@@ -431,9 +466,13 @@ class Manager:
                 try:self._persist()
                 except Exception:self.values=before;raise
             job['phase']='committed';atomic(self.tvlist_path,job);committed=True
-            self._tvlist_result(job,'complete');self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
-            self._publish('ready',False,'Local Channels source list imported.',100)
-            self._tvlist_reload()
+            self._finish_tvlist(job)
+        except TvListRecordingConflict as error:
+            # A recording can begin while a queued import waits for its guide.
+            # Preserve every recovery phase and never roll back or restart the
+            # engine under an active recording. The worker retries safely.
+            self._tvlist_result(job,'waiting-recording',str(error))
+            self._publish('waiting-recording',True,str(error))
         except Exception:
             if committed:
                 # Configuration and engine are already durably committed.
@@ -445,6 +484,9 @@ class Manager:
             restored=not prepared
             if prepared and api is not None:
                 try:self._rollback_tvlist(job,api);restored=True
+                except TvListRecordingConflict as error:
+                    self._tvlist_result(job,'waiting-recording',str(error))
+                    self._publish('waiting-recording',True,str(error));return
                 except Exception:restored=False
             if restored:
                 self.tvlist_path.unlink(missing_ok=True);self.tvlist_job=None
@@ -728,7 +770,7 @@ class Manager:
 
     def _work(self):
         while True:
-            self.changed.wait();self.changed.clear()
+            self.changed.wait(30 if self.tvlist_job else None);self.changed.clear()
             with self.lock:install=self.install_requested;self.install_requested=False;tvlist=self.tvlist_job
             if tvlist:
                 self._run_tvlist(tvlist);continue
@@ -806,6 +848,7 @@ def main():
                 request=json.loads(line)
                 if not isinstance(request,dict):raise LocalChannelsError('Invalid Local Channels request.')
                 response=dict(ok=True,result=manager.dispatch(request))
+            except TvListRecordingConflict as error:response=dict(ok=False,code='tvlist-recording-conflict',error=str(error))
             except LocalChannelsError as error:response=dict(ok=False,error=str(error))
             except Exception:response=dict(ok=False,error='Local Channels could not process this request.')
             self.wfile.write(json.dumps(response,ensure_ascii=False).encode()+b'\n')

@@ -46,6 +46,8 @@ class Input(io.RawIOBase):
     def __init__(self,capacity=4*1024*1024):
         self.parts=deque();self.headers=deque();self.size=0;self.capacity=capacity;self.native_offset=0
         self.condition=threading.Condition();self.ended=False
+        self.empty_wait_started=None
+        self.empty_wait=dict(waits=0,data_waits=0,end_waits=0,seconds=0.,maximum_seconds=0.,maximum_data_seconds=0.,last_seconds=0.,last_ended_at=None,ended_after_wait=False)
     def readable(self):return True
     def seekable(self):return False
     def push(self,data,valid=None):
@@ -56,7 +58,17 @@ class Input(io.RawIOBase):
     def read(self,size=-1):
         if size<0:size=32768
         with self.condition:
-            while not self.parts and not (self.headers and self.native_offset==0) and not self.ended:self.condition.wait(.1)
+            while not self.parts and not (self.headers and self.native_offset==0) and not self.ended:
+                if self.empty_wait_started is None:self.empty_wait_started=time.monotonic()
+                self.condition.wait(.1)
+            if self.empty_wait_started is not None:
+                now=time.monotonic();elapsed=max(0,now-self.empty_wait_started);self.empty_wait_started=None
+                ending=bool(self.ended and not self.parts and not (self.headers and self.native_offset==0))
+                self.empty_wait.update(waits=self.empty_wait['waits']+1,data_waits=self.empty_wait['data_waits']+int(not ending),
+                    end_waits=self.empty_wait['end_waits']+int(ending),seconds=self.empty_wait['seconds']+elapsed,
+                    maximum_seconds=max(self.empty_wait['maximum_seconds'],elapsed),last_seconds=elapsed,
+                    maximum_data_seconds=max(self.empty_wait['maximum_data_seconds'],elapsed if not ending else 0),
+                    last_ended_at=now,ended_after_wait=ending)
             if self.headers and self.native_offset==0:
                 part=self.headers.popleft();result=part[:size]
                 if len(part)>size:self.headers.appendleft(part[size:])
@@ -71,6 +83,11 @@ class Input(io.RawIOBase):
             if len(part)>size:self.parts.appendleft(part[size:])
             self.size-=len(result);self.native_offset=(self.native_offset+len(result))%188
             self.condition.notify_all();return result
+    def wait_snapshot(self):
+        # Observations only: an empty read can be normal broadcast cadence,
+        # opening/probe demand, pause backpressure or an upstream stall.
+        with self.condition:
+            return dict(self.empty_wait,active_seconds=max(0,time.monotonic()-self.empty_wait_started) if self.empty_wait_started is not None else 0.)
     def read_preroll(self,size,deadline):
         # Only the optional startup probe has a deadline. Ordinary decoder
         # reads keep their existing blocking/EOF and FIFO accounting.
@@ -326,7 +343,7 @@ class Pump:
             self.resume_witness=None
             self.transport_running=False;self.decode_epoch+=1;self.started=False
             self.input.end(discard=True);self.video_presenter.reset()
-            self.origin_pts=None;self.origin_wall=None;self.clock_serial+=1
+            self.origin_pts=None;self.origin_wall=None;self.clock_serial+=1;self.live_cushion=0.
             self.presented_frames=0;self.next_audio_stamp=None;self.stamp_audio_pid=None
             while True:
                 try:self.audio_queue.get_nowait()
@@ -430,8 +447,9 @@ class Pump:
         # PCM is still emitted only by the actual decoded-sample path.
         if self.plane.owner is self:self.plane.audio_pts=pts45k*2
     def pace(self,seconds,*,audio=False,generation=None,decode_epoch=None):
-        from slow_video import reserve
-        held=reserve(getattr(self,'live_identity',None),self.speed,getattr(self,'trick_mode',0))
+        from slow_video import LIVE_CUSHION_MAX,recovery,reserve
+        live=getattr(self,'live_identity',None);trick=getattr(self,'trick_mode',0)
+        held=reserve(live,self.speed,trick);recover=max(held,recovery(self.speed,trick))
         with self.condition:
             while True:
                 if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
@@ -470,7 +488,8 @@ class Pump:
                     if self.origin_pts is None:self.origin_pts=seconds;self.origin_wall=time.monotonic()+held
                     due=self.origin_wall+(seconds-self.origin_pts)/self.speed
                     now=time.monotonic()
-                    if now-due>.25 or due-now>2:
+                    cushion=getattr(self,'live_cushion',0.) if recover else 0.
+                    if now-due>.25 or due-now>2+cushion:
                         if audio and self.video_enabled and self.presented_frames:
                             self.metrics['audio_clock_drops']=self.metrics.get('audio_clock_drops',0)+1
                             name='audio_clock_late_drops' if now>due else 'audio_clock_ahead_drops'
@@ -478,7 +497,14 @@ class Pump:
                             self.metrics['audio_max_lateness_ms']=max(self.metrics.get('audio_max_lateness_ms',0),(now-due)*1000)
                             self.metrics['audio_max_ahead_ms']=max(self.metrics.get('audio_max_ahead_ms',0),(due-now)*1000)
                             return False
-                        self.origin_pts=seconds;self.origin_wall=due=now+held
+                        # Late live input restarts behind its arrival by what
+                        # this stall cost, as a viewer's pause would, so a
+                        # repeat of it is absorbed instead of stalling again.
+                        hold=held
+                        if recover and now>due:
+                            cushion=min(LIVE_CUSHION_MAX,(cushion or recover)+(now-due))
+                            self.live_cushion=hold=cushion;self.metrics['live_cushion_s']=round(cushion,3)
+                        self.origin_pts=seconds;self.origin_wall=due=now+hold
                         self.metrics['clock_resyncs']=self.metrics.get('clock_resyncs',0)+1
                 while due>time.monotonic() and not self.stopped:
                     if decode_epoch is not None and decode_epoch!=self.decode_epoch:return False
@@ -681,7 +707,7 @@ class Pump:
     def close(self):
         row={'token':self.token,'utc':time.time(),'received_ts_bytes':self.received,
              'queued_ts_bytes':self.input.size,'presented_frames':self.presented_frames,
-             'paused':self.paused,'speed':self.speed,'trick_mode':self.trick_mode,'decoder':dict(self.metrics)}
+             'paused':self.paused,'speed':self.speed,'trick_mode':self.trick_mode,'decoder':dict(self.metrics),'input_read_wait':self.input.wait_snapshot()}
         with self.plane.lock:
             self.plane.closed_pumps.append(row)
             closed=list(self.plane.closed_pumps)
@@ -992,11 +1018,13 @@ def serve(plane,port=11409,status_port=11410,state_path=None):
                     'paused':owner.paused,'speed':owner.speed,'video_pid':owner.video_pid,'audio_pid':owner.audio_pid,
                     'decode_thread_alive':getattr(owner,'thread',None) is not None and owner.thread.is_alive(),
                     'decoder':dict(owner.metrics),'transport':owner.transport.snapshot(),
+                    'input_read_wait':owner.input.wait_snapshot(),
                     'video_presentation_queue':owner.video_presenter.snapshot()})
             with lock:
                 row['inputs']=[{'token':pump.token,'generation':getattr(pump,'generation',None),'received_ts_bytes':pump.received,
                     'buffered_ts_bytes':pump.input.size,'video_enabled':pump.video_enabled,
                     'paused':pump.paused,'presented_frames':pump.presented_frames,
+                    'input_read_wait':pump.input.wait_snapshot(),
                     'decoder':dict(pump.metrics),'video_presentation_queue':pump.video_presenter.snapshot()} for pump in pumps.values()]
             plane.diagnostics.write_text(json.dumps(row,indent=2))
             time.sleep(2)

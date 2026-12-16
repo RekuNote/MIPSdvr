@@ -5,6 +5,7 @@ and MPEG sound. DivX, HEVC, VC-1, AV1, E-AC-3, DTS, TrueHD, FLAC and the rest
 were copied through unchanged and played black or silent.
 """
 import os,re
+from host_performance import low_end
 
 VIDEO={'h264','mpeg2video'}
 # E-AC-3 is absent: the player opens its picture but never starts its sound.
@@ -54,7 +55,7 @@ def chosen_audio(source,cores=None):
     The player starts with the first track. Converting dozens of languages at
     once wastes the processor, so send the likely ones.
     """
-    rows=audio_streams(source);limit=2 if (cores or os.cpu_count() or 1)<=2 else 6
+    rows=audio_streams(source);limit=2 if (cores<=2 if cores is not None else low_end()) else 6
     if any(type(row.get('Index')) is not int for row in rows):return rows,True
     default=source.get('DefaultAudioStreamIndex')
     order=sorted(rows,key=lambda row:(row['Index']!=default,not english(row) or _extra(row),not row.get('IsDefault'),row['Index']))
@@ -78,7 +79,7 @@ def server_should_convert(source,cores=None):
     if source.get('SupportsTranscoding') is False or not needs_video(source):return False
     video=video_stream(source)
     return (int(video.get('Height') or 0)>1088 or int(video.get('Width') or 0)>1920 or
-            str(video.get('VideoRange') or '').upper()=='HDR' or (cores or os.cpu_count() or 1)<=2)
+            str(video.get('VideoRange') or '').upper()=='HDR' or (cores<=2 if cores is not None else low_end()))
 
 
 def local_video_options():

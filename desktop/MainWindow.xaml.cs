@@ -32,7 +32,7 @@ public partial class MainWindow : Window
   Width=Math.Min(1240,SystemParameters.WorkArea.Width*.96);Height=Math.Min(830,SystemParameters.WorkArea.Height*.96);
   if(preview)Title="OpenTiVo Desktop — Preview";
   SourceInitialized+=(_,_)=>{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,sizeof(int));};
-  SetIcons();InitializeDesktopLifetime(startOnBoot);InitializeDesktopNotifications();InitializeDiscordSharing();
+  SetIcons();InitializeAppManagement();InitializeDesktopLifetime(startOnBoot);InitializeDesktopNotifications();InitializeDiscordSharing();
   DownloadFolderText.Text=settings.Downloads;guideStart=DateTimeOffset.Now.AddMinutes(-DateTimeOffset.Now.Minute%30).AddSeconds(-DateTimeOffset.Now.Second);
   BuildRemote();PreviewKeyDown+=RemoteKey;Closed+=(_,_)=>{CloseRemoteDisplay();torrentsPage.Dispose();lifetime.Cancel();load?.Cancel();discovery?.Cancel();operation?.Cancel();artLoad?.Cancel();pcLibraryManager?.CancelMetadata(false);pcMediaServer?.Dispose();pcLibraryManager?.Dispose();};Loaded+=async(_,_)=>{if(preview)LoadPreview();else{await EnsurePcLibraries();await Discover();}};SetView("Now");
  }
@@ -138,7 +138,7 @@ public partial class MainWindow : Window
    }
    else if(view=="Apps")
    {
-    using var api=new DeviceApi(device);var json=await api.Get("v1/apps",token);if(mine!=generation)return;EmptyPanel.Visibility=Visibility.Collapsed;AppsRows.Children.Clear();var appDevice=device;foreach(var item in J.Items(json,"items")){var panel=new StackPanel();panel.Children.Add(new TextBlock{Text=J.S(item,"name"),FontSize=20,FontWeight=FontWeights.SemiBold});panel.Children.Add(new TextBlock{Text=J.S(item,"description"),TextWrapping=TextWrapping.Wrap,Foreground=(Brush)FindResource("MutedBrush"),Margin=new(0,8,0,14)});var id=J.S(item,"id");var button=new Button{Content="Open on DVR",HorizontalAlignment=HorizontalAlignment.Left};button.Click+=async(_,_)=>{try{using var client=new DeviceApi(appDevice);await client.Post("v1/apps/launch",new{id},lifetime.Token);Status("App opened on your OpenTiVo.");}catch(Exception error){Error(error);}};panel.Children.Add(button);AppsRows.Children.Add(PanelCard(panel));}if(AppsRows.Children.Count==0)AppsRows.Children.Add(Card("No apps advertised","This device has no apps available for desktop launch.",""));
+    using var api=new DeviceApi(device);var json=await api.Get("v1/apps",token);if(mine!=generation)return;EmptyPanel.Visibility=Visibility.Collapsed;RenderApps(json,device);
    }
    Status(providerNotice.Length>0?providerNotice:"Updated · "+DateTime.Now.ToString("HH:mm"));
   }
@@ -288,7 +288,7 @@ public partial class MainWindow : Window
  void Error(Exception error){Status(Friendly(error));if(error is PairingRequiredException)SetView("Manage");}
  static string Friendly(Exception error)=>error switch{OperationCanceledException=>"The request timed out or was cancelled.",SocketException=>"The DVR did not respond. Check that it is awake and connected to the same network.",HttpRequestException h=>h.Message.Contains("401")?"Pair this computer with the selected device.":h.Message,AuthenticationException=>"The TiVo secure connection could not be established.",_=>error.Message};
  void ShortcutsClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,"Remote Control shortcuts:\n\nArrows + Enter: navigate / Select\nT: TiVo · G: Guide · L: Live TV · I: Info\nP: Play · Space: Pause · X: Stop\nF: Fast forward · V: Rewind\nS: Replay · N: Advance\nU / J: Thumbs up / down\nPage Up / Down: Channel up / down\n0–9: channel digits · Escape: Back","Keyboard shortcuts");
- void AboutClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,"OpenTiVo Desktop 0.2.3\n\nBrowse, transfer and control supported TiVo and OpenTiVo devices on your local network.\nSoftware updates are verified and confirmed on the DVR.","About OpenTiVo Desktop");
+ void AboutClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,"OpenTiVo Desktop 0.2.7\n\nBrowse, transfer and control supported TiVo and OpenTiVo devices on your local network.\nSoftware updates are verified and confirmed on the DVR.","About OpenTiVo Desktop");
  void LoadPreview(){AddDevice(new(){Id="preview",Name="Living Room DVR",Address="192.0.2.10",Version="0.1.0",Capabilities=["recordings","guide","catalog","remote","updates"]});RenderPreview();}
  void RenderPreview()
  {
@@ -299,7 +299,7 @@ public partial class MainWindow : Window
   }
   else if(view=="Guide"){var names=new[]{"Beyond Belief: Fact or Fiction","Cagney & Lacey","FBI Files","Highway to Heaven","More TV Crime","On the Case","Paramount Stories","Pluto TV America"};RenderGuide(names.Select((name,i)=>new GuideChannel{Id="preview-channel-"+i,Number=(i+1).ToString(),Name=name,Programs=Enumerable.Range(0,4).Select(n=>new GuideProgram{Id=$"p{i}-{n}",Title=n%2==0?name:"Partners",Description="Example programme information in preview mode.",Start=guideStart.AddMinutes(n*30),End=guideStart.AddMinutes((n+1)*30)}).ToList()}).ToList());}
   else if(view=="Messages"){MessagesRows.Children.Clear();MessagesRows.Children.Add(Card("Preview mode","This is sample data for reviewing the app layout. No device has been paired and no network operation is performed.",""));}
-  else if(view=="Apps"){AppsRows.Children.Clear();AppsRows.Children.Add(Card("YouTube","Supported apps from your connected DVR appear here.","Preview"));}
+  else if(view=="Apps"){RenderApps(AppFixtures(),null);}
   else if(view=="Music")EnsurePcLibraryPreview();
   else if(view=="Torrents")torrentsPage.Activate(device,true).GetAwaiter().GetResult();
   if(view is "Now" or "Catalog")UpdateListActions();UpdateDeviceLabels();Status("Preview mode · example data, no device commands");

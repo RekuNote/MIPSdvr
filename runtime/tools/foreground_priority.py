@@ -7,6 +7,7 @@ of the processor for everything else.
 """
 import os,time
 from pathlib import Path
+from host_performance import low_end
 
 LEVELS={'pipewire':7,'pipewire-pulse':7,'slirp4netns':6,'linux_audio.py':6,'audio_player.py':6,
         'opente3-graphics':5,'present_server.py':5,'TvGraphicsCompositorDaemon':5,
@@ -19,9 +20,6 @@ LEVELS={'pipewire':7,'pipewire-pulse':7,'slirp4netns':6,'linux_audio.py':6,'audi
 # Their children (a browser for YouTube, for example) must not inherit this.
 PRIVATE={'view_debian_translation.py','Xorg'}
 INTERVAL=5
-
-
-def low_end():return (os.cpu_count() or 1)<=2
 
 
 def role(command):
@@ -96,7 +94,7 @@ def apply(proc=Path('/proc')):
 def main():
     if not low_end():return
     print('OPENTE3_FOREGROUND_PRIORITY preempt=%d short_pauses=%d threads=%d'%(interruptible_kernel(),short_pauses(),apply()),flush=True)
-    while True:time.sleep(INTERVAL);apply()
+    while low_end():time.sleep(INTERVAL);apply()
 
 
 if __name__=='__main__':main()

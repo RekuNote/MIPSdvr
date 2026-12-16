@@ -355,6 +355,17 @@ exec /.opente3/host/ld-linux-x86-64.so.2 --library-path /.opente3/host /.opente3
             if not events.exists():events.write_text('');events.chmod(0o600)
             command+=['--ro-bind',str(netflix),'/etc/opentivo-netflix',
                       '--bind',str(events),'/etc/opentivo-netflix-events']
+            android=data_root()/'android-presentation/control'
+            if not android.is_dir():android=session/'run/android-disabled';android.mkdir(mode=0o700,exist_ok=True)
+            events=android/'native-transition'
+            if not events.exists():events.touch();events.chmod(0o600)
+            command+=['--ro-bind',str(android),'/etc/opentivo-android',
+                      '--bind',str(events),'/etc/opentivo-android-events']
+            # Apps catalogue revision (native_apps.publish_revision). Always
+            # bound, even before Android is first enabled: the folder is the
+            # bind source and its file is atomically replaced in place.
+            from native_apps import REVISION_GUEST,prepare_revision
+            command+=['--ro-bind',str(prepare_revision(data_root())),REVISION_GUEST]
             previews=data_root()/'jellyfin/native-myshows-previews'
             previews.mkdir(parents=True,mode=0o700,exist_ok=True)
             command+=['--ro-bind',str(previews),'/.opente3/myshows-previews']

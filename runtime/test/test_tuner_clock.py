@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError,URLError
 
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'tools'))
 from tuner_clock import ClockStats,TuneEpoch,WRAP,CLOCK_RATE,pes_stamp,unwrap
@@ -170,6 +171,23 @@ class FeederEpochs(unittest.TestCase):
             tuner._open_stream('same',tuner.source,ticket=ticket)
         self.assertAlmostEqual(construct.call_args.kwargs['timestamp_offset'],10.1)
         self.assertEqual(construct.call_args.kwargs['best'],True);self.assertEqual(construct.call_args.kwargs['realtime'],True)
+
+    def test_source_transport_failure_keeps_its_owner_without_provider_rediscovery(self):
+        import jellyfin_media,jellyfin_source
+        for error in (TimeoutError(),URLError('fixture'),HTTPError('http://fixture',502,'Bad gateway',{},None)):
+            with self.subTest(error=type(error).__name__):
+                tuner=self.tuner();ticket=self.start(tuner,'same')
+                with patch.object(jellyfin_media,'LiveStream',side_effect=error),patch.object(jellyfin_source,'configured_source') as rebuild:
+                    with self.assertRaises(type(error)):tuner._open_stream('same',tuner.source,ticket=ticket)
+                    rebuild.assert_not_called()
+
+    def test_wrapped_gateway_failure_does_not_refresh_unrelated_providers(self):
+        import jellyfin_media,jellyfin_source
+        error=ValueError('Jellyfin returned HTTP 502');error.__cause__=HTTPError('http://fixture',502,'Bad gateway',{},None)
+        tuner=self.tuner();ticket=self.start(tuner,'same')
+        with patch.object(jellyfin_media,'LiveStream',side_effect=error),patch.object(jellyfin_source,'configured_source') as rebuild:
+            with self.assertRaises(ValueError):tuner._open_stream('same',tuner.source,ticket=ticket)
+            rebuild.assert_not_called()
 
     def test_cancelled_same_channel_ticket_cannot_touch_new_epoch(self):
         import jellyfin_media,jellyfin_source

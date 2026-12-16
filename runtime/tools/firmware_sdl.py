@@ -375,7 +375,8 @@ class Viewer:
                 # osdwriter puts on the graphics plane, which the display
                 # scales to the whole 16:9 output. Fill 1280x720 the same way
                 # (it was letterboxed to 1080x720 with side bars).
-                startup=Image.open(self.boot_image).convert('RGBA').resize((1280,720),Image.LANCZOS)
+                from boot_art import load as load_boot_art
+                startup=load_boot_art(self.boot_image).resize((1280,720),Image.LANCZOS)
                 r,g,b,a=startup.split()
                 pixels=Image.merge('RGBA',(a,r,g,b)).tobytes()
                 self.images.put_nowait(((pixels,1280*4),None,(1280,720)))

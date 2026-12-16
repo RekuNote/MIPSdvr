@@ -15,6 +15,7 @@ import select
 import subprocess
 import sys
 import time
+from host_performance import low_end
 
 
 class AudioError(RuntimeError):
@@ -410,7 +411,7 @@ def steady_buffer():
     The viewer's streams otherwise run in 5 ms periods, which a busy two-core
     processor misses several times a second (heard as choppy sound).
     """
-    if (os.cpu_count() or 1) > 2:
+    if not low_end():
         return
     try:
         subprocess.run(['pw-metadata', '-n', 'settings', '0', 'clock.force-quantum', '2048'],

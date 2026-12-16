@@ -7,9 +7,22 @@ import threading
 import json
 import re
 import uuid
+from datetime import datetime,timezone
 from urllib.parse import urlsplit
 
 ACTIONS={'inspect','play','download','watchlist-add','watchlist-remove','wishlist'}
+
+def recording_in_progress(item,now=None):
+    # The firmware refuses to play an in-progress recording as a completed
+    # clip ("NOT playing IN-PROGRESS content") and retries playback requests.
+    # A recording whose scheduled end is still ahead is treated as in progress.
+    end=item.get('EndDate')
+    if not end:return False
+    try:
+        when=datetime.fromisoformat(str(end).replace('Z','+00:00'))
+        if when.tzinfo is None:when=when.replace(tzinfo=timezone.utc)
+    except ValueError:return False  # unknown dates never block playback
+    return when>(now or datetime.now(timezone.utc))
 PLAYABLE={'Movie','Episode','Video','Recording'}
 
 
@@ -122,6 +135,8 @@ class DeviceActions:
         # arbitrary criteria, and this opens the firmware's confirmation flow.
         wishlist_title=re.sub(r'[\x00-\x1f\x7f]',' ',str(
             (item.get('SeriesName') if kind=='Episode' else '') or item.get('Name') or '')).strip()[:300]
+        if action=='play' and kind=='Recording' and recording_in_progress(item):
+            raise ValueError('This recording is still in progress. Play it from My Shows on the TV.')
         playable=kind in PLAYABLE and not metadata_only
         policy={}
         if playable and not local:

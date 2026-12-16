@@ -110,7 +110,7 @@ def disks():
         record=json.loads(Path(origin).read_text());excluded.add(record['disk'])
     def mounted(node):
         points=node.get('mountpoints') or []
-        return (node['path'] in excluded or (node.get('label') or '').casefold()=='homeworkforprobation' or
+        return (node['path'] in excluded or
                 any(p and (p=='/' or '/live/' in p or p in ('/cdrom','/run/live/medium','/run/opentivo-media')) for p in points) or
                 any(mounted(c) for c in node.get('children',[])))
     return [dict(path=x['path'],size=int(x['size']),model=(x.get('model') or 'Drive').strip(),serial=x.get('serial') or '') for x in data['blockdevices'] if x['type']=='disk' and not mounted(x) and int(x['size'])>=32*1024**3]

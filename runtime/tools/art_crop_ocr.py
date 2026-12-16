@@ -6,6 +6,7 @@ The existing image services share a nonblocking host lock and content cache.
 from collections import OrderedDict
 from pathlib import Path
 import configparser,hashlib,json,math,os,subprocess,threading,time
+from host_performance import effective_cpus,low_end
 
 SETTING='text_aware_thumbnail_cropping'
 _preference=(0.0,False,0)
@@ -55,8 +56,9 @@ def version(base,title=None):
     return f'{base}:text-optin-v1-g{generation}-r{revision}'
 
 def resources_available():
+    if low_end():return False
     try:
-        if os.getloadavg()[0]>max(1.0,(os.cpu_count() or 1)*.65):return False
+        if os.getloadavg()[0]>max(1.0,effective_cpus()*.65):return False
     except (AttributeError,OSError):pass
     try:
         with open('/proc/meminfo') as source:

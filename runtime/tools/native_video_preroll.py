@@ -228,8 +228,15 @@ def prime_source(source,pid,path,query=fetch):
     if first is None or len(witness)!=8:return Source(source,bytes(buffered)),None,'no-witness'
     prefix=query(path,b''.join(witness),pid,target)
     if not prefix:return Source(source,bytes(buffered)),None,'unavailable'
-    # Discard only pre-PES video fragments from this decoder's initial probe;
-    # preserve PSI/audio exactly, and every original byte from the target PES.
-    head=b''.join(buffered[at:at+PACKET] for at in range(0,first,PACKET)
+    # Keep the probe's PSI/audio in front of the earlier video references.
+    # Otherwise seconds of video-only preroll exhaust FFmpeg's short probe:
+    # PyAV selects video alone, or opens AAC without its parser and drops
+    # most of each multi-frame PES. Only this private decoder's interleave
+    # changes. Each PID retains its exact bytes/order, including every audio
+    # packet once; native transport and FIFO accounting remain untouched.
+    complete=len(buffered)//PACKET*PACKET
+    head=b''.join(buffered[at:at+PACKET] for at in range(0,complete,PACKET)
                   if ((buffered[at+1]&31)<<8|buffered[at+2])!=pid)
-    return Source(source,head+prefix+bytes(buffered[first:])),target,'primed'
+    video=b''.join(buffered[at:at+PACKET] for at in range(first,complete,PACKET)
+                   if ((buffered[at+1]&31)<<8|buffered[at+2])==pid)
+    return Source(source,head+prefix+video+bytes(buffered[complete:])),target,'primed'

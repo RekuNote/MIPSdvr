@@ -8,6 +8,9 @@ ROOT=Path('/run/opentivo-local-channels')
 SOCKET=ROOT/'control.sock'
 
 
+class TvListRecordingConflict(ValueError):pass
+
+
 def _request(action,**values):
     request=json.dumps(dict(action=action,**values),ensure_ascii=False).encode()+b'\n'
     if len(request)>IPC_BYTES:raise ValueError('Local Channels request is too large')
@@ -21,7 +24,9 @@ def _request(action,**values):
             response.extend(block)
             if len(response)>IPC_BYTES:raise ValueError('Local Channels response is too large')
     result=json.loads(response)
-    if not result.get('ok'):raise ValueError(result.get('error') or 'Local Channels could not be changed')
+    if not result.get('ok'):
+        error=TvListRecordingConflict if result.get('code')=='tvlist-recording-conflict' else ValueError
+        raise error(result.get('error') or 'Local Channels could not be changed')
     return result.get('result')
 
 

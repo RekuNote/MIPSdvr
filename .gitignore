@@ -24,6 +24,7 @@ firmware/
 rootfs/
 linuxfs/
 sessions/
+runtime/research/usermode/
 *.vhd
 *.vhdx
 *.iso

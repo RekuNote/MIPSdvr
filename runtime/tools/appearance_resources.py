@@ -49,6 +49,7 @@ FALLBACK_TEXTURES={
 ASSET_ROOT=Path('tvlib/assets')
 LOCALE_ROOT=Path('tvlib/locale')
 IMAGE_ROOT='com/tivo/applib/ResAppLibImages/applib/images/'
+SHORT_LIST_SEPARATOR=IMAGE_ROOT+'argon_image_divider_450x8_any.png'
 VOD_BANNER_IMAGE=IMAGE_ROOT+'minos_image_vod_banner_1280x150.png'
 STORE_ROOT='com/tivo/applib/screenthemes/ResScreenThemes/images/'
 ENCORE_ROOT='com/tivo/encore/ResEncoreImages/encore/images/'
@@ -172,7 +173,7 @@ def inactive_menu_texture(original,name):
         if source.format!='PNG' or source.size not in allowed:raise ValueError('Unexpected inactive menu canvas')
     image=inactive_highlight(size,side)
     image.putalpha(image.getchannel('A').point(lambda value:round(value*INACTIVE_MENU_OPACITY)))
-    output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+    output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 # The colour table owns only decorative colours. Signal/status, remote-key,
 # subtitle and recording colours must keep their meaning in either theme.
@@ -278,7 +279,7 @@ def transform_image(original,role,cap_side=None):
     panel and border. Other roles retain the original alpha byte-for-byte.
     """
     from PIL import Image,ImageFilter
-    if role not in ('background','panel','active_panel','modal_frame','input','discovery_card','discovery_preview','selected','ghost','beam','video_frame'):raise ValueError('Unknown theme texture role')
+    if role not in ('background','panel','active_panel','modal_frame','input','discovery_card','discovery_preview','selected','ghost','beam','video_frame','list_separator'):raise ValueError('Unknown theme texture role')
     if cap_side not in (None,'left','right','both'):raise ValueError('Unknown highlighter cap side')
     with Image.open(io.BytesIO(original)) as source:
         width,height=source.size
@@ -286,7 +287,14 @@ def transform_image(original,role,cap_side=None):
             raise ValueError('Unexpected firmware UI texture')
         image=source.convert('RGBA')
     alpha=image.getchannel('A')
-    if role=='discovery_preview':
+    if role=='list_separator':
+        if (width,height)!=(450,8):raise ValueError('Unrecognized native short list separator')
+        # ResWidgets.LIST_DOTTED_SEPARATOR is the short (type0) line above
+        # Apps' first focused row. Its authored row3 is blue RGB51/153/255;
+        # row2 is a dark shadow. Retain the exact alpha ramp and both rows.
+        result=Image.new('RGBA',(width,height))
+        result.putdata([(*( (0,0,0) if max(r,g,b)<64 else (255,255,255)),a) for r,g,b,a in image.getdata()])
+    elif role=='discovery_preview':
         if (width,height) not in DISCOVERY_PREVIEW_TEXTURES.values():
             raise ValueError('Unrecognized native discovery preview frame')
         # These three authored pieces carry the drawer's blue inner edge and
@@ -379,7 +387,7 @@ def transform_image(original,role,cap_side=None):
         if role=='active_panel':alpha.putdata(panel_alpha)
     # Background textures may contain transparent safe-area edges as well.
     result.putalpha(alpha)
-    output=io.BytesIO();result.save(output,format='PNG');return output.getvalue()
+    output=io.BytesIO();result.save(output,format='PNG', compress_level=1);return output.getvalue()
 
 
 def popup_frame_texture(original,name):
@@ -406,7 +414,7 @@ def fallback_texture(original,name):
                               (SELECTION[0]-SELECTION[1])))
             pixels.append((*colour,a))
         else:pixels.append((r,g,b,a))
-    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG')
+    image.putdata(pixels);output=io.BytesIO();image.save(output,format='PNG', compress_level=1)
     return output.getvalue()
 
 
@@ -456,7 +464,7 @@ def video_frame_texture(original,name):
             for x in range(image.width):
                 rim=part=='black' or part=='top_left' and x==image.width-1 or part=='bottom_right' and y==0
                 image.putpixel((x,y),(0,0,0,0 if rim else round(255*MINIPLAYER_SHADOW_OPACITY)))
-        output=io.BytesIO();image.save(output,format='PNG');return output.getvalue()
+        output=io.BytesIO();image.save(output,format='PNG', compress_level=1);return output.getvalue()
     pixels=[]
     for index,(r,g,b,a) in enumerate(image.getdata()):
         x,y=index%image.width,index//image.width
@@ -475,13 +483,15 @@ def video_frame_texture(original,name):
         colour=tuple(round(c*line/coverage) for c in MINIPLAYER_STROKE) if alpha else (0,0,0)
         pixels.append((*colour,alpha))
     image.putdata(pixels)
-    out=io.BytesIO();image.save(out,format='PNG');return out.getvalue()
+    out=io.BytesIO();image.save(out,format='PNG', compress_level=1);return out.getvalue()
 
 
 def asset_role(key,value):
     """Only the original explicitly named decorative assets are eligible."""
     if not isinstance(value,str) or '@' not in value:return None
     name=value.split('@',1)[0]
+    if name==SHORT_LIST_SEPARATOR:
+        return 'list_separator' if key.upper() in ('ENCORE_LIST_DOTTED_SEPARATOR','LIST_DOTTED_SEPARATOR') and value.rpartition('@')[2]=='450,8' else None
     # The original provider/action page replaces Discovery with its own
     # top banner. It is a separate blue texture, not the main background.
     if name==VOD_BANNER_IMAGE:
@@ -579,7 +589,7 @@ def prepare(session,firmware,overlays=(),config=None):
                     # Alternate palette detail must not replace the original
                     # renderer's cutout/clip mask, even at identical sizes.
                     coloured=embedded.convert('RGBA');coloured.putalpha(normal.convert('RGBA').getchannel('A'))
-                    buffer=io.BytesIO();coloured.save(buffer,format='PNG');raw=buffer.getvalue()
+                    buffer=io.BytesIO();coloured.save(buffer,format='PNG', compress_level=1);raw=buffer.getvalue()
         if role=='ghost' and PurePosixPath(name).name in MENU_GHOST_TEXTURES:rewritten=inactive_menu_texture(raw,name)
         elif role=='modal_frame':rewritten=popup_frame_texture(raw,name)
         elif role=='fallback':rewritten=fallback_texture(raw,name)

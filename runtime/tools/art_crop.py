@@ -2,9 +2,11 @@
 import csv,difflib,io,os,re,shutil,subprocess,statistics,time
 from PIL import Image,ImageChops,ImageFilter,ImageOps
 from art_crop_ocr import enabled,boxes as cached_boxes,version as crop_version
+from artwork_pixels import rgb as decode_rgb
+from host_performance import low_end
 
 # Retained for provider candidate limits; no machine opts into cropping.
-LOW_END=(os.cpu_count() or 1)<=2
+LOW_END=low_end()  # Older callers may import this startup snapshot.
 VERSION='whole43-v5'
 PREVIOUS_VERSION='whole43-v4'
 
@@ -38,7 +40,7 @@ def _recognize_text_boxes(image,title=None,*,focus_title=False,run=None,deadline
     deadline=min(deadline,time.monotonic()+2) if deadline is not None else time.monotonic()+2
     cancelled=cancelled or (lambda:False)
     def recognize(pixels,psm=11):
-        blob=io.BytesIO();pixels.save(blob,'PNG')
+        blob=io.BytesIO();pixels.save(blob,'PNG',compress_level=1)
         timeout=min(2.5,max(.01,deadline-time.monotonic())) if deadline else 2.5
         process=(run or subprocess.run)(['tesseract','stdin','stdout','--psm',str(psm),'-l','eng','tsv'],
             input=blob.getvalue(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
@@ -156,9 +158,10 @@ def framing(size,boxes,*,focus_title=False):
     return (round(x),round(y),round(x+cw),round(y+ch))
 
 def _crop_4x3(data,title=None,*,focus_title=False):
-    image=ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert('RGB')
+    cropping=enabled()
+    image=decode_rgb(data,draft=not cropping)
     quality=(False,-1.0,0.0)
-    if not enabled():
+    if not cropping:
         result=fit_with_blur(image)
     elif image.width*3==image.height*4 and not focus_title:
         result=image.resize((480,360),Image.Resampling.LANCZOS)

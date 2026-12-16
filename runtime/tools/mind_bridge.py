@@ -75,6 +75,44 @@ class Framer:
         return frames
 
 
+SLOW_REPLY_MS = 2000
+REPLY_MAX_FLOOR_MS = 1000
+_RPC_ID = re.compile(r'[0-9]{1,20}')
+_REQUEST_TYPE = re.compile(r'[A-Za-z][A-Za-z0-9]{0,63}')
+
+
+class ReplyTiming:
+    """Latency of adapter replies: RpcId, RequestType and milliseconds only.
+
+    Never logs bodies, object IDs, titles, URLs or credentials. queue_ms is
+    the time a request waited behind earlier frames on its connection,
+    work_ms the adapter reply, send_ms the write to the firmware client.
+    """
+    def __init__(self, slow_ms=SLOW_REPLY_MS, max_floor_ms=REPLY_MAX_FLOOR_MS, emit=None):
+        self.slow_ms = slow_ms
+        self.max_floor_ms = max_floor_ms
+        self.maximum = {}
+        self.emit = emit or (lambda line: print(line, flush=True))
+
+    def record(self, rpc_id, request_type, queue_ms, work_ms, send_ms):
+        rpc = rpc_id if isinstance(rpc_id, str) and _RPC_ID.fullmatch(rpc_id) else '?'
+        kind = request_type if isinstance(request_type, str) and _REQUEST_TYPE.fullmatch(request_type) else '?'
+        queue_ms, work_ms, send_ms = (max(0, int(value)) for value in (queue_ms, work_ms, send_ms))
+        total = queue_ms + work_ms + send_ms
+        lines = []
+        if total >= self.slow_ms:
+            lines.append(f'OPENTE3_MIND_SLOW_REPLY rpc={rpc} type={kind} ms={total} '
+                         f'queue_ms={queue_ms} work_ms={work_ms} send_ms={send_ms}')
+        if total >= self.max_floor_ms and total > self.maximum.get(kind, 0) and (
+                kind in self.maximum or len(self.maximum) < 64):
+            self.maximum[kind] = total
+            lines.append(f'OPENTE3_MIND_REPLY_MAX type={kind} ms={total}')
+        for line in lines:
+            with contextlib.suppress(OSError, ValueError):
+                self.emit(line)
+        return lines
+
+
 def encode_frame(headers, body):
     header = ''.join(f'{k}: {v}\r\n' for k, v in headers.items()).encode() + b'\r\n'
     payload = json.dumps(body, separators=(',', ':'), ensure_ascii=True).encode()
@@ -96,6 +134,31 @@ async def candy_bar_updates(provider, request, body_id, initial, send,
             previous = latest.get('cacheKey')
         if final:
             return
+
+
+async def app_catalogue_updates(provider,request,body_id,initial,revision,send,
+                                *,interval=1.0,revision_reader=None):
+    """Update an explicit native Apps subscription after registry publication.
+
+    A completed APK install/remove atomically replaces the registry. Poll only
+    its local inode metadata; regenerate the original response on a change,
+    and retain the same RPC until its native cancellation or connection close.
+    """
+    if revision_reader is None:
+        from native_apps import catalogue_revision
+        revision_reader=catalogue_revision
+    previous=initial
+    while True:
+        await asyncio.sleep(interval)
+        latest_revision=revision_reader()
+        if latest_revision==revision:continue
+        revision=latest_revision
+        latest=await asyncio.to_thread(provider.reply,request,body_id)
+        if not isinstance(latest,dict) or latest.get('type')!='uiElementList':
+            raise ValueError('Invalid native Apps subscription response')
+        if latest!=previous:
+            await send(latest,False)
+            previous=latest
 
 
 async def run(args):
@@ -120,6 +183,7 @@ async def run(args):
         print(f'OPENTE3_JELLYFIN_PROVIDER_READY source={type(adapter.source).__name__}', flush=True)
 
     event_loop=asyncio.get_running_loop()
+    timing = ReplyTiming()
     async def native_read_async(body):
         if not active:raise ValueError('Native Mind is not authenticated')
         return await next(reversed(active.values()))(body)
@@ -169,6 +233,16 @@ async def run(args):
                         updates.pop(rpc_id, None)
                         native_updates.discard(rpc_id)
 
+            async def update_apps(rpc_id,provider,request,body_id,initial,revision):
+                try:
+                    async def publish(reply,final):await send_reply(rpc_id,reply,final)
+                    await app_catalogue_updates(provider,request,body_id,initial,revision,publish)
+                except (OSError,ValueError,KeyError,TypeError,IndexError):
+                    if not writer.is_closing():
+                        with contextlib.suppress(OSError):await send_reply(rpc_id,initial,True)
+                finally:
+                    if updates.get(rpc_id) is asyncio.current_task():updates.pop(rpc_id,None)
+
             async def inject(body):
                 nonlocal injected_serial
                 injected_serial += 1
@@ -191,6 +265,7 @@ async def run(args):
                 parser = Framer(retain_wire=bool(adapter))
                 first = True
                 while chunk := await source.read(65536):
+                    received = event_loop.time()
                     if first:
                         trace.write(json.dumps({'connection': number, 'direction': direction,
                                                 'wire_prefix': chunk[:8].hex(), 'bytes': len(chunk)}) + '\n')
@@ -242,12 +317,19 @@ async def run(args):
                                     update.cancel()
                                 continue
                             native_refresh = False
+                            apps_subscription=False;apps_revision=None
+                            work_started = event_loop.time()
                             try:
                                 request = scoped_request
                                 if request is not frame['_body']:
                                     trace.write(json.dumps({'connection':number,'direction':'adapter-request',
                                         'headers':headers,'body':redact(request)})+'\n')
                                 catalog = getattr(adapter, 'on_demand', adapter)
+                                if (headers.get('RequestType')=='uiElementSearch'
+                                        and headers.get('ResponseCount')=='multiple'):
+                                    from native_apps import AREAS,catalogue_revision
+                                    apps_subscription=request.get('displayArea') in AREAS
+                                    if apps_subscription:apps_revision=catalogue_revision()
                                 native_refresh = (headers.get('RequestType') == 'candyBarGet'
                                     and getattr(catalog, 'native_discovery_updates', lambda: False)())
                                 if (headers.get('RequestType') == 'candyBarGet'
@@ -259,15 +341,29 @@ async def run(args):
                                 # Any escape here closes the HD menus' connection, and they exit.
                                 print(f'OPENTE3_JELLYFIN_QUERY_ERROR {type(exc).__name__}', flush=True)
                                 body = {'type': 'error', 'code': 'operationFailed', 'text': 'Jellyfin library request failed'}
+                            work_finished = event_loop.time()
                             bodies = body if isinstance(body, list) else [body]
                             refresh_art = ((native_refresh or headers.get('ResponseCount') == 'multiple')
                                 and len(bodies) == 1 and isinstance(body, dict)
                                 and body.get('type') == 'candyBar' and body.get('cacheInterval') == 2
                                 and len(updates) < 8)
+                            refresh_apps=(apps_subscription and len(bodies)==1 and isinstance(body,dict)
+                                and body.get('type')=='uiElementList'
+                                and (len(updates)<8 or headers['RpcId'] in updates))
                             for index, reply in enumerate(bodies):
                                 await send_reply(headers['RpcId'], reply,
-                                    not ((refresh_art and not native_refresh) or headers.get('ResponseCount') == 'multiple'
+                                    not ((refresh_art and not native_refresh) or refresh_apps
+                                         or headers.get('ResponseCount') == 'multiple' and not apps_subscription
                                          or index < len(bodies) - 1))
+                            timing.record(headers.get('RpcId'), headers.get('RequestType'),
+                                (work_started - received) * 1000, (work_finished - work_started) * 1000,
+                                (event_loop.time() - work_finished) * 1000)
+                            if refresh_apps:
+                                rpc_id=headers['RpcId']
+                                old_update=updates.pop(rpc_id,None)
+                                if old_update:old_update.cancel()
+                                updates[rpc_id]=asyncio.create_task(update_apps(rpc_id,adapter,request,
+                                    headers.get('BodyId','tsn:*UNSET*'),body,apps_revision))
                             if refresh_art:
                                 rpc_id = headers['RpcId']
                                 old_update = updates.pop(rpc_id, None)
@@ -379,6 +475,8 @@ async def run(args):
         from desktop_device_actions import DeviceActions
         actions=DeviceActions(lambda:adapter,play_verified=bool(getattr(args,'desktop_native_play',False)),
             wishlist_verified=bool(getattr(args,'desktop_native_wishlist',False)))
+        from desktop_myshows import NativeMyShows
+        myshows=NativeMyShows(lambda:adapter)
         if getattr(args,'desktop_native_play',False):
             from vod_autoplay import Coordinator
             from setup_linux_translation import data_root
@@ -406,7 +504,7 @@ async def run(args):
                 request=json.loads(raw)
                 # All source lookups/transfers run away from the Mind stream
                 # event loop; native menu/animation replies remain live.
-                result=await asyncio.to_thread(actions.prepare,request)
+                result=await asyncio.to_thread(myshows.read,request) if isinstance(request,dict) and request.get('action')=='myshows-list' else await asyncio.to_thread(actions.prepare,request)
                 native=result.pop('_native_request',None)
                 if native:
                     # The original UI keeps its Mind connection only while a

@@ -1,7 +1,7 @@
 """Observe TS clocks and retain one timestamp epoch per actual tuner channel.
 
-Bytes are never modified. A new FFmpeg mux receives its existing output offset;
-the native DVR therefore sees a forward clock after an upstream reconnect.
+The clock observer never modifies bytes. A separately verified exact HLS
+overlap may keep a replacement mux on the previous native output timeline.
 """
 import math
 import time
@@ -105,7 +105,10 @@ class ClockStats:
 
 class TuneEpoch:
     """A tuner-owned identity and clock survive connection/consumer lifetimes."""
-    def __init__(self,identity):self.identity=identity;self.origin=None;self.clock=ClockStats()
+    def __init__(self,identity):
+        self.identity=identity;self.origin=None;self.clock=ClockStats()
+        from tuner_overlap import Epoch
+        self.continuity=Epoch()
     def offset(self,now=None):
         now=time.monotonic() if now is None else now
         if self.origin is None:self.origin=now

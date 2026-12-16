@@ -1,5 +1,6 @@
 """Installed YouTube stays registered while its presenter finishes starting."""
 from pathlib import Path
+import os
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,29 @@ class YouTubeRegistration(unittest.TestCase):
             self.assertFalse(youtube_app.request_start(Path(folder)))
             self.assertFalse((Path(folder)/'youtube/launch').exists())
 
+    def test_root_api_request_retains_presenter_ownership_and_private_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)/'youtube';control=folder/'control';control.mkdir(parents=True)
+            ready=control/'ready.json';ready.write_text('{}')
+            owner=ready.stat()
+            with patch.object(youtube_app,'viewer_ready',return_value=True), \
+                 patch.object(youtube_app.os,'geteuid',return_value=0,create=True), \
+                 patch.object(youtube_app.os,'fchown',create=True) as own:
+                self.assertTrue(youtube_app.request_start(Path(directory)))
+            self.assertEqual(own.call_args.args[1:],(owner.st_uid,owner.st_gid))
+            self.assertGreater(int((folder/'launch').read_text()),0)
+            if os.name=='posix':self.assertEqual((folder/'launch').stat().st_mode&0o777,0o600)
+            self.assertFalse(list(folder.glob('.launch-*')))
+
+    def test_failed_request_publication_removes_temporary_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)/'youtube';control=folder/'control';control.mkdir(parents=True)
+            with patch.object(youtube_app,'viewer_ready',return_value=True), \
+                 patch.object(youtube_app.os,'geteuid',return_value=0,create=True):
+                with self.assertRaises(FileNotFoundError):youtube_app.request_start(Path(directory))
+            self.assertFalse((folder/'launch').exists())
+            self.assertFalse(list(folder.glob('.launch-*')))
+
     def test_unprepared_package_or_active_update_is_not_registered(self):
         for name in ('available','updating'):
             with patch.object(youtube_app,name,return_value=name=='updating'):
@@ -60,9 +84,18 @@ class YouTubeRegistration(unittest.TestCase):
         self.assertEqual(surface.native_buttons(),[])
         return sent
 
-    def test_youtube_tivo_and_exit_take_direct_original_home_route_after_stopping_app(self):
-        for key in ('TIVO','EXIT'):
+    def test_youtube_tivo_takes_direct_original_home_route_after_stopping_app(self):
+        for key in ('TIVO',):
             with self.subTest(key=key):self.assertEqual(self.exit_wire(key),[b'TELEPORT TIVO\r\n'])
+
+    def test_youtube_desktop_back_keeps_app_open_and_sends_escape(self):
+        import io,json
+        surface=youtube_app.Surface.__new__(youtube_app.Surface)
+        surface.application='youtube';surface.stopping=False;surface.native=[]
+        output=io.BytesIO();surface.process=SimpleNamespace(poll=lambda:None,stdin=output)
+        self.assertTrue(surface.button('EXIT'))
+        self.assertEqual(json.loads(output.getvalue()),{'action':'key','key':'Escape'})
+        self.assertEqual(surface.native,[]);self.assertIsNotNone(surface.process)
 
     def test_myshows_guide_and_livetv_keep_their_distinct_native_routes(self):
         for key in ('NOWSHOWING','GUIDE','LIVETV'):

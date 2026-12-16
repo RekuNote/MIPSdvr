@@ -50,6 +50,12 @@ class HideReconciler:
 
 _hides=HideReconciler()
 
+def reconcile_received(data):
+ from tvlist_channel_visibility import apply_live as apply_imported_visibility
+ from unavailable_hides import apply_live
+ apply_imported_visibility(data)
+ apply_live(data)
+
 def update(records,applied):
  data=data_root();view=json.loads((data/'viewer-session.json').read_text())
  if not view.get('running'):return applied
@@ -81,8 +87,7 @@ def update(records,applied):
  # Status revisions coalesce for five seconds; a thirty-second pass catches
  # manual edits and expired metadata. Empty plans make no native Tcl request.
  if ready:
-  from unavailable_hides import apply_live
-  _hides.reconcile(data,apply_live)
+  _hides.reconcile(data,reconcile_received)
  return applied
 
 def main():

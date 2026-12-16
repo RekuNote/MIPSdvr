@@ -30,6 +30,8 @@ static struct Playpump *get_playpump(uintptr_t handle)
     struct Playpump *pump = &playpumps[handle - 0x700];
     return pump->buffer ? pump : NULL;
 }
+static uint32_t decoder_token(struct Playpump *pump)
+{ return ((uint32_t)getpid() << 8) | (uint32_t)(pump - playpumps + 1); }
 static int decoder_send(struct Playpump *pump, unsigned op, const void *data,
                         unsigned size, int reply)
 {

@@ -129,7 +129,9 @@ public partial class MainWindow : Window
         try { bundle = await EmbeddedFiles.EnsureAsync(new Progress<string>(m => Status.Text = m)); selectedImage.RequireCurrentSource(); }
         catch (Exception ex) { Status.Text = "Could not unpack the installer files: " + ex.Message; busy = false; Progress.Visibility = Visibility.Collapsed; UpdateReady(); return; }
         var jobPath = Path.Combine(work, "job.json"); var progressPath = Path.Combine(work, "progress.txt"); var resultPath = Path.Combine(work, "result.json");
-        File.WriteAllText(jobPath, JsonSerializer.Serialize(new { Iso = iso, Image = image, PartitionMode = partitionMode, Target = t, Payload = Path.Combine(bundle, "payload"), Installer = Path.Combine(bundle, "installer"), Progress = progressPath, Result = resultPath }), new UTF8Encoding(false));
+        var imageValidation = new { schema = 1, source_sha256 = selectedImage.Assets.SourceVhdSha256,
+            source_bytes = new FileInfo(image).Length, tivoapp_sha256 = selectedImage.Assets.Provenance["tivoapp_sha256"] };
+        File.WriteAllText(jobPath, JsonSerializer.Serialize(new { Iso = iso, Image = image, ImageValidation = imageValidation, PartitionMode = partitionMode, Target = t, Payload = Path.Combine(bundle, "payload"), Installer = Path.Combine(bundle, "installer"), Progress = progressPath, Result = resultPath }), new UTF8Encoding(false));
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) }; timer.Tick += (_, _) => { try { if (File.Exists(progressPath)) Status.Text = File.ReadAllText(progressPath); } catch (IOException) { } }; timer.Start();
         try
         {

@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "native_app_visibility.h"
+#include "android_action.h"
 struct Text {int length;const char *data;};
 static void (*original_idle)(void **,void *,double);
 static void (*original_transition)(void **,void *,void **,void **,void **,void *);
@@ -32,12 +33,13 @@ extern void opentivo_host_scene_event(const char *);
 static int app_active(const char *path)
 {FILE *file=fopen(path,"r");if(!file)return 0;int value=fgetc(file);fclose(file);return value>='0' && value<='9';}
 static int active(void)
-{return app_active("/etc/opentivo-youtube/active") || app_active("/etc/opentivo-netflix/active");}
+{return app_active("/etc/opentivo-youtube/active") || app_active("/etc/opentivo-netflix/active") || app_active("/etc/opentivo-android/active");}
 static void note_transition(void)
 {
     if(!active())return;
     struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
-    const char *path=app_active("/etc/opentivo-netflix/active")?"/etc/opentivo-netflix-events":"/etc/opentivo-youtube-events";
+    const char *path=app_active("/etc/opentivo-android/active")?"/etc/opentivo-android-events":
+        app_active("/etc/opentivo-netflix/active")?"/etc/opentivo-netflix-events":"/etc/opentivo-youtube-events";
     FILE *file=fopen(path,"w");
     if(file){fprintf(file,"%ld.%09ld\n",(long)now.tv_sec,now.tv_nsec);fclose(file);}
 }
@@ -154,6 +156,17 @@ static void ui_start(void **out,void *self)
     /* An old resolved row/bookmark must return through the original native
      * back route before a retired client can suspend the working menus. */
     if(refuse_retired_action(out,self,&request))return;
+    if(application_action(&request,"opentivo:android:")){
+        void *object=NULL;struct Text json={0};char package[224],route[280];
+        ((void(*)(void **,void **))0x7c1350)(&object,&request);
+        if(object)((void(*)(void *,void **,int))0x251d848)(&json,&object,0);
+        ((void(*)(void **,void *))0x21b3024)(out,self);
+        if(json.length>0 && android_action_package(json.data,(size_t)json.length,package,sizeof package)){
+            snprintf(route,sizeof route,"/control/app/android/%s/start",package);
+            opente3_control_request(route);
+        }
+        return;
+    }
     int netflix=application_action(&request,"opentivo:netflix");
     if(netflix || youtube_action(&request)){
         ((void(*)(void **,void *))0x21b3024)(out,self);
@@ -253,7 +266,9 @@ static void view_layout(void **out,void *self,int width,int height)
         ((double(*)(void *,double))0x324ed00)(image,(height-32)/2.0+1.0);
         return;
     }
-    if(!memmem(name->data,(size_t)name->length,"/app/youtube/wordmark-normal-112.png",sizeof("/app/youtube/wordmark-normal-112.png")-1))return;
+    int android_icon=memmem(name->data,(size_t)name->length,"http://10.0.2.2:11408/app/android/",sizeof("http://10.0.2.2:11408/app/android/")-1) &&
+        memmem(name->data,(size_t)name->length,"/icon.png",sizeof("/icon.png")-1);
+    if(!android_icon && !memmem(name->data,(size_t)name->length,"/app/youtube/wordmark-normal-112.png",sizeof("/app/youtube/wordmark-normal-112.png")-1))return;
     ((void(*)(void **,void *))0x28c63f4)(&text,self);text=real_object(text);if(!text)return;
     int natural_width=width;
     /* A native menu may allocate its frame to a parent container while the
@@ -273,9 +288,10 @@ static void view_layout(void **out,void *self,int width,int height)
     static unsigned layouts;
     if(layouts++<4)fprintf(stderr,"OPENTIVO_YOUTUBE_ART native_layout=%dx%d allocated=%d\n",natural_width,height,width);
     if(width<300 || width>700)return;
-    component_size(image,112,25);
-    ((double(*)(void *,double))0x324edbc)(image,(double)(width-152));
-    ((double(*)(void *,double))0x324ed00)(image,(height-25)/2.0);
+    int art_width=android_icon?32:112,art_height=android_icon?32:25;
+    component_size(image,art_width,art_height);
+    ((double(*)(void *,double))0x324edbc)(image,(double)(width-40-art_width));
+    ((double(*)(void *,double))0x324ed00)(image,(height-art_height)/2.0);
     /* Match the native Apps labels' leading inset. Keep the text's right
        boundary unchanged so the wordmark retains its original clearance. */
     ((double(*)(void *,double))0x324edbc)(text,44.0);

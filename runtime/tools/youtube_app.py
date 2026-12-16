@@ -4,7 +4,7 @@ Electron never maps a window. Its bounded BGRA stream is composed by the same
 SDL renderer that owns firmware pixels. Native destination keys first stop the
 whole application process group and then navigate in the original firmware.
 """
-import collections,io,json,os,queue,re,signal,socket,stat,struct,subprocess,sys,threading,time
+import collections,io,json,os,queue,re,signal,socket,stat,struct,subprocess,sys,tempfile,threading,time
 from pathlib import Path
 from youtube_package import INSTALL,available
 
@@ -45,13 +45,27 @@ def updating():
 def request_start(data=None):
     if updating() or not available() or not viewer_ready(data):return False
     folder=Path(data or data_root())/'youtube';folder.mkdir(mode=0o700,exist_ok=True)
-    request=folder/'launch';temporary=request.with_suffix('.new')
-    temporary.write_text(str(time.time_ns()+650_000_000)+'\n');temporary.replace(request)
+    request=folder/'launch';temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',prefix='.launch-',dir=folder,delete=False) as stream:
+            temporary=Path(stream.name)
+            stream.write(str(time.time_ns()+650_000_000)+'\n');stream.flush()
+            # The Desktop API runs as root; the SDL presenter runs as the
+            # account which published ready.json. Keep the request private
+            # and readable by that presenter across either launch route.
+            if os.geteuid()==0:
+                owner=(folder/'control/ready.json').stat()
+                os.fchown(stream.fileno(),owner.st_uid,owner.st_gid)
+        temporary.replace(request)
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
     return True
 
 def route_button(button,data=None):
     """Common keyboard/IR/TCP helper path; an inactive app consumes nothing."""
     if sys.platform!='linux':return False
+    from android_surface import route_button as android_button
+    if android_button(button,data):return True
     from netflix_app import route_button as netflix_button
     if netflix_button(button,data):return True
     folder=Path(data or data_root())/'youtube'
@@ -92,6 +106,11 @@ class Surface:
 
     @property
     def active(self):return self.stopping or self.process is not None and self.process.poll() is None
+
+    def launch_due(self):
+        if not self.launch.exists():return False
+        try:return int(self.launch.read_text())<=time.time_ns()
+        except (OSError,ValueError):return False
 
     def _read(self,stream,generation):
         def exact(length):
@@ -205,6 +224,8 @@ class Surface:
 
     def button(self,key):
         if not self.active:return False
+        # Remote Display and the Desktop remote send EXIT for their Back button.
+        if self.application=='youtube' and key=='EXIT':key='BACK'
         if key in DESTINATIONS:
             self.stop()
             # The URI task has already returned to its original native page;
@@ -252,10 +273,7 @@ class Surface:
 
     def update(self):
         changed=False
-        if self.launch.exists():
-            try:due=int(self.launch.read_text())<=time.time_ns()
-            except (OSError,ValueError):due=True
-            if not due:return False
+        if self.launch_due():
             self.launch.unlink(missing_ok=True)
             try:self.start()
             except OSError as error:self.report(self.application+' start failed: '+type(error).__name__)
@@ -293,6 +311,8 @@ class Surface:
         self.owner.close()
 
 def ui_elements(area):
+    from builtin_visibility import visible
+    if not visible("youtube"):return []
     # Encore caches these installed-provider rows during startup, before SDL
     # may have published its live input socket. A transient presenter state
     # must not remove the installed app from Apps and My Shows until reboot.
@@ -323,9 +343,9 @@ def wordmark_png(focused=False):
         art=original.convert('RGBA')
         # Only the dark lettering changes. Preserve the red play mark and its
         # white triangle, including their original antialiased transparency.
-        if not focused:
-            art.putdata([(242,242,242,a) if max(r,g,b)<100 else (r,g,b,a)
-                         for r,g,b,a in art.getdata()])
+        lettering=(255,255,255) if focused else (242,242,242)
+        art.putdata([(*lettering,a) if max(r,g,b)<100 else (r,g,b,a)
+                     for r,g,b,a in art.getdata()])
         art.thumbnail((112,25),Image.Resampling.LANCZOS)
         output=io.BytesIO();art.save(output,format='PNG');return output.getvalue()
 

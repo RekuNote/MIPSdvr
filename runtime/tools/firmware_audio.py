@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import wave
+from host_performance import low_end
 
 HEADER = struct.Struct('>4sIIIII')
 
@@ -61,7 +62,7 @@ class WaveHeader(ctypes.Structure):
                 ('next', ctypes.c_void_p), ('reserved', ctypes.c_size_t)]
 
 
-LOW_END=sys.platform=='linux' and (os.cpu_count() or 1)<=2
+LOW_END=sys.platform=='linux' and low_end()  # SDL audio process layout is selected at startup.
 
 
 class PcmBuffer:
@@ -76,7 +77,7 @@ class PcmBuffer:
         self.align=bits//8*channels
         self.block=max(1,rate//50)*self.align
         # A busy two-core machine delivers packets up to about 80 ms late.
-        slow=LOW_END if slow is None else slow
+        slow=sys.platform=='linux' and low_end() if slow is None else slow
         self.prefill=self.block*(4 if media or slow else 0)
         self.media=media;self.started=False;self.data=bytearray();self.last=None
     def push(self,pcm,now):
