@@ -37,7 +37,7 @@ public partial class MainWindow
   if(tray is not{Visible:true})return false;
   Hide();return true;
  }
- void RestoreFromTray()
+ internal void RestoreFromTray()
  {
   ShowActivated=true;Show();WindowState=restoredState==WindowState.Maximized?WindowState.Maximized:WindowState.Normal;Activate();
  }

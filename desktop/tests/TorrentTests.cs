@@ -38,6 +38,8 @@ static class TorrentTests
   const string hash="0123456789abcdef0123456789abcdef01234567";foreach(var action in new[]{"pause","resume","cancel"}){await api.Job(action,hash,CancellationToken.None);Check(J.S(fixture.Last[action],"id")==hash,"explicit "+action+" acts on its recorded job ID");}
   var progress=TorrentTitle.From(J.Items(await api.Progress(CancellationToken.None),"items")[0]);Check(progress.Percent==42&&progress.StateText=="Paused"&&progress.SizeText.Contains("MB"),"paused download progress and actual size are displayed");
   var finished=await api.Finished(CancellationToken.None);var files=J.Items(await api.Files(J.S(J.Items(finished,"items")[0],"key"),CancellationToken.None),"items").Select(x=>MediaItem.From(x,true)).ToArray();Check(files.Length==1&&files[0].StreamUrl=="/v1/media/0123456789abcdef0123456789abcdef/stream"&&files[0].DurationSeconds==634,"finished title resolves the DVR's playable files and duration");
+  await api.WatchOnDvr(files[0].Id,CancellationToken.None);Check(fixture.LastPath=="/v1/media/"+files[0].Id+"/play-on-tivo"&&fixture.Last.ContainsKey("play-on-tivo"),"Watch on DVR plays the selected finished video through the paired native action");
+  await Reject<ArgumentException>(()=>api.WatchOnDvr("../other",CancellationToken.None),"invalid finished video cannot address another playback route");
   await api.Remove(title.Key,CancellationToken.None);Check(J.S(fixture.Last["remove"],"key")==title.Key,"finished deletion targets the selected title key");
   await Reject<ArgumentException>(()=>api.Releases("radarr:1&other=2",CancellationToken.None),"malformed title identity never enters a request");
   await Reject<ArgumentException>(()=>api.Job("pause","../../other",CancellationToken.None),"malformed job identity is rejected");
@@ -54,7 +56,7 @@ static class TorrentTests
  sealed class Server:IAsyncDisposable
  {
   readonly HttpListener listener=new();readonly CancellationTokenSource stop=new();readonly Task serving;int searches;
-  public int Port{get;}public int Authenticated;public bool TokenInUrl;public string Query="";public ConcurrentDictionary<string,JsonElement> Last{get;}=new();
+  public int Port{get;}public int Authenticated;public bool TokenInUrl;public string Query="",LastPath="";public ConcurrentDictionary<string,JsonElement> Last{get;}=new();
   public Server(){var probe=new TcpListener(IPAddress.Loopback,0);probe.Start();Port=((IPEndPoint)probe.LocalEndpoint).Port;probe.Stop();listener.Prefixes.Add($"http://127.0.0.1:{Port}/");listener.Start();serving=Accept();}
   async Task Accept(){try{while(!stop.IsCancellationRequested){var context=await listener.GetContextAsync().WaitAsync(stop.Token);_=Serve(context);}}catch(Exception error)when(error is OperationCanceledException or HttpListenerException or ObjectDisposedException){}}
   async Task Serve(HttpListenerContext context)
@@ -63,7 +65,7 @@ static class TorrentTests
    {
     if(context.Request.RawUrl?.Contains("fixture-bearer",StringComparison.Ordinal)==true)TokenInUrl=true;
     if(context.Request.Headers["Authorization"]!="Bearer fixture-bearer-only"){context.Response.StatusCode=401;await Reply(context,"{}");return;}Interlocked.Increment(ref Authenticated);
-    var action=context.Request.Url!.AbsolutePath.Split('/').Last();if(context.Request.HttpMethod=="POST"){using var reader=new StreamReader(context.Request.InputStream);Last[action]=Json(await reader.ReadToEndAsync(stop.Token));await Reply(context,"{\"ok\":true}");return;}
+    LastPath=context.Request.Url!.AbsolutePath;var action=LastPath.Split('/').Last();if(context.Request.HttpMethod=="POST"){using var reader=new StreamReader(context.Request.InputStream);Last[action]=Json(await reader.ReadToEndAsync(stop.Token));await Reply(context,"{\"ok\":true}");return;}
     const string row="{\"key\":\"radarr:10378\",\"title\":\"Big Buck Bunny\",\"type\":\"Movie\",\"minutes\":10,\"art_url\":\"/v1/torrents/art?key=radarr%3A10378\"}";
     string value=action switch
     {

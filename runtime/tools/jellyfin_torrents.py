@@ -569,6 +569,8 @@ class Torrents:
                 item = self.finished_resolver(row)
                 if not item:
                     continue
+                if item.get('Type')=='Series' and callable(getattr(self.on_demand,'remember',None)):
+                    with self.on_demand.lock:self.on_demand.remember(item)
                 for page in pages(item):
                     rows = marker('jellyfin.local', owner, page) if marker else page
                     for media in rows:

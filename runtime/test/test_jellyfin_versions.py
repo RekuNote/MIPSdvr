@@ -86,7 +86,7 @@ class VersionTests(unittest.TestCase):
         demand=OnDemand.__new__(OnDemand);number=0x20000001;key=0x70000001
         demand.items={number:item};demand.source=SimpleNamespace(provider_name='Jellyfin (US)')
         demand.content=lambda n,offers=False:{'type':'content','title':'A Movie'}
-        demand.asset=lambda n:{'type':'asset','assetId':f'tivo:as.{n}'}
+        demand.asset=lambda n,**kw:{'type':'asset','assetId':f'tivo:as.{n}'}
         demand.download_number=lambda n:key;demand.download_offers={key:{'number':number,'section':'jellyfin.2','identity':item['Id']}}
         streamed=demand.offer(number)
         self.assertEqual(streamed['offerId'],f'tivo:of.{number}')

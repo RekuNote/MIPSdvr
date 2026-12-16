@@ -254,7 +254,7 @@ class ExplicitBookmarkTests(unittest.TestCase):
         self.assertEqual(saved['myShowsItemId'],f'tivo:cl.{self.series}')
         self.assertEqual(saved['collectionType'],'series')
         self.assertEqual(saved['description'],'Saved description')
-        self.assertTrue(saved['isFolder']);self.assertEqual(saved['attribute'],['tvSeries'])
+        self.assertFalse(saved['isFolder']);self.assertEqual(saved['attribute'],['tvSeries'])
         self.assertEqual([r for r in rows if r['title']!='One Day at a Time'],[r for _,r in self.p.native])
 
     def test_saved_series_group_child_query_completes_without_fabricating_recordings(self):

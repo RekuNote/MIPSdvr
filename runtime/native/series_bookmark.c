@@ -271,7 +271,69 @@ static void series_onepass_with_bookmark(void *out,void *delegate,void **data)
     original_series_onepass(out,delegate,data);
 }
 
+/* A non-folder MyShowsItem still selects RecordingScreenController in the
+ * original ActionsModel, regardless of its collection/locator ID kind. For
+ * an explicitly saved/local series, pass the same Collection identity to
+ * that original actions factory. Its SeriesActionsService then loads the
+ * real collection and opens the original season/episode guide. Native
+ * recording folders and every recording/content identity stay untouched. */
+static int bookmark_navigation_collection(const struct BookmarkText *json,unsigned *number)
+{
+    struct BookmarkText kind={0},id={0},selected={0},folder={0},content={0};int boolean=0;
+    if(!json || !json->data || json->length<2 || json->length>1048576 ||
+       !bookmark_field(json,"type",&kind,&boolean) || !bookmark_text_is(&kind,"myShowsItem") ||
+       !bookmark_field(json,"collectionType",&kind,&boolean) || !bookmark_text_is(&kind,"series") ||
+       !bookmark_field(json,"isFolder",&folder,&boolean) || boolean || folder.data ||
+       bookmark_field(json,"contentId",&content,&boolean) ||
+       !bookmark_field(json,"collectionId",&id,&boolean) || !bookmark_local_collection_id(&id) ||
+       !bookmark_field(json,"myShowsItemId",&selected,&boolean) || selected.length!=id.length ||
+       !selected.data || memcmp(selected.data,id.data,(size_t)id.length))return 0;
+    unsigned n=0;for(int p=8;p<id.length;p++)n=n*10+(unsigned)(id.data[p]-'0');
+    *number=n;return 1;
+}
+
 #ifndef OPENTE3_SERIES_BOOKMARK_TEST
+static void *(*original_series_myshows_actions)(void **,void *,void **);
+static void *series_myshows_actions(void **out,void *controller,void **selected)
+{
+    void *object=NULL,*collection=NULL,*bindable=NULL,*no_dynamic=NULL;
+    struct BookmarkText json={0},text={0},empty={0};unsigned number=0;
+    if(selected && *selected){
+        ((void(*)(void**,void*))bookmark_method(*selected,192))(&object,*selected);
+        if(object)((void(*)(struct BookmarkText*,void**,int))FW_ADDRESS(0x251d848))(&json,&object,0);
+        if(bookmark_navigation_collection(&json,&number)){
+            char source[192];
+            snprintf(source,sizeof source,"{\"type\":\"collection\",\"collectionId\":\"tivo:cl.%u\",\"collectionType\":\"series\",\"levelOfDetail\":\"low\"}",number);
+            ((void(*)(struct BookmarkText*,const char*))FW_ADDRESS(0x3386e30))(&text,source);
+            ((void(*)(void**,struct BookmarkText*,int))FW_ADDRESS(0x251ea50))(&collection,&text,0);
+            if(collection)((void(*)(void**,void**,struct BookmarkText*,void**))FW_ADDRESS(0x249ec10))(&bindable,&collection,&empty,&no_dynamic);
+            if(bindable){
+                static unsigned seen;if(seen++<8)fprintf(stderr,"OPENTE3_SERIES_MYSHOWS original_collection_actions=1\n");
+                return original_series_myshows_actions(out,controller,&bindable);
+            }
+        }
+    }
+    return original_series_myshows_actions(out,controller,selected);
+}
+__attribute__((constructor)) static void install_series_myshows_actions(void)
+{
+    /* C++ copies inherited slots into each concrete controller's vtable.
+     * The three-column UK screen does not dispatch through the base table. */
+    static const uintptr_t slots[]={0x484e08cu,0x4859844u,0x485e224u,0x485e784u};
+    if(!getenv("OPENTE3_LINUX_USER") ||
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo6encore7myshows30MyShowsRfiScreenController_objC2Ev")!=0x1a3aabcu ||
+       (uintptr_t)dlsym(RTLD_DEFAULT,"_ZN3com4tivo4core4trio22BindableTrioObject_obj5__newEN2hx9ObjectPtrINS2_15ITrioObject_objEEE6String7Dynamic")!=0x249ec10u ||
+       *(uint32_t*)0x1a3af04u!=0x27bdffd0u || *(uint32_t*)0x249ec10u!=0x3c1c026bu)return;
+    for(unsigned i=0;i<sizeof slots/sizeof slots[0];i++)
+        if(*(uintptr_t*)slots[i]!=0x1a3af04u || *(uintptr_t*)(slots[i]-4)!=0x1a3aa64u)return;
+    uintptr_t size=(uintptr_t)sysconf(_SC_PAGESIZE);
+    if(!size)return;
+    for(unsigned i=0;i<sizeof slots/sizeof slots[0];i++)
+        if(mprotect((void*)(slots[i]&~(size-1)),size,PROT_READ|PROT_WRITE))return;
+    original_series_myshows_actions=(void*)0x1a3af04u;
+    for(unsigned i=0;i<sizeof slots/sizeof slots[0];i++)*(uintptr_t*)slots[i]=(uintptr_t)series_myshows_actions;
+    fprintf(stderr,"OPENTE3_SERIES_MYSHOWS installed=1\n");
+}
 __attribute__((constructor)) static void install_bookmark_confirmation_telemetry(void)
 {
     if(!getenv("OPENTE3_LINUX_USER") ||

@@ -27,7 +27,7 @@ def catalog(pages):
     def remember(item):
         remembered[2]=item;return 2
     demand.remember=remember
-    demand.offer=lambda n:{'type':'offer','offerId':f'tivo:of.{n}'}
+    demand.offer=lambda n,**kw:{'type':'offer','offerId':f'tivo:of.{n}'}
     script=list(pages)
     demand.episode_page=lambda item,offset,count:script.pop(0) if script else PENDING
     return demand

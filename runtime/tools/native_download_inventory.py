@@ -124,14 +124,15 @@ def object_id(row,kind):
     return None
 
 
-def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=None):
+def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=None,availability=None):
     """Saved series open the original programme/episode actions, not recordings.
 
     MyShowsRfiScreenController.onExamineItem asks MdoUtil.getFolderType;
     MyShowsItem.isFolder (Trio field 1422) chooses its recording-group screen.
     A streaming bookmark has a collection identity, but no recording folder.
-    Keeping this flag false follows the original goGroupActions route used
-    for programme details, including its episode guide and VOD actions.
+    Keeping this flag false follows the original goGroupActions route. The
+    native series adapter supplies its Collection to that actions factory
+    so it selects programme details, the episode guide and VOD actions.
     """
     series=item['Type']=='Series'
     row={'type':'myShowsItem','myShowsItemId':f'tivo:{"cl" if series else "ctl"}.{n}',
@@ -144,6 +145,17 @@ def bookmark_projection(n,item,record,body_id,*,collection=None,episode_count=No
     # list and collectionForCollectionId; a bare movie row showed neither.
     images=(collection or {}).get('image')
     if images:row['image']=images
+    if availability is None:
+        partners=list(dict.fromkeys(offer['example']['partnerId']
+            for offer in (collection or {}).get('broadbandOfferGroupForCollectionId',[])
+            if (offer.get('example') or {}).get('transportType')=='ipVod' and
+               isinstance(offer['example'].get('partnerId'),str)))
+        availability=([dict(type='onDemandAvailability',brandingPartnerId=partners,deviceType='stb')]
+                      if partners else [])
+    # MyShowsItem has its own original Trio availability field. Inline
+    # collection offer groups alone do not supply the native availability
+    # indicator for a My Shows row.
+    if availability:row['onDemandAvailability']=availability
     if not series:
         # MdoUtil.isMovie looks only for this attribute; without it the info
         # pane has no type for the row and stays empty.
@@ -243,24 +255,48 @@ class NativeDownloads:
         for item in rows:unique.setdefault(media_key(item),item)
         rows=list(unique.values())[:MAX_LOCAL]
         leaves=[];groups={}
+        remember=getattr(self.provider,'remember_inventory',None) or getattr(self.provider,'remember',None)
         for item in rows:
-            n=self.provider.remember(item);leaves.append(n)
+            n=remember(item);leaves.append(n)
             if item.get('Type')=='Episode' and item.get('SeriesName'):
                 identity=item.get('SeriesId') or uuid.uuid5(uuid.NAMESPACE_URL,
                     'opentivo:dvr-series:'+str(item.get('_server',''))+':'+item['SeriesName'].strip().casefold()).hex
                 try:identity=uuid.UUID(identity).hex
                 except (ValueError,TypeError):continue
                 groups.setdefault(identity,[]).append(n)
-        folders={}
+        folders={};local_series={}
         for identity,children in groups.items():
-            if len(children)<2:continue
+            managed=all(torrent_owned(self.provider.records[n]) for n in children)
+            if len(children)<2 and not managed:continue
             latest=max((self.provider.records[n] for n in children),
                        key=lambda r:r.get('DateCreated') or r.get('StartDate') or '')
-            folder=self.provider.remember({**latest,'Id':identity,'Name':latest['SeriesName'],'Type':'Series',
+            series={**latest,'Id':identity,'Name':latest['SeriesName'],'Type':'Series',
                 'RecursiveItemCount':len(children),'ChildCount':len(children),'_children':children,
                 'UserData':{'UnplayedItemCount':sum(not self.provider.records[n].get('UserData',{}).get('Played',False)
-                                                  for n in children)}})
+                                                  for n in children)}}
+            catalog=getattr(self.provider,'on_demand',None)
+            if managed and callable(getattr(catalog,'remember',None)):
+                # Completed seasons are library episodes, not DVR recordings.
+                # Use the catalogue's collection identity all the way through
+                # the original programme-actions/season/episode guide.
+                series['_torrent_series']=True
+                with catalog.lock:
+                    parent=catalog.items.get(catalog.numbers.get(identity),{})
+                    if parent.get('Type')=='Series' and parent.get('_server')=='jellyfin.local':
+                        # Keep the series synopsis/provider IDs, not the last
+                        # episode's plot and episode-specific TVDB identity.
+                        series={**parent,**{key:series[key] for key in
+                            ('Id','Name','Type','DateCreated','_torrent_series','_children','RecursiveItemCount','ChildCount','UserData')}}
+                    folder=catalog.remember(series)
+                    episodes=[self.provider.records[n] for n in children]
+                    for episode in episodes:catalog.remember(episode)
+                    local_series[folder]=tuple(episodes)
+                self.provider.records[folder]=series
+            else:folder=remember(series)
             folders[folder]=children
+        catalog=getattr(self.provider,'on_demand',None)
+        if callable(getattr(catalog,'remember',None)):
+            with catalog.lock:catalog.local_series=local_series
         snapshot=(frozenset(leaves),{n:tuple(children) for n,children in folders.items()},
                   frozenset(leaves)|frozenset(folders))
         return snapshot,leaves
@@ -279,9 +315,15 @@ class NativeDownloads:
             items=self._disk_items(local,keep=True)
         else:items=self.items()
         snapshot,leaves=self._snapshot(items)
+        # A cold My Shows reply must see completed files as soon as their
+        # local owner verifies them. Resolving unrelated remote bookmarks
+        # can take several seconds; it must not hide completed seasons.
+        self._publish(snapshot,self._cached_bookmarks(previous),{},STATE_PARTIAL)
         bookmarks,counts,kept=self._resolve_bookmarks(previous,deadline)
         self._publish(snapshot,bookmarks,counts,STATE_COMPLETE)
-        write_bookmark_previews(bookmarks,retain=kept)
+        series_rows={n:self.provider.item(n,'-') for n in snapshot[1]
+                     if self.provider.records[n].get('_torrent_series')}
+        write_bookmark_previews({**series_rows,**bookmarks},retain=kept)
         self._publish_preview_counts()
         return leaves
 
@@ -628,6 +670,9 @@ class NativeDownloads:
                 if kind=='myShowsItemSearch' and n in self.bookmarks:
                     row=self.bookmark(n,body_id);ordered.append((object_id(row,kind),row));continue
                 children=self.groups.get(n,[n]) if kind=='recordingSearch' else [n]
+                publish=getattr(self.provider,'publish_recording_map',None)
+                if kind=='recordingSearch' and len(requested)==len(children)==1 and callable(publish):
+                    publish(rating_numbers=children)
                 for child in children:
                     row=self.provider.recording(child,body_id) if kind=='recordingSearch' else self.provider.item(child,body_id)
                     ordered.append((object_id(row,kind),row))

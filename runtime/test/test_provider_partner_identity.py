@@ -48,7 +48,7 @@ class ProviderIdentity(unittest.TestCase):
         number=0x20000001;identity='1'*32
         self.demand.items={number:dict(Id=identity,Name='Fixture movie',Type='Movie',_server='jellyfin')}
         self.demand.content=lambda *args,**kwargs:dict(type='content',title='Fixture movie')
-        self.demand.asset=lambda value:dict(type='asset',assetId=f'tivo:as.{value}')
+        self.demand.asset=lambda value,**kw:dict(type='asset',assetId=f'tivo:as.{value}')
         offer=self.demand.offer(number)
         native_cache={row['partnerId']:row for row in self.demand.partners()}
         self.assertEqual(offer['partnerInfo']['displayName'],'Jellyfin')

@@ -121,9 +121,10 @@ class NativeEpisodeReplies(unittest.TestCase):
         self.source=SimpleNamespace(library_page=library)
         self.demand=OnDemand.__new__(OnDemand)
         self.demand.source=self.source;self.demand.items={self.number:dict(SERIES_ROW)}
+        self.demand.numbers={SERIES:self.number}
         self.demand.ensure_item=lambda number:None;self.demand.title_variants=lambda number:[number]
-        self.demand.images=lambda *a,**kw:{};self.demand.offer=lambda n:dict(type='offer',offerId='tivo:of.'+str(n))
-        self.demand.content=lambda n:dict(type='content',contentId='tivo:ct.'+str(n))
+        self.demand.images=lambda *a,**kw:{};self.demand.offer=lambda n,**kw:dict(type='offer',offerId='tivo:of.'+str(n))
+        self.demand.content=lambda n,**kw:dict(type='content',contentId='tivo:ct.'+str(n))
         def remember(item):
             number=int(item['Id'],16);self.demand.items[number]=dict(item);return number
         self.demand.remember=remember

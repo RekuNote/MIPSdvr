@@ -34,7 +34,7 @@ def catalog(case):
     demand.source=source;demand.items={};demand.numbers={};demand.restore={};demand.artwork=None
     demand.identity_path=None;demand.bookmark_path=None;demand.bookmarks={};demand.lock=threading.Lock()
     demand.download_offers={};demand.titles=Titles(source);case.addCleanup(demand.titles.workers.shutdown)
-    demand.publish_asset=lambda *args:None
+    demand.publish_asset=lambda *args,**kw:None
     demand.download_offer=lambda n:dict(demand.offer(n),transportType='dodTransport',
         partnerId='tivo:pt.42',partnerInfo=dict(displayName='Download from Local Channels'))
     def remember(row):

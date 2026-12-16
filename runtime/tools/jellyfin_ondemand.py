@@ -196,6 +196,7 @@ class OnDemand:
 
     def title_variants(self,number):
         self.ensure_item(number)
+        if number in getattr(self,'local_series',{}):return [number]
         from jellyfin_versions import best_first
         variants=self.titles.resolve(self.items[number])
         if self.items[number].get('Type')=='Movie':variants=best_first(variants)
@@ -660,7 +661,7 @@ class OnDemand:
         from jellyfin_discovery import notify
         return notify(reply)
 
-    def collection(self, number, offers=True, *, focus_title=False, preview_offers=True):
+    def collection(self, number, offers=True, *, focus_title=False, preview_offers=True, preview_rating_wait=.75):
         self.ensure_item(number)
         item = self.items[number]
         result = {'type': 'collection', 'collectionId': f'tivo:cl.{number}',
@@ -670,7 +671,8 @@ class OnDemand:
         result.update(browse_details(item))
         if item.get('ProductionYear'):
             result['movieYear'] = item['ProductionYear']
-        if offers:variants=self.title_variants(number)
+        if number in getattr(self,'local_series',{}):variants=[number]
+        elif offers:variants=self.title_variants(number)
         elif hasattr(self,'titles'):variants=[self.remember(variant) for variant in self.titles.variants(item)]
         else:variants=[] if item.get('_metadata_only') else [number]
         result['hasBroadbandOffers']=bool(variants)
@@ -694,7 +696,8 @@ class OnDemand:
                         if episode:first_episodes[series['Id']]=episode
                     if episode:
                         first=self.remember({**episode,'SeriesId':series['Id'],'SeriesName':series['Name']})
-                        groups.append({'type':'offerGroup','count':max(1,known or 1),'example':self.offer(first)})
+                        groups.append({'type':'offerGroup','count':max(1,known or 1),
+                                       'example':self.offer(first,rating_wait=preview_rating_wait)})
                 if groups:
                     result['broadbandOfferGroupForCollectionId']=sorted(groups,
                         key=lambda group:group['example'].get('partnerId')!=TORRENT_PLAYBACK_PARTNER_ID)
@@ -860,11 +863,11 @@ class OnDemand:
         from native_rating_delivery import publish_showing
         publish_showing(root,session,item,target,showing,codec,allow_pending=rating_wait is not None)
 
-    def asset(self,number):
+    def asset(self,number,*,rating_wait=.75):
         self.ensure_item(number);item=self.items[number]
         if item.get('_metadata_only') or item['Type'] not in ('Movie','Episode'):
             raise ValueError('Only playable library items have an asset')
-        self.publish_asset(number,item)
+        self.publish_asset(number,item,rating_wait=rating_wait)
         return {'type':'asset','assetId':f'tivo:as.{number}','contentId':f'tivo:ct.{number}',
             'encodingType':'mpeg2TransportStream','transportEncodingType':'mpeg2TransportStream',
             'url':f'http://10.0.2.2:11408/vod/{uuid.UUID(item["Id"]).hex}.ts',
@@ -955,7 +958,7 @@ class OnDemand:
                     uiDestinationForUiDestinationId=OnDemand.destination(),
                     uiDestinationInstanceForUiDestinationId=[OnDemand.destination_instance()])
 
-    def offer(self,number):
+    def offer(self,number,*,rating_wait=.75):
         from jellyfin_versions import version_info
         content=self.content(number,offers=False)
         item=self.items[number]
@@ -964,14 +967,15 @@ class OnDemand:
         partner=self.torrent_playback_partner() if torrent_download(item,section) else self.partner(section)
         position=self.playback_position(item,native=True)
         now=datetime.now(timezone.utc)
+        asset=self.asset(number,rating_wait=rating_wait)
         return {**{k:v for k,v in content.items() if k not in ('type','bookmarkPosition')},'type':'offer',
             'offerId':f'tivo:of.{number}','transportType':'ipVod',
             'transport':[{'type':'ipVodTransport','assetId':f'tivo:as.{number}',
-                'assetForAssetId':self.asset(number),
+                'assetForAssetId':asset,
                 # Original TransportUtil.hasSavedPosition reads the first
                 # IpVodTransport.savedPosition STRING, not Content's bookmark.
                 **({'savedPosition':str(position)} if position else {})}],
-            'assetForAssetId':self.asset(number),
+            'assetForAssetId':asset,
             'partnerId':partner['partnerId'],'partnerInfo':partner,**version_info(item),
             # Price uses Trio's Currency scalar, not a JSON number. This
             # local library has no purchase price; price:0 caused C501 in
@@ -1046,6 +1050,10 @@ class OnDemand:
         return count(item['Id']) if count else None
 
     def episode_page(self,item,offset,count):
+        number=self.numbers.get(uuid.UUID(item['Id']).hex)
+        if number in getattr(self,'local_series',{}):
+            children=self.series_episodes(item)
+            return dict(Items=children[offset:offset+count],TotalRecordCount=len(children),StartIndex=offset)
         try:return self.source.library_page(offset,count,series_id=item['Id'])
         except (OSError,ValueError):
             return dict(Items=[],TotalRecordCount=max(1,self.known_episode_count(item) or 0),
@@ -1054,6 +1062,13 @@ class OnDemand:
     def series_episodes(self, item):
         """All episodes of one library series, bounded, season/episode order."""
         if item.get('_metadata_only'):return EpisodeList()
+        number=self.numbers.get(uuid.UUID(item['Id']).hex)
+        local=getattr(self,'local_series',{}).get(number)
+        if local is not None:
+            children=sorted(local,key=lambda child:(int(child.get('ParentIndexNumber') or 0),
+                int(child.get('IndexNumber') or 0),child['Id']))
+            return EpisodeList([{**child,'SeriesId':item['Id'],'SeriesName':item['Name']}
+                                for child in children],total=len(children))
         episodes=[];deadline=time.monotonic()+3.2;pending=False;total=0
         while len(episodes)<2000:
             page=self.episode_page(item,len(episodes),min(200,2000-len(episodes)))
@@ -1089,7 +1104,7 @@ class OnDemand:
         descending = any(str(entry).startswith('-') for entry in order[:1])
         keys = sorted(groups, reverse=descending)
         page = keys[offset:offset + count]
-        result = [{'type': 'contentGroup', 'count': len(groups[k]), 'example': self.content(groups[k][0])} for k in page]
+        result = [{'type': 'contentGroup', 'count': len(groups[k]), 'example': self.content(groups[k][0],offers=False)} for k in page]
         return {'type': 'contentGroupList', 'contentGroup': result,
                 'isTop':offset==0,'isBottom':offset+len(page)>=len(keys) and not pending}
 
@@ -1134,7 +1149,13 @@ class OnDemand:
                     total += 1
                     if offset == 0: numbers.append(parent)
                 if len(numbers) >= count: break
-        contents = [self.content(n) for n in numbers]
+        # Listing a season must not provision playback/rating identities for
+        # every episode. Only an explicit leaf detail/offer prepares its asset.
+        explicit=request.get('contentId')
+        explicit=[explicit] if isinstance(explicit,str) else explicit
+        detail=(len(numbers)==1 and request.get('format')!='idSequence' and
+                (explicit and len(explicit)==1 or self.items[numbers[0]].get('Type')=='Movie'))
+        contents = [self.content(n,offers=bool(detail)) for n in numbers]
         # Only an explicit resolved leaf detail gets native identity prefetch.
         # Search/grid and series episode pages must not provision a catalogue.
         if len(numbers)==1 and request.get('format')!='idSequence':
@@ -1387,14 +1408,17 @@ class OnDemand:
                     # Inventory resolves saved series in its worker, never here.
                     if item is None:return False
                     if field=='collectionId':
-                        if item.get('Type')!='Series' or str(number) not in self.bookmarks:return False
+                        if item.get('Type')!='Series' or not self.episode_series(number):return False
                         parents.add(number)
                     elif item.get('Type')!='Episode':return False
                     else:
                         parent=self.numbers.get(uuid.UUID(item['SeriesId']).hex)
-                        if str(parent) not in self.bookmarks or parents and parent not in parents:return False
+                        if not self.episode_series(parent) or parents and parent not in parents:return False
                 except (ValueError,KeyError,TypeError,IndexError):return False
         return True
+
+    def episode_series(self,number):
+        return str(number) in self.bookmarks or number in getattr(self,'local_series',{})
 
     def episode_guide_availability(self,item):
         """Original guide summary from cached playable media and its real owner."""

@@ -45,6 +45,11 @@ public sealed class TorrentApi : IDisposable
  public Task<JsonElement> Progress(CancellationToken token)=>api.Ready("v1/torrents/progress",token);
  public Task<JsonElement> Finished(CancellationToken token)=>api.Ready("v1/torrents/finished",token);
  public Task<JsonElement> Files(string key,CancellationToken token)=>api.Ready("v1/torrents/files?key="+Uri.EscapeDataString(TitleKey(key)),token);
+ public Task<JsonElement> WatchOnDvr(string identity,CancellationToken token)
+ {
+  if(!Regex.IsMatch(identity??"",@"\A[0-9a-f]{32}\z"))throw new ArgumentException("Choose a downloaded video from the list.");
+  return api.Post("v1/media/"+identity+"/play-on-tivo",new{},token);
+ }
  public Task<JsonElement> Download(string key,int id,string selection,CancellationToken token){if(id<0)throw new ArgumentOutOfRangeException(nameof(id));if(!Regex.IsMatch(selection??"",@"\A[0-9a-f]{64}\z"))throw new ArgumentException("Refresh the available versions before downloading.");return api.Post("v1/torrents/download",new{key=TitleKey(key),id,selection},token);}
  public Task<JsonElement> Job(string action,string id,CancellationToken token){if(action is not("pause" or "resume" or "cancel"))throw new ArgumentException("Unsupported download action.");return api.Post("v1/torrents/"+action,new{id=JobId(id)},token);}
  public Task<JsonElement> Remove(string key,CancellationToken token)=>api.Post("v1/torrents/remove",new{key=TitleKey(key)},token);

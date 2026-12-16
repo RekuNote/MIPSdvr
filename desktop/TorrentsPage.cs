@@ -26,6 +26,7 @@ public sealed class TorrentsPage : UserControl, IDisposable
  readonly Button search=new(){Content="Search",Margin=new(8,0,0,0)},refresh=new(){Content="Refresh",Margin=new(8,0,0,0)},cancel=new(){Content="Cancel request",Margin=new(8,0,0,0),Visibility=Visibility.Collapsed};
  readonly Button download=new(){Content="Download selected version",Margin=new(0,8,0,0),IsEnabled=false},pause=new(){Content="Pause",Margin=new(0,8,6,0),IsEnabled=false},stop=new(){Content="Cancel download…",Margin=new(0,8,0,0),IsEnabled=false},remove=new(){Content="Delete from DVR…",Margin=new(0,8,0,0),IsEnabled=false},play=new(){Content="Stream on this PC",Margin=new(0,8,0,0),IsEnabled=false};
  readonly Button searchTab=new(){Content="Search",Margin=new(0,0,7,0)},progressTab=new(){Content="In progress",Margin=new(0,0,7,0)},finishedTab=new(){Content="Finished"};
+ readonly Button watch=new(){Content="Watch on DVR",Margin=new(0,8,0,0),IsEnabled=false};
  readonly Grid secondary=new(){Margin=new(0,10,0,0)};readonly StackPanel actions=new(),searchRow=new(){Orientation=Orientation.Horizontal};
  readonly Grid listArea=new();readonly DispatcherTimer poll=new(){Interval=TimeSpan.FromSeconds(4)};
  Device? device;string signature="",tab="Search";bool active,preview,busy,commandBusy;int generation,selectionGeneration;
@@ -43,6 +44,7 @@ public sealed class TorrentsPage : UserControl, IDisposable
   searchTab.Click+=async(_,_)=>await Switch("Search");progressTab.Click+=async(_,_)=>await Switch("In progress");finishedTab.Click+=async(_,_)=>await Switch("Finished");search.Click+=async(_,_)=>await Reload();refresh.Click+=async(_,_)=>await Reload();cancel.Click+=(_,_)=>request?.Cancel();query.KeyDown+=async(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;await Reload();}};
   titles.SelectionChanged+=async(_,_)=>await SelectTitle();versions.SelectionChanged+=(_,_)=>{version=versions.SelectedItem as TorrentVersion;UpdateActions();};files.SelectionChanged+=(_,_)=>{file=files.SelectedItem as MediaItem;UpdateActions();};files.MouseDoubleClick+=async(_,_)=>await Play();
   download.Click+=async(_,_)=>await Download();pause.Click+=async(_,_)=>await Job(chosen?.State=="paused"?"resume":"pause");stop.Click+=async(_,_)=>await Job("cancel");remove.Click+=async(_,_)=>await Remove();play.Click+=async(_,_)=>await Play();
+  watch.Click+=async(_,_)=>await WatchOnDvr();
   poll.Tick+=async(_,_)=>{if(active&&tab=="In progress"&&!busy&&!commandBusy)await Reload(true);};Configure();
  }
  static void Column(DataGrid grid,string header,string property,double width)=>grid.Columns.Add(new DataGridTextColumn{Header=header,Binding=new Binding(property),Width=new DataGridLength(width,DataGridLengthUnitType.Star),MinWidth=55});
@@ -52,7 +54,7 @@ public sealed class TorrentsPage : UserControl, IDisposable
   if(tab=="In progress"){Column(titles,"Done","ProgressText",.5);Column(titles,"Speed","RateText",.7);Column(titles,"Status","StateText",.8);actions.Children.Add(pause);actions.Children.Add(stop);}
   else{Column(titles,"Type","Type",.6);Column(titles,tab=="Search"?"Year":"Size",tab=="Search"?"YearText":"SizeText",.6);}
   if(tab=="Search"){secondary.Children.Add(new TextBlock{Text="Available versions · choose one to download",Margin=new(0,0,0,6),FontSize=12});secondary.Children.Add(versions);actions.Children.Add(download);}
-  if(tab=="Finished"){secondary.Children.Add(new TextBlock{Text="Downloaded videos",Margin=new(0,0,0,6),FontSize=12});secondary.Children.Add(files);actions.Children.Add(play);actions.Children.Add(remove);}
+  if(tab=="Finished"){secondary.Children.Add(new TextBlock{Text="Downloaded videos",Margin=new(0,0,0,6),FontSize=12});secondary.Children.Add(files);actions.Children.Add(watch);actions.Children.Add(play);actions.Children.Add(remove);}
   secondary.Visibility=tab=="In progress"?Visibility.Collapsed:Visibility.Visible;listArea.RowDefinitions[1].Height=tab=="In progress"?new(0):new(1,GridUnitType.Star);
   foreach(var button in new[]{searchTab,progressTab,finishedTab}){button.BorderBrush=DesktopTheme.Brush(button.Content?.ToString()==tab?Color.FromRgb(53,190,255):Color.FromRgb(68,96,124));button.FontWeight=button.Content?.ToString()==tab?FontWeights.SemiBold:FontWeights.Normal;}
   UpdateActions();
@@ -124,6 +126,7 @@ public sealed class TorrentsPage : UserControl, IDisposable
   bool allowed=active&&!preview&&device is{IsNative:false,Paired:true}&&!commandBusy&&!busy;
   download.IsEnabled=allowed&&tab=="Search"&&chosen!=null&&version?.Selection.Length==64;pause.IsEnabled=stop.IsEnabled=allowed&&tab=="In progress"&&chosen?.Id.Length>0&&chosen.State!="filing";pause.Content=chosen?.State=="paused"?"Resume":"Pause";
   remove.IsEnabled=allowed&&tab=="Finished"&&chosen!=null;play.IsEnabled=allowed&&tab=="Finished"&&file?.StreamUrl is{Length:>0};
+  watch.IsEnabled=allowed&&tab=="Finished"&&device?.Supports("device_actions")==true&&file?.Id.Length==32;
  }
  async Task Download(){var item=chosen;var selectedVersion=version;var target=device;if(item==null||selectedVersion==null||target==null)return;await Command(api=>api.Download(item.Key,selectedVersion.Id,selectedVersion.Selection,request!.Token),"Download started on the DVR.",()=>DownloadStarted?.Invoke(item,target));}
  async Task Job(string action)
@@ -145,6 +148,22 @@ public sealed class TorrentsPage : UserControl, IDisposable
   var target=device;var item=file;int mine=selectionGeneration;if(target==null||item?.StreamUrl is not{Length:>0}||preview)return;
   try{var window=await PlayerWindow.Create(target,item,CancellationToken.None);if(!ReferenceEquals(device,target)||!ReferenceEquals(file,item)||selectionGeneration!=mine||!active){window.Close();return;}window.Owner=Window.GetWindow(this);window.Show();}
   catch(Exception error){Note("Could not open the downloaded video. "+error.Message);}
+ }
+ async Task WatchOnDvr()
+ {
+  var target=device;var item=file;var title=chosen;int mine=selectionGeneration;
+  if(target==null||item==null||title==null||!watch.IsEnabled)return;
+  commandBusy=true;UpdateActions();
+  using var timeout=CancellationTokenSource.CreateLinkedTokenSource(selection?.Token??CancellationToken.None);
+  timeout.CancelAfter(TimeSpan.FromSeconds(30));
+  try
+  {
+   using var api=new TorrentApi(target);await api.WatchOnDvr(item.Id,timeout.Token);
+   if(SelectionCurrent(mine,target,title)&&ReferenceEquals(file,item))Note("Playing "+item.Title+" on "+target.DisplayName+".");
+  }
+  catch(OperationCanceledException){if(SelectionCurrent(mine,target,title))Note("DVR playback request timed out. Check the TV before trying again.");}
+  catch(Exception error){if(SelectionCurrent(mine,target,title))Note("Could not play on the DVR. "+error.Message);}
+  finally{commandBusy=false;UpdateActions();}
  }
  static TorrentVersion[] PreviewVersions()=>[new(){Id=0,Name="Big.Buck.Bunny.2008.1080p",Size=58000000,Seeders=12,Leechers=2,Indexer="Your configured indexer",Quality="1080p"}];
  internal void RenderPreviewTab(string name){Deactivate();preview=true;active=true;tab=name;Clear();Configure();RenderPreview();}

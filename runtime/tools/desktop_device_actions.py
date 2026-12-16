@@ -116,7 +116,14 @@ class DeviceActions:
         # provider list, never whichever provider first recognizes a UUID.
         item=owner.item(identity)
         if uuid.UUID(item['Id']).hex!=identity:raise ValueError('The item identity changed')
-        return {**item,'_server':section},owner,downloads,False
+        item={**item,'_server':section}
+        # The authenticated local owner supplies the exact managed file.
+        # Retain its completion provenance when registering native Resume and
+        # Info metadata; an ordinary library file keeps its existing route.
+        from torrent_media import owned
+        candidate={**item,'_torrent_download':True}
+        if owned(candidate):item=candidate
+        return item,owner,downloads,False
 
     def prepare(self,request):
         if not self.slots.acquire(blocking=False):raise BlockingIOError('Device actions are busy')

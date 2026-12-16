@@ -16,7 +16,10 @@ def main():
     os.environ['OPENTE3_TRANSLATION_DATA']=str(DATA)
     os.chdir(Path(__file__).resolve().parents[1])
     cli=argparse.ArgumentParser(description=__doc__);cli.add_argument('--autostart',action='store_true')
+    cli.add_argument('--startup-timeout',type=int,default=240,
+                     help='seconds to wait for an on-demand runtime to become ready (default: 240)')
     cli.add_argument('--settings',action='store_true');cli.add_argument('--windowed',action='store_true');cli.add_argument('--kiosk',action='store_true');cli.add_argument('--mute',action='store_true');args=cli.parse_args();config=read_settings()
+    if args.startup_timeout<=0:cli.error('--startup-timeout must be greater than zero')
     if args.settings:
         from debian_settings import main as settings
         return settings()
@@ -25,7 +28,7 @@ def main():
     def start(report):
         report('Waiting for the original TiVo translation service…')
         path=DATA/'viewer-session.json'
-        deadline=time.monotonic()+240
+        deadline=time.monotonic()+args.startup_timeout
         while args.kiosk or time.monotonic()<deadline:
             try:
                 if (DATA/'first-run-active').exists() and not (DATA/'first-run-rendered').exists():

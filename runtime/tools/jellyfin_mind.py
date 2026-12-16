@@ -151,7 +151,8 @@ class JellyfinMind:
         values = []
         for field in fields:
             values.extend(self._numbers((request or {}).get(field)))
-        return bool(values) and all(n in self.records or n in self.restore for n in values)
+        return bool(values) and all(0x40000000<=n<0x50000000 and
+                                   (n in self.records or n in self.restore) for n in values)
 
     def music_photos(self):
         """Music & Photos providers (one per Jellyfin server)."""
@@ -353,7 +354,11 @@ class JellyfinMind:
         # uses its own authenticated Jellyfin client and permissions.
         return getattr(self, 'source', None) is not None
 
-    def remember(self, item):
+    def remember_inventory(self,item):
+        """Index metadata without rebuilding every native playback file."""
+        return self.remember(item,publish=False)
+
+    def remember(self, item, *, publish=True):
         item = {**item, '_opentivo_dvr': True}
         enrich = getattr(self.source,'enrich_metadata',None)
         if enrich and not item.get('_local_download') and not item.get('_torrent_download') and not item.get('_pc_device'):item = enrich(item)
@@ -369,7 +374,7 @@ class JellyfinMind:
                 number = 0x40000000 | ((number + 1) & 0x0fffffff)
             self.ids[key] = number
         self.records[number] = {**item, 'Id': key}
-        self.publish_recording_map()
+        if publish:self.publish_recording_map(rating_numbers=(number,))
         return number
 
     def publish_recording_map(self,*,rating_numbers=()):
@@ -508,7 +513,7 @@ class JellyfinMind:
             by_id={item['Id']:item for item in previous};by_id.update((item['Id'],item) for item in result)
             result=list(by_id.values())
         result.extend(self.native_downloads().items())
-        numbers = list(dict.fromkeys(self.remember(item) for item in result))
+        numbers = list(dict.fromkeys(self.remember_inventory(item) for item in result))
         self.inventory_pending=pending
         self.cache['inventory'] = time.monotonic(), numbers
         return numbers
@@ -533,7 +538,7 @@ class JellyfinMind:
                 if len(children) < 2:
                     continue
                 latest = max((self.records[n] for n in children), key=lambda r:r.get('DateCreated') or r.get('StartDate') or '')
-                folder = self.remember({**latest, 'Id': identity, 'Name': latest['SeriesName'], 'Type': 'Series',
+                folder = self.remember_inventory({**latest, 'Id': identity, 'Name': latest['SeriesName'], 'Type': 'Series',
                     'RecursiveItemCount': len(children), 'ChildCount': len(children),
                     'UserData': {'UnplayedItemCount': sum(not self.records[n].get('UserData', {}).get('Played', False) for n in children)},
                     '_children': children})
@@ -544,6 +549,15 @@ class JellyfinMind:
 
     def item(self, number, body_id):
         source = recording_item(self.records[number], self.source)
+        if source.get('_torrent_series'):
+            from native_download_inventory import bookmark_projection
+            record=dict(collectionId=f'tivo:cl.{number}',
+                        createDate=tivo_time(source.get('DateCreated')) or '')
+            return bookmark_projection(number,source,record,body_id,
+                collection=self.on_demand.collection(number,offers=False,preview_offers=False),
+                episode_count=len(source.get('_children') or []),
+                availability=[dict(type='onDemandAvailability',deviceType='stb',
+                    brandingPartnerId=[self.on_demand.torrent_playback_partner()['partnerId']])])
         display_title, display_year = title_year(source, series_title=source.get('Type')=='Episode')
         series = source['Type'] == 'Series'
         user = source.get('UserData', {})
