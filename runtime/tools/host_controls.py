@@ -163,8 +163,19 @@ class HostMenu(ServerMenu):
         if not self.receiver_status:
             self.write('IR Remote Setup',[('Connect a supported USB IR receiver.',lambda:None),
               ('Check Again',self.rescan_receivers),('Back',self.remote)]);return
-        self.write('IR Remote Setup',[('Set Up IR Remote',lambda:self.begin('ir')),
-              (self.receiver_status[0]['name'][:64],lambda:None),('Back',self.remote)])
+        rows=[('Set Up IR Remote',lambda:self.begin('ir')),
+              (self.receiver_status[0]['name'][:64],lambda:None)]
+        if any(row.get('flirc') or 'flirc' in row['name'].lower() for row in self.receiver_status):
+            rows.append(('FLIRC pairing and button setup',self.flirc_setup))
+        self.write('IR Remote Setup',rows+[('Check Again',self.rescan_receivers),('Back',self.remote)])
+    def flirc_setup(self):
+        self.write('FLIRC Remote Setup',[
+            ('First pair your remote in the FLIRC app.',lambda:None),
+            ('Pair arrows, Enter, Backspace and Space.',lambda:None),
+            ('FLIRC keeps the pairings on the receiver.',lambda:None),
+            ('Then return here to assign TiVo buttons.',lambda:None),
+            ('Unpaired buttons send no keyboard input.',lambda:None),
+            ('Set Up IR Remote',lambda:self.begin('ir')),('Back',self.ir_setup)])
     def rescan_receivers(self):self.receiver_status=None;self.ir_setup()
     def begin(self,kind):
         self.learning_kind=kind;self.step=0;self.draft={};self.receiver=None;self.problem='';self.raw_first=None;self.nonce=secrets.token_hex(16)

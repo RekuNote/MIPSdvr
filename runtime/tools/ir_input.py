@@ -27,6 +27,16 @@ DEFAULTS.update({512+n:'NUM'+str(n) for n in range(10)})
 DEFAULTS.update({370:'SUBTITLE',388:'TEXT',409:'SLOW'})
 DEFAULTS.update({115:'VOLUMEUP',114:'VOLUMEDOWN',113:'MUTE'})
 
+# FLIRC stores remote-to-keyboard pairings in the receiver. Until an owner
+# learns receiver-specific TiVo bindings, leave its keyboard interface with
+# SDL so the normal shortcuts, text entry and keyboard bindings still work.
+FLIRC_IDS={('20a0','0001'),('20a0','0006')}
+FLIRC_DEFAULTS={**DEFAULTS,1:'LEFT',14:'LEFT',96:'SELECT',57:'PAUSE',
+    20:'TIVO',50:'NOWSHOWING',34:'GUIDE',23:'INFO',38:'LIVETV',18:'ENTER',
+    25:'PLAY',19:'RECORD',45:'FPSTOP',33:'FORWARD',47:'REVERSE',31:'REPLAY',49:'ADVANCE',
+    22:'THUMBSUP',36:'THUMBSDOWN',30:'ACTION_A',48:'ACTION_B',46:'ACTION_C',32:'ACTION_D',
+    104:'CHANNELUP',109:'CHANNELDOWN',59:'RED',60:'GREEN',61:'YELLOW',62:'BLUE',63:'CLEAR',64:'EXIT'}
+
 # Built-in receiver of Mac mini, iMac and MacBook. Linux's hid-appleir turns
 # only Apple Remote codes into keys: Menu, the ring (volume, forward, back),
 # the centre button and Play/Pause. The receiver itself also reports the NEC
@@ -176,15 +186,33 @@ def receivers(base=Path('/sys/class/input')):
         # Native HID receivers need not put their brand in the input name.
         # 0766:0204 is Linux hid-topseed's Cyberlink remote; its unrelated
         # RF keyboard/combo devices are deliberately not included here.
-        hid=('flirc' in name.casefold() or
-             (vendor.lower(),product.lower()) in {('20a0','0001'),('05a4','9881'),('0766','0204')}|APPLE_IR)
+        ids=(vendor.lower(),product.lower())
+        flirc='flirc' in name.casefold() or ids in FLIRC_IDS
+        hid=flirc or ids in {('05a4','9881'),('0766','0204')}|APPLE_IR
         if not is_rc and not hid:continue
+        keyboard=False
+        if flirc:
+            try:
+                words=text(device/'capabilities/key').split()
+                keys=sum(int(word,16)<<(at*struct.calcsize('@L')*8) for at,word in enumerate(reversed(words))) if words else None
+            except ValueError:keys=None
+            # The consumer-control interface has media keys, but no KEY_A.
+            # A mouse-only interface is not an IR key source.
+            mouse_buttons=((1<<16)-1)<<272
+            if keys and not keys&~mouse_buttons:continue
+            keyboard=bool(keys&(1<<30)) if keys is not None else 'consumer' not in name.casefold()
         identity=(vendor+':'+product+':'+name).strip(':')[:100]
         rows.append(dict(id=identity,name=name or 'USB IR receiver',path='/dev/input/'+event.name,
                          kind='rc' if is_rc else 'hid',sysfs=str(device.resolve()),
-                         apple=(vendor.lower(),product.lower()) in APPLE_IR,
-                         defaults=APPLE_DEFAULTS if (vendor.lower(),product.lower()) in APPLE_IR else DEFAULTS))
+                         apple=ids in APPLE_IR,flirc=flirc,keyboard_passthrough=keyboard,
+                         defaults=FLIRC_DEFAULTS if flirc else APPLE_DEFAULTS if ids in APPLE_IR else DEFAULTS))
     return rows
+
+def capture_receiver(row,profiles,state):
+    if not row.get('flirc'):return True
+    if state and state.get('kind')=='keyboard':return False
+    if state and state.get('kind')=='ir':return True
+    return not row.get('keyboard_passthrough') or bool(profiles.get(row['id']))
 
 class InputLoop(threading.Thread):
     def __init__(self,account):
@@ -308,7 +336,9 @@ class InputLoop(threading.Thread):
         history[:]=[seen for seen in history[-31:] if now-seen<1]
         history.append(now)
     def refresh(self):
-        active=self.focused();current={row['path']:row for row in receivers()} if active else {}
+        self.profile=read().get('ir',{});self.profile_at=time.monotonic();state=learning()
+        active=self.focused()
+        current={row['path']:row for row in receivers() if capture_receiver(row,self.profile,state)} if active else {}
         for path,values in list(self.devices.items()):
             fd,row,held,scan=values[:4]
             if path not in current:
@@ -325,8 +355,6 @@ class InputLoop(threading.Thread):
                 if fd is not None:
                     try:os.close(fd)
                     except OSError:pass
-        self.profile=read().get('ir',{});self.profile_at=time.monotonic()
-        state=learning()
         learned=any(self.profile.get(row['id']) for row in current.values())
         if learned or state and state.get('kind')=='ir':
             for protocol in Path('/sys/class/rc').glob('rc*/protocols'):
@@ -366,7 +394,11 @@ class InputLoop(threading.Thread):
             if value:held.add(code)
             else:held.discard(code)
             return False
-        if not value:return False
+        if not value:
+            # Unlike raw IR, HID has a real release event. Two quick taps
+            # must remain two presses rather than becoming one held button.
+            if row.get('flirc'):self.holds.pop(row['path'],None)
+            return False
         if fingerprint is None:
             fingerprint='scan:'+str(scan) if row['kind']=='rc' and scan is not None else 'key:'+'+'.join(map(str,sorted(held|{code})))
         state=learning();now=time.monotonic()

@@ -280,6 +280,8 @@ The presence of an original app's files or launcher does not establish that its 
 
 **Remote Control Setup** includes **IR Remote Setup** for learning a supported USB receiver's buttons and **Keyboard Binding Setup** for assigning keys. IR and keyboard bindings are kept separately. Repeat handling is included for supported receivers, but receiver compatibility and wake support vary.
 
+**FLIRC USB:** first [pair the remote in FLIRC's own app](https://docs.flirc.io/flirc-usb/Graphical%20User%20Interface/Basic%20Pairing/) on a supported computer. The receiver keeps those pairings and presents them as keyboard keys; an unpaired button sends no key. Pair navigation to arrows, Select to Enter, Back to Backspace and Pause to Space. Other useful shortcuts include T (TiVo), M (My Shows), G (Guide), I (Info), L (Live TV) and P (Play). No separate FLIRC driver is needed by the appliance. Both original and second-generation FLIRC USB IDs are detected. Normal keyboard shortcuts and **Keyboard Binding Setup** work until you save receiver-specific assignments through **IR Remote Setup**. That setup takes priority for the selected receiver; it does not program FLIRC's infrared pairings. FLIRC consumer-control media keys are also supported. These paths have automated event tests; a physical FLIRC receiver has not yet been tested for this release.
+
 The paired Desktop app supplies an on-screen remote as another input method. An authentic Virgin Media UK remote-buttontip selector is not included in this release.
 
 ### Server, display, sound and storage options
