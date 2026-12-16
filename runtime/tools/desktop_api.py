@@ -444,7 +444,9 @@ class Service:
                         except RuntimeError:return self.reply(409,{'error':'Enable Android support and wait for any current installation before reviewing this APK again.'})
                         return self.reply(202,value)
                     if path.startswith('/v1/torrents/'):
-                        result=service.torrents.post(path.removeprefix('/v1/torrents/'),row)
+                        from torrents import TorrentsRequestError
+                        try:result=service.torrents.post(path.removeprefix('/v1/torrents/'),row)
+                        except TorrentsRequestError as error:return self.reply(409,{'error':str(error)})
                         with service.lock:service.cache={key:value for key,value in service.cache.items() if value.get('category')!='torrents'}
                         return self.reply(200,result)
                     if path=='/v1/pc-libraries/register':

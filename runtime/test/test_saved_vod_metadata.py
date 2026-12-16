@@ -32,6 +32,12 @@ class SavedVodMetadata(unittest.TestCase):
         self.mind.records={self.number:self.item}
         self.patch=patch.dict(sys.modules,{'setup_linux_translation':SimpleNamespace(data_root=lambda:self.root)})
         self.patch.start();self.addCleanup(self.patch.stop)
+        # This fixture checks the completed metadata DTO, using a JSON codec.
+        # Native rating queue/IDL delivery has its own real-firmware tests.
+        def delivered(root,session,item,target,showing,codec,**options):
+            target.write_bytes(codec.encode(showing));return True
+        delivery=patch('native_rating_delivery.publish_showing',side_effect=delivered)
+        delivery.start();self.addCleanup(delivery.stop)
     def publish(self):
         self.mind.publish_recording_map()
         return json.loads((self.etc/'opente3-jellyfin-recordings'/f'{self.number}.idl').read_text())

@@ -1,11 +1,29 @@
 import concurrent.futures,threading,unittest,uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch,Mock
 from jellyfin_titles import Titles,search_order
 from jellyfin_ondemand import OnDemand
 
 def item(n,name,**kw):return dict(Id=uuid.UUID(int=n).hex,Name=name,Type='Series',ProductionYear=2020,**kw)
 class SearchRelevance(unittest.TestCase):
+ def test_native_search_rows_do_not_publish_playback_assets_or_fetch_episodes(self):
+  movie=dict(item(1,'Example Movie'),Type='Movie');series=item(2,'Example Series',RecursiveItemCount=8)
+  demand=OnDemand.__new__(OnDemand);demand.lock=threading.RLock();demand.source=SimpleNamespace(client=object())
+  demand.items={1:movie,2:series};demand.numbers={movie['Id']:1,series['Id']:2};demand.restore={};demand.identity_path=None
+  demand.titles=SimpleNamespace(active_search=None,variants=lambda row:[row]);demand.images=lambda *a,**kw:{}
+  demand.handles=lambda request:True;demand.title_page=lambda *a,**kw:dict(Items=[movie,series],TotalRecordCount=2)
+  demand.known_episode_count=lambda row:8
+  demand.offer_groups=Mock(side_effect=AssertionError('Search must not wait for native rating/asset publication'))
+  demand.episode_page=Mock(side_effect=AssertionError('Search must not resolve episodes for each row'))
+  reply=demand.reply(dict(type='unifiedItemSearch',keyword='Example*',count=11))
+  self.assertEqual([row['title'] for row in reply['unifiedItem']],['Example Movie','Example Series'])
+  self.assertTrue(reply['isBottom']);self.assertTrue(all(row['hasBroadbandOffers'] for row in reply['unifiedItem']))
+  self.assertTrue(all('broadbandOfferGroupForCollectionId' not in row for row in reply['unifiedItem']))
+  demand.offer_groups.assert_not_called();demand.episode_page.assert_not_called()
+  demand.offer_groups.side_effect=None;demand.offer_groups.return_value=[dict(type='offerGroup',count=1)]
+  demand.collection(1,offers=False)
+  demand.offer_groups.assert_called_once_with([1])
+
  def titles(self,source):
   value=Titles(source);self.addCleanup(value.workers.shutdown);return value
  def test_article_prefix_then_account_interest_and_rating_not_alphabetical(self):

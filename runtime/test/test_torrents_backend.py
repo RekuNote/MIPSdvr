@@ -5,6 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
+from urllib.error import HTTPError
 
 from settings_entry import SettingsEntry
 from torrents_catalog import Catalog,describe
@@ -22,6 +23,37 @@ class BackendTest(unittest.TestCase):
     def test_full_torrent_file_precedes_magnet(self):
         self.api.call.return_value={'Results':[dict(Title='Big Buck Bunny (2008)',Link='http://127.0.0.1/file',MagnetUri='magnet:?xt=test',Category=[2000])]}
         self.assertEqual(self.catalog.releases_for('bunny')[0]['link'],'http://127.0.0.1/file')
+
+    def test_failed_indexer_file_uses_the_same_releases_magnet(self):
+        from torrents_setup import PORTS
+        magnet='magnet:?xt=urn:btih:'+'a'*40
+        self.api.call.return_value={'Results':[dict(Title='Example (2008)',Link=f'http://127.0.0.1:{PORTS["jackett"]}/dl/file',MagnetUri=magnet,Category=[2000])]}
+        release=self.catalog.releases_for('example')[0]
+        opener=Mock();opener.open.side_effect=HTTPError('http://private/?apikey=secret',502,'failure',{},None)
+        with patch('torrents_catalog.build_opener',return_value=opener):
+            self.assertEqual(self.catalog.torrent(release['link'],release['magnet']),{'filename':magnet})
+            with self.assertRaises(TorrentsError) as caught:self.catalog.torrent(release['link'],'https://private/file')
+        self.assertNotIn('secret',str(caught.exception))
+
+    def test_available_file_keeps_piece_hashes_and_web_seeds_before_magnet(self):
+        import base64
+        from torrents_setup import PORTS
+        torrent=b'd4:infod4:name7:exampleee'
+        response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False);response.read.return_value=torrent
+        opener=Mock();opener.open.return_value=response
+        with patch('torrents_catalog.build_opener',return_value=opener):
+            result=self.catalog.torrent(f'http://127.0.0.1:{PORTS["jackett"]}/dl/file','magnet:?xt=urn:btih:'+'a'*40)
+        self.assertEqual(base64.b64decode(result['metainfo']),torrent)
+
+    def test_invalid_torrent_body_can_fall_back_but_invalid_magnets_cannot(self):
+        from torrents_setup import PORTS
+        response=Mock();response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False);response.read.return_value=b'<html>unavailable</html>'
+        opener=Mock();opener.open.return_value=response
+        magnet='magnet:?xt=urn:btih:'+'A'*32
+        with patch('torrents_catalog.build_opener',return_value=opener):
+            self.assertEqual(self.catalog.torrent(f'http://127.0.0.1:{PORTS["jackett"]}/dl/file',magnet),{'filename':magnet})
+            for invalid in ('magnet:?xt=bad','magnet://private/?xt=urn:btih:'+'a'*40,magnet+'\n'):
+                with self.subTest(invalid=invalid),self.assertRaises(TorrentsError):self.catalog.torrent(f'http://127.0.0.1:{PORTS["jackett"]}/dl/file',invalid)
 
     def test_prefix_search_resolves_release_title_and_reuses_snapshot(self):
         self.manager.indexers=lambda:[dict(id='personal')]

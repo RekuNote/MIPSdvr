@@ -105,6 +105,8 @@ Desktop **0.2.7** adds **Open on DVR**, **Uninstall** and an Android-style **Abo
 
 Saved streaming series in the TiVo's My Shows now use original programme/episode actions rather than a recording-folder view. Build 61 also includes the tested HLS feeder recovery, VOD fullscreen return, current Now Playing information and YouTube menu/launch repairs. Losing Wi-Fi no longer forces the custom setup page over an active session.
 
+Custom channel numbers work with the complete release adapter. Native search prepares playback details when a result is opened, avoiding search timeouts. Torrent downloads can use the selected release's magnet link when its torrent file is unavailable, and Desktop reports the reason when a download cannot start.
+
 Factory releases include no personal settings, channels, playlists, accounts or credentials. Development recovery material and signing keys belong in a separate private backup; see [recovery instructions](docs/recovery.md).
 
 ### USB partition mode

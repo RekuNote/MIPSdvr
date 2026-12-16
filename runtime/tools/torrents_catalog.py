@@ -15,7 +15,7 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,parse_qs
 from urllib.request import HTTPRedirectHandler,ProxyHandler,Request,build_opener
 
 from torrents_setup import KINDS,MAX_ACTIVE,PORTS,RESERVE,TorrentsError,atomic
@@ -93,7 +93,7 @@ class Catalog:
             if not link or not row.get('Title'):continue
             seeders=max(0,int(row.get('Seeders') or 0));peers=row.get('Peers');leechers=row.get('Leechers')
             if leechers is None and peers is not None:leechers=max(0,int(peers)-seeders)
-            result.append(dict(name=str(row['Title'])[:300],link=link,size=int(row.get('Size') or 0),seeders=seeders,leechers=leechers,
+            result.append(dict(name=str(row['Title'])[:300],link=link,magnet=row.get('MagnetUri'),size=int(row.get('Size') or 0),seeders=seeders,leechers=leechers,
                                tmdb=str(row.get('TMDb') or ''),tvdb=str(row.get('TVDBId') or ''),imdb=str(row.get('Imdb') or ''),
                                indexer=str(row.get('Tracker') or '')[:60],show=any(SHOWS<=int(value)<SHOWS+1000 for value in row.get('Category') or []),
                                movie=any(MOVIES<=int(value)<MOVIES+1000 for value in row.get('Category') or [])))
@@ -258,18 +258,28 @@ class Catalog:
                     dict(seasonFolder=True,addOptions=dict(monitor='none',searchForMissingEpisodes=False,searchForCutoffUnmetEpisodes=False)))
         return api.call(kind,'POST',body)['id']
 
-    def torrent(self,link):
+    def torrent(self,link,magnet=None):
         """Arguments for Transmission from a magnet link or Jackett's own file link."""
+        def fallback():
+            # This alternate belongs to the same selected indexer result;
+            # never resolve an arbitrary URL supplied by a Desktop client.
+            if isinstance(magnet,str) and len(magnet)<=16384 and not any(c in magnet for c in '\r\n'):
+                parsed=urlsplit(magnet)
+                if parsed.scheme=='magnet' and not parsed.netloc and any(
+                        re.fullmatch(r'urn:btih:(?:[0-9a-fA-F]{40}|[A-Za-z2-7]{32})',xt)
+                        for xt in parse_qs(parsed.query).get('xt',[])):
+                    return dict(filename=magnet)
+            raise TorrentsError('The indexer did not provide that torrent. Refresh and choose another version.') from None
         if link.startswith('magnet:?'):return dict(filename=link)
         place=urlsplit(link)
-        if place.scheme!='http' or place.hostname not in ('127.0.0.1','localhost') or place.port!=PORTS['jackett']:raise TorrentsError('That release has no usable link.')
+        if place.scheme!='http' or place.hostname not in ('127.0.0.1','localhost') or place.port!=PORTS['jackett']:return fallback()
         try:
             with build_opener(ProxyHandler({}),KeepMagnet()).open(Request(link),timeout=60) as response:data=response.read((10<<20)+1)
         except HTTPError as error:
             if str(error.url).startswith('magnet:'):return dict(filename=error.url)
-            raise TorrentsError('The indexer did not provide that torrent.') from None
-        except OSError:raise TorrentsError('The indexer did not provide that torrent.') from None
-        if not data.startswith(b'd') or len(data)>10<<20:raise TorrentsError('The indexer did not provide that torrent.')
+            return fallback()
+        except OSError:return fallback()
+        if not data.startswith(b'd') or len(data)>10<<20:return fallback()
         return dict(metainfo=base64.b64encode(data).decode())
 
     def download(self,key,id,expected=None):
@@ -283,7 +293,7 @@ class Catalog:
                 from desktop_torrents import Torrents
                 if expected!=Torrents.selection(release):raise TorrentsError('The release list changed. Refresh and choose a version again.')
             if os.statvfs(self.manager.state).f_bavail*os.statvfs(self.manager.state).f_frsize<release['size']+RESERVE:raise TorrentsError('There is not enough free space for that version.')
-            arguments=self.torrent(release['link']);entry=self.add_title(app,row)
+            arguments=self.torrent(release['link'],release.get('magnet'));entry=self.add_title(app,row)
             answer=self.service('transmission').rpc('torrent-add',**arguments,**{'download-dir':str(self.manager.state/'downloads'/KINDS[app])})
             added=answer.get('torrent-added') or answer.get('torrent-duplicate')
             if not added:raise TorrentsError('The torrent client refused that release.')

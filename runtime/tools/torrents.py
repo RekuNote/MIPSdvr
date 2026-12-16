@@ -8,6 +8,10 @@ ROOT=Path('/run/opentivo-torrents')
 SOCKET=ROOT/'control.sock'
 
 
+class TorrentsRequestError(ValueError):
+    """A user-facing rejection returned by the device-owned torrent service."""
+
+
 def request(action,timeout=120,**values):
     body=json.dumps(dict(values,action=action),ensure_ascii=False).encode()+b'\n'
     if len(body)>65536:raise ValueError('Torrents request is too large.')
@@ -20,7 +24,7 @@ def request(action,timeout=120,**values):
             answer.extend(block)
             if len(answer)>8<<20:raise ValueError('Torrents response is too large.')
     result=json.loads(answer)
-    if not result.get('ok'):raise ValueError(result.get('error') or 'Torrents could not do that.')
+    if not result.get('ok'):raise TorrentsRequestError(result.get('error') or 'Torrents could not do that.')
     return result.get('result')
 
 

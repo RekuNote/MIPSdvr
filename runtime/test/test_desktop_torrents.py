@@ -159,6 +159,14 @@ class PairedTorrentHttpTests(unittest.TestCase):
                 self.assertEqual(request('GET','/v1/torrents/progress',True)[0],200)
                 self.assertEqual(request('POST','/v1/torrents/pause',True,{'id':'a'*40})[0],200)
                 service.torrents.post.assert_called_once_with('pause',{'id':'a'*40})
+                from torrents import TorrentsRequestError
+                service.torrents.post.side_effect=TorrentsRequestError('The release list changed. Refresh and choose a version again.')
+                code,value=request('POST','/v1/torrents/download',True,dict(key='radarr:10378',id=0,selection='a'*64))
+                self.assertEqual(code,409)
+                self.assertEqual(value['error'],'The release list changed. Refresh and choose a version again.')
+                service.torrents.post.side_effect=ValueError('private backend details')
+                code,value=request('POST','/v1/torrents/download',True,{})
+                self.assertEqual(code,400);self.assertNotIn('private',value['error'])
             finally:
                 server.shutdown();server.server_close();thread.join();service.pool.shutdown(wait=True)
 

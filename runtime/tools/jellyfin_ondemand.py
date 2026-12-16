@@ -660,7 +660,7 @@ class OnDemand:
         from jellyfin_discovery import notify
         return notify(reply)
 
-    def collection(self, number, offers=True, *, focus_title=False):
+    def collection(self, number, offers=True, *, focus_title=False, preview_offers=True):
         self.ensure_item(number)
         item = self.items[number]
         result = {'type': 'collection', 'collectionId': f'tivo:cl.{number}',
@@ -676,7 +676,7 @@ class OnDemand:
         result['hasBroadbandOffers']=bool(variants)
         if not offers and item['Type']=='Series':
             result['hasBroadbandOffers']=any((self.known_episode_count(self.items[n]) or 0)>0 for n in variants)
-            if hasattr(self.source,'client'):
+            if preview_offers and hasattr(self.source,'client'):
                 # The My Shows discovery flyout uses this fast path, and its
                 # info box reads availability from the offer group only.
                 # Without one, a playable series showed "Not currently
@@ -699,7 +699,7 @@ class OnDemand:
                     result['broadbandOfferGroupForCollectionId']=sorted(groups,
                         key=lambda group:group['example'].get('partnerId')!=TORRENT_PLAYBACK_PARTNER_ID)
                     result['hasBroadbandOffers']=True
-        if not offers and item['Type']=='Movie' and variants and hasattr(self.source,'client'):
+        if not offers and preview_offers and item['Type']=='Movie' and variants and hasattr(self.source,'client'):
             # The flyout reads this note, not hasBroadbandOffers alone. This
             # exact cached movie needs no edition search or network request.
             result['broadbandOfferGroupForCollectionId']=self.offer_groups([number])
@@ -1221,7 +1221,7 @@ class OnDemand:
                         # Details/episode offers are fetched when a result is
                         # opened. Expanding every series blocks typed searches
                         # past the firmware's 20-second query deadline.
-                        'unifiedItem': [self.collection(n, offers=False) for n in numbers],
+                        'unifiedItem': [self.collection(n, offers=False, preview_offers=False) for n in numbers],
                         'isTop': offset == 0, 'isBottom': offset + len(numbers) >= total and not page.get('Pending')}
                 return self.torrent_vod.search(request,result) if getattr(self,'torrent_vod',None) else result
             if request['type'] in ('offerSearch','assetSearch'):
