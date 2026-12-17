@@ -24,7 +24,7 @@ public sealed record DiscordActivity(string Details,string State)
  public string SmallText{get;init;}="";
  public object Payload()
  {
-  var value=new Dictionary<string,object>{["type"]=3,["details"]=Details,["state"]=State,["instance"]=false};
+  var value=new Dictionary<string,object>{["type"]=3,["status_display_type"]=2,["details"]=Details,["state"]=State,["instance"]=false};
   if(StartTimestamp is long start)value["timestamps"]=new{start};
   if(LargeImage.Length>0||SmallImage.Length>0)
   {
@@ -77,7 +77,8 @@ public sealed record DiscordActivity(string Details,string State)
    {
     episode=J.P(watching,"season").ValueKind==JsonValueKind.Number&&J.P(watching,"season").TryGetInt32(out int season)&&season>=0&&season<=10000?$" · S{season} E{ep}":$" · Episode {ep}";
    }
-   return new(Clean((paused?"Paused: ":"Watching: ")+title+episode,120),state){StartTimestamp=start>0?start:null,
+   // Discord adds the Watching verb when it displays this activity's details.
+   return new(Clean((paused?"Paused: ":"")+title+episode,120),state){StartTimestamp=start>0?start:null,
     LargeImage=artwork,LargeText=title,
     SmallImage=logo,SmallText=Clean(J.S(watching,"channel_logo_text").Length>0?J.S(watching,"channel_logo_text"):J.S(watching,"channel"))};
   }

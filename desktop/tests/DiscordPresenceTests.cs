@@ -16,12 +16,15 @@ static class DiscordPresenceTests
   Check(DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":false},\"recordings\":[]}"))==null,"idle DVR clears Discord rather than inventing a programme");
   Check(DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":false,\"title\":\"Stale title\"},\"recordings\":[{\"active\":false,\"title\":\"Saved recording\"}]}"))==null,"inactive titles and saved library entries are never shared");
   var simultaneous=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"title\":\"EastEnders\"},\"recordings\":[{\"active\":true,\"title\":\"News\"},{\"active\":true,\"title\":\"Film\"}]}"))!;
-  Check(simultaneous.Details=="Watching: EastEnders"&&simultaneous.State=="Recording: News, Film","watching and simultaneous recording titles occupy separate presence lines");
+  Check(simultaneous.Details=="EastEnders"&&simultaneous.State=="Recording: News, Film","watching and simultaneous recording titles occupy separate presence lines");
+  var shetland=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"title\":\"Shetland\"}}"))!;
+  var shetlandPayload=JsonSerializer.SerializeToElement(shetland.Payload());
+  Check(J.D(shetlandPayload,"type")==3&&J.D(shetlandPayload,"status_display_type")==2&&J.S(shetlandPayload,"details")=="Shetland","Discord's compact status shows Watching Shetland without a duplicated Watching prefix");
   var recording=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":false},\"recordings\":[{\"active\":true,\"title\":\"News\"}]}"))!;Check(recording.Details=="Recording: News","recording-only activity contains the actual recording title");
   Check(DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"paused\":true,\"title\":\"Film\"}}"))!.Details=="Paused: Film","paused playback is not described as advancing playback");
   var now=DateTimeOffset.FromUnixTimeSeconds(1800000000);
   var episodeActivity=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"title\":\"Jane the Virgin\",\"kind\":\"IP_STREAM\",\"season\":1,\"episode_number\":1,\"position_seconds\":1014},\"recordings\":[{\"active\":true,\"title\":\"The Amazing World of Gumball\"}]}"),now)!;
-  Check(episodeActivity.Details=="Watching: Jane the Virgin · S1 E1"&&episodeActivity.State=="Recording: The Amazing World of Gumball"&&episodeActivity.StartTimestamp==1799998986,"IP episodes show series, season, episode, measured position and simultaneous recording");
+  Check(episodeActivity.Details=="Jane the Virgin · S1 E1"&&episodeActivity.State=="Recording: The Amazing World of Gumball"&&episodeActivity.StartTimestamp==1799998986,"IP episodes show series, season, episode, measured position and simultaneous recording");
   static JsonElement Timed(string kind,double position,bool paused=false)=>JsonDocument.Parse(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",kind,paused,position_seconds=position,elapsed_seconds=position}})).RootElement.Clone();
   var live=DiscordActivity.From(Timed("LIVE_TV",300),now)!;Check(live.StartTimestamp==1799999700,"live timer represents five minutes of viewing rather than programme duration");
   foreach(var kind in new[]{"RECORDING","VOD_STREAM","URL_STREAM","IP_STREAM"})
