@@ -339,9 +339,11 @@ def remove_shared_key(home):
 
 def install_services(media,account,home,config):
     """Launchers, units and kiosk session. Safe to repeat on an update."""
+    sys.path.insert(0,str(APP/'tools'))
+    from flirc_support import install_rule
+    install_rule()
     version=Path('/etc/opentivo/version.json');version.parent.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(media/'version.json',version);version.chmod(0o644)
-    if str(APP/'tools') not in sys.path:sys.path.insert(0,str(APP/'tools'))
     desktop=home/'Desktop';desktop.mkdir(exist_ok=True)
     launcher='#!/bin/sh\nexport SDL_AUDIODRIVER=pulseaudio\nexec /usr/bin/python3 /opt/opente3/project/tools/view_debian_translation.py "$@"\n'
     write('/usr/local/bin/opente3',launcher,0o755)

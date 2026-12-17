@@ -305,6 +305,8 @@ The presence of an original app's files or launcher does not establish that its 
 
 The paired Desktop app supplies an on-screen remote as another input method. An authentic Virgin Media UK remote-buttontip selector is not included in this release.
 
+New installs and signed updates also install the official `99-flirc.rules` USB permission rule for both FLIRC receiver generations and their HID interfaces. The FLIRC pairing application remains the vendor's separately licensed utility; install it from FLIRC's Debian instructions when you need to change receiver pairings.
+
 ### Server, display, sound and storage options
 
 | Option | Purpose |
