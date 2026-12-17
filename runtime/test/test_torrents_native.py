@@ -37,9 +37,9 @@ class NativeTorrentsTest(unittest.TestCase):
         self.od = SimpleNamespace(artwork=None, identity_path=None,
             search_text=lambda request: request.get('keyword', '').strip('"*'),
             remember=lambda item: 0x20000042,
-            collection=lambda n,offers=False:dict(type='collection',collectionId=f'tivo:cl.{n}',title=MOVIE['title']),
+            collection=lambda n,offers=False,**kw:dict(type='collection',collectionId=f'tivo:cl.{n}',title=MOVIE['title']),
             availability=lambda n:dict(type='mixOfferSummary',available=True),
-            mix=lambda n, details=False: dict(type='mix', mixId=f'tivo:mx.{n}',
+            mix=lambda n, details=False,**kw: dict(type='mix', mixId=f'tivo:mx.{n}',
                 collectionId=f'tivo:cl.{n}', title=MOVIE['title'], leaf=True))
         self.provider = Torrents(self.od, self.call, finished_resolver=lambda row: dict(Id='local'))
 
@@ -254,7 +254,7 @@ class NativeTorrentsTest(unittest.TestCase):
                                    imageType='moviePoster', width=480, height=360)])
         library = dict(type='collection', collectionId='tivo:cl.536870978', title=MOVIE['title'],
                        description=MOVIE['overview'], **artwork)
-        self.od.collection = lambda n, offers=False: library
+        self.od.collection = lambda n, offers=False,**kw: library
         self.provider.finished_resolver = lambda row: dict(Id='local', RunTimeTicks=6125000000,
                                                           MediaSources=[dict(Size=2 << 30)])
         mapping = self.provider.mappings(FINISHED, {})[0]
@@ -277,6 +277,20 @@ class NativeTorrentsTest(unittest.TestCase):
     def test_finished_omits_items_not_yet_visible_to_local_user(self):
         self.provider.finished_resolver = lambda row: None
         self.assertEqual(self.provider.reply(dict(type='mixMappingSearch', parentMixId=[f'tivo:mx.{FINISHED}']))['mixMapping'], [])
+
+    def test_finished_browse_never_prepares_episode_or_movie_playback(self):
+        from unittest.mock import patch
+        from jellyfin_ondemand import OnDemand
+        with patch('jellyfin_ondemand.shared_artwork',return_value=None):catalog=OnDemand(SimpleNamespace())
+        self.addCleanup(catalog.titles.workers.shutdown)
+        catalog.source=SimpleNamespace(client=object())
+        def unexpected(*args,**kw):raise AssertionError('Browse must not prepare playback or fetch episodes')
+        catalog.offer=catalog.offer_groups=catalog.episode_page=catalog.title_variants=unexpected
+        for kind in ('Movie','Series'):
+            item=dict(Id='0'*30+'42',Name='A finished title',Type=kind,RecursiveItemCount=100)
+            provider=Torrents(catalog,self.call,finished_resolver=lambda row:dict(item))
+            reply=provider.reply(dict(type='mixMappingSearch',parentMixId=[f'tivo:mx.{FINISHED}'],format='idSequence'))
+            self.assertEqual(len(reply['objectIdAndType']),1)
 
     def test_progress_mapping_resolves_without_parent_after_id_sequence(self):
         reply=self.provider.reply(dict(type='mixMappingSearch',parentMixId=[f'tivo:mx.{PROGRESS}'],format='idSequence'))

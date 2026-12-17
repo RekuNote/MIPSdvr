@@ -786,7 +786,7 @@ class OnDemand:
                           for kind in ('showcaseBanner', 'tvShowSeriesLogo', 'moviePoster')],
                 'imageUrl': url}
 
-    def mix(self, number, details=True):
+    def mix(self, number, details=True, *, preview_offers=True):
         self.ensure_item(number)
         item = self.items[number]
         return {'type': 'mix', 'mixId': f'tivo:mx.{number}', 'title': item['Name'],
@@ -794,7 +794,7 @@ class OnDemand:
                 'mixType': 'browse', 'leafObjectType': 'collection',
                 'gridItemType':'tvShow' if item['Type'] in ('Series','Episode') else 'movie',
                 'partnerId': PARTNER_ID, 'collectionId': f'tivo:cl.{number}',
-                'collectionForCollectionId': self.collection(number, offers=details,focus_title=True),
+                'collectionForCollectionId': self.collection(number, offers=details,focus_title=True,preview_offers=preview_offers),
                 # IDA 0x170c38: one 64-bit collection ID at +16 and a
                 # TmkGenericIntArray of encoding types at +24.
                 'childMixOfferSummaryForMixId': self.availability(number), **self.images(item,focus_title=True)}

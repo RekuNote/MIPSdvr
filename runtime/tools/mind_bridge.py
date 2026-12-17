@@ -161,6 +161,30 @@ async def app_catalogue_updates(provider,request,body_id,initial,revision,send,
             previous=latest
 
 
+async def inventory_updates(provider,request,body_id,initial,send,*,interval=1.0):
+    """Keep an original My Shows subscription current after a cold refresh.
+
+    The first bounded reply can precede the local inventory worker. Publish
+    its result on the same RPC instead of leaving the UI's empty ID cache in
+    place until the user opens another app. Cancelled RPCs stop this task.
+    """
+    helper=provider.native_downloads()
+    revision=-1;previous=initial;next_refresh=0
+    while True:
+        await asyncio.sleep(interval)
+        now=asyncio.get_running_loop().time()
+        if now>=next_refresh:
+            helper._request_refresh();next_refresh=now+5
+        current=helper.revision
+        if current==revision:continue
+        revision=current
+        latest=await asyncio.to_thread(lambda:provider.adapt_response(helper._view()._answer(request,body_id)))
+        if not isinstance(latest,dict) or latest.get('type') not in ('idSequence','myShowsItemList'):
+            raise ValueError('Invalid native inventory subscription response')
+        if latest!=previous:
+            await send(latest,False);previous=latest
+
+
 async def run(args):
     trace = args.trace.open('a', encoding='utf-8', buffering=1)
     serial = 0
@@ -240,6 +264,15 @@ async def run(args):
                 except (OSError,ValueError,KeyError,TypeError,IndexError):
                     if not writer.is_closing():
                         with contextlib.suppress(OSError):await send_reply(rpc_id,initial,True)
+                finally:
+                    if updates.get(rpc_id) is asyncio.current_task():updates.pop(rpc_id,None)
+
+            async def update_inventory(rpc_id,provider,request,body_id,initial):
+                try:
+                    async def publish(reply,final):await send_reply(rpc_id,reply,final)
+                    await inventory_updates(provider,request,body_id,initial,publish)
+                except (OSError,ValueError,KeyError,TypeError,IndexError):
+                    pass
                 finally:
                     if updates.get(rpc_id) is asyncio.current_task():updates.pop(rpc_id,None)
 
@@ -350,6 +383,13 @@ async def run(args):
                             refresh_apps=(apps_subscription and len(bodies)==1 and isinstance(body,dict)
                                 and body.get('type')=='uiElementList'
                                 and (len(updates)<8 or headers['RpcId'] in updates))
+                            refresh_inventory=(request.get('type')=='myShowsItemSearch'
+                                and headers.get('ResponseCount')=='multiple'
+                                and callable(getattr(adapter,'native_downloads',None))
+                                and adapter.native_downloads().claims('myShowsItemSearch',request)
+                                and len(bodies)==1 and isinstance(body,dict)
+                                and body.get('type') in ('idSequence','myShowsItemList')
+                                and (len(updates)<8 or headers['RpcId'] in updates))
                             for index, reply in enumerate(bodies):
                                 await send_reply(headers['RpcId'], reply,
                                     not ((refresh_art and not native_refresh) or refresh_apps
@@ -358,6 +398,11 @@ async def run(args):
                             timing.record(headers.get('RpcId'), headers.get('RequestType'),
                                 (work_started - received) * 1000, (work_finished - work_started) * 1000,
                                 (event_loop.time() - work_finished) * 1000)
+                            if refresh_inventory:
+                                rpc_id=headers['RpcId'];old_update=updates.pop(rpc_id,None)
+                                if old_update:old_update.cancel()
+                                updates[rpc_id]=asyncio.create_task(update_inventory(rpc_id,adapter,request,
+                                    headers.get('BodyId','tsn:*UNSET*'),body))
                             if refresh_apps:
                                 rpc_id=headers['RpcId']
                                 old_update=updates.pop(rpc_id,None)
@@ -502,6 +547,19 @@ async def run(args):
                 raw=await asyncio.wait_for(reader.readline(),5)
                 if len(raw)>32768 or not raw.endswith(b'\n'):raise ValueError('Invalid device action')
                 request=json.loads(raw)
+                # My Shows reads use the original Mind inventory. Authenticate
+                # the native UI connection before reading it; otherwise the
+                # read path fails early with "Native Mind is not authenticated"
+                # and the Desktop companion can only show its fallback list.
+                if isinstance(request,dict) and request.get('action')=='myshows-list' and not active:
+                    def wake():
+                        from tivo_remote import send
+                        send(['NOWSHOWING'],port=31340)
+                    with contextlib.suppress(OSError,ValueError):await asyncio.to_thread(wake)
+                    for _ in range(30):
+                        if active:break
+                        await asyncio.sleep(.5)
+                    if not active:raise ValueError('The native UI has not authenticated yet')
                 # All source lookups/transfers run away from the Mind stream
                 # event loop; native menu/animation replies remain live.
                 result=await asyncio.to_thread(myshows.read,request) if isinstance(request,dict) and request.get('action')=='myshows-list' else await asyncio.to_thread(actions.prepare,request)

@@ -5,7 +5,9 @@ from setup_linux_translation import ROOT,data_root
 from native_tuners import active as native_tuners_active,storage_cap_gib
 from linux_host import runtime_account,user_command
 
-STORAGE_STARTUP_TIMEOUT=180
+# A restored Premiere overlay can contain millions of pages. Cold starts after
+# a host reboot can take several minutes while the page index is rebuilt.
+STORAGE_STARTUP_TIMEOUT=900
 
 def prepare_android_control(data,host_config=Path('/etc/opente3/host.json')):
     # Bind the same service-owned control directory on the very first boot,

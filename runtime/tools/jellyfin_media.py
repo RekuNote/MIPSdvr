@@ -31,6 +31,30 @@ class HiddenChannel(MediaError):
     pass
 
 
+def report_playback_stopped(client, identity, play_session_id, media_source_id=None,
+                            position_ms=0, live_stream_id=None):
+    """Report the end of a Jellyfin-compatible playback session.
+
+    The original TiVo player owns the transport socket and does not provide a
+    separate stopped callback. Without this report, compatible servers retain
+    the session in their dashboard until its idle timeout. Teardown reporting
+    is best-effort so a server that has gone away cannot break playback.
+    """
+    if not play_session_id or not callable(getattr(client, 'post', None)):
+        return False
+    payload = {'ItemId': str(identity), 'PlaySessionId': str(play_session_id),
+               'PositionTicks': max(0, int(position_ms or 0)) * 10_000,
+               'IsPaused': False, 'IsMuted': False}
+    if media_source_id: payload['MediaSourceId'] = str(media_source_id)
+    if live_stream_id: payload['LiveStreamId'] = str(live_stream_id)
+    try:
+        client.post('Sessions/Playing/Stopped', payload)
+    except Exception as error:
+        print('OPENTE3_MEDIA_SESSION_STOP_ERROR '+type(error).__name__, flush=True)
+        return False
+    return True
+
+
 def connection_check(gateway):
     """Settings > Network > "Connect to the TiVo Service now" (native/phone_home.c).
 
@@ -331,6 +355,12 @@ def live_media_source(client,identity,info):
 class LiveStream:
     def __init__(self, client, identity, ffmpeg, *, timestamp_offset=0, best=False, realtime=False, diagnostic_context=None, continuity=None):
         self.client, self.source, self.process = client, None, None
+        self.playback_identity = identity
+        self.play_session_id = None
+        self.playback_source_id = None
+        self.playback_position_ms = 0
+        self.playback_session_active = False
+        self.playback_session_stopped = False
         self.manifest_server=None;self.first_read=True
         self.source_profile=None
         self.continuity_proxy=None;self.continuity_reader=None
@@ -340,6 +370,8 @@ class LiveStream:
             info = client.get(f'Items/{identity}/PlaybackInfo', userId=client.user_id)
             self._startup_mark('playback_info_s')
             self.source = live_media_source(client,identity,info)
+            self.play_session_id = info.get('PlaySessionId')
+            self.playback_source_id = self.source.get('Id')
             self._startup_mark('source_s')
             path = self.source['Path']
             if urlsplit(path).scheme not in ('http', 'https'):
@@ -425,6 +457,7 @@ class LiveStream:
             self.process = subprocess.Popen(owned_command(command), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.playback_session_active = True
             self._startup_mark('spawn_s')
             if self.source_profile:
                 self.source_profile.process(getattr(self.process,'pid',None))
@@ -459,6 +492,9 @@ class LiveStream:
             key,separator,value=line.partition('=')
             if separator and key in allowed and re.fullmatch(r'[0-9.\-+xNA/ ]{1,48}',value):
                 self.progress[key]=value
+                if key=='out_time_us':
+                    try:self.playback_position_ms=max(0,getattr(self,'start_ms',0)+int(float(value)/1000))
+                    except (TypeError,ValueError):pass
                 if profile and key=='out_time_us':profile.output(value)
             elif line.startswith('progress='):
                 if profile:self.progress['source_profile']=profile.snapshot()
@@ -536,6 +572,12 @@ class LiveStream:
             isinstance(duration,(int,float)) and duration>0 and self.process is not None and self.process.poll()==0)
 
     def close(self):
+        if self.playback_session_active and not self.playback_session_stopped:
+            self.playback_session_stopped = True
+            report_playback_stopped(self.client, self.playback_identity,
+                                    self.play_session_id, self.playback_source_id,
+                                    self.playback_position_ms,
+                                    (self.source or {}).get('LiveStreamId') if self.source else None)
         self._kill()
         if self.process:
             self.process.wait()
@@ -824,6 +866,13 @@ class LibraryStream(LiveStream):
     """User-authorized library media, remuxed without a second video decode."""
     def __init__(self,client,identity,ffmpeg,start_ms=0,*,native_controls=True,like=None,shared=None,second=False):
         self.client,self.source,self.process=client,None,None
+        self.playback_identity = identity
+        self.play_session_id = None
+        self.playback_source_id = None
+        self.playback_position_ms = max(0, int(start_ms or 0))
+        self.playback_session_active = False
+        self.playback_session_stopped = False
+        self.start_ms = max(0, int(start_ms or 0))
         self.disc_reader=None
         self.duration_ms=0
         # A remote library file can need a Range/header probe before FFmpeg
@@ -842,6 +891,7 @@ class LibraryStream(LiveStream):
             elif like:sources=like[0]
             else:
                 info=getattr(client,'steady_get',client.get)(f'Items/{identity}/PlaybackInfo',userId=client.user_id)
+                self.play_session_id = info.get('PlaySessionId')
                 sources=info.get('MediaSources') or []
             if not sources:raise MediaError('No library media source')
             from library_transport import disc_image,disc_tracks
@@ -897,8 +947,11 @@ class LibraryStream(LiveStream):
                     track_source=sources[0]
             from jellyfin_tracks import Tracks
             self.tracks=Tracks(client,identity,disc_tracks(track_source) if disc or slow_transcode else playable_formats.delivered(track_source),native_controls=native_controls)
+            self.playback_source_id = sources[0].get('Id') if sources else None
             self.duration_ms=playable_formats.dvd_duration_ms(sources[0])
-            query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
+            stream_query={'static':'true','mediaSourceId':sources[0]['Id']}
+            if self.play_session_id:stream_query['PlaySessionId']=self.play_session_id
+            query=urlencode(stream_query)
             from media_server_http import request_url
             path=str(local) if local else request_url(client,f'Videos/{identity}/stream?{query}')
             server_overlay=self.tracks.server_overlay()
@@ -910,20 +963,24 @@ class LibraryStream(LiveStream):
             elif slow_transcode:
                 # The server reads its own disc image; send a stream sized for
                 # a slow link instead of the original Blu-ray bit rate.
-                query=urlencode({'static':'false','mediaSourceId':sources[0]['Id'],
+                stream_query={'static':'false','mediaSourceId':sources[0]['Id'],
                     'videoCodec':'h264','audioCodec':'aac','startTimeTicks':start_ms*10_000,
                     'allowVideoStreamCopy':'false','videoBitRate':SLOW_SERVER_VIDEO_BITRATE,
                     'audioBitRate':192_000,'maxAudioChannels':2,
                     # Jellyfin doubled a 23.976p disc to 47.95 fps, which the
                     # player could not keep up with; keep the film rate.
-                    'maxFramerate':playable_formats.conversion_rate(sources[0]),**self.converted_tracks(sources[0])})
+                    'maxFramerate':playable_formats.conversion_rate(sources[0]),**self.converted_tracks(sources[0])}
+                if self.play_session_id:stream_query['PlaySessionId']=self.play_session_id
+                query=urlencode(stream_query)
                 self.opening_timeout=TRANSCODE_OPEN_SECONDS
                 from read_ahead import ReadAhead
                 title=sources[0].get('_dvd')
                 if shared is not None and isinstance(shared,ReadAhead) and shared.again():self.disc_reader=shared
                 elif title:
                     from dvd_image import byte_range
-                    query=urlencode({'static':'true','mediaSourceId':sources[0]['Id']})
+                    stream_query={'static':'true','mediaSourceId':sources[0]['Id']}
+                    if self.play_session_id:stream_query['PlaySessionId']=self.play_session_id
+                    query=urlencode(stream_query)
                     self.disc_reader=ReadAhead(request_url(client,f'Videos/{identity}/stream?{query}'),client.authorization,TRANSCODE_OPEN_SECONDS,user_agent(),part=byte_range(title,start_ms))
                     self.disc_reader.open()
                 else:
@@ -931,10 +988,12 @@ class LibraryStream(LiveStream):
                     self.disc_reader.open()
                 self.conversion=(client.url,identity);path='pipe:0'
             elif server_overlay:
-                query=urlencode({'static':'false','mediaSourceId':sources[0]['Id'],
+                stream_query={'static':'false','mediaSourceId':sources[0]['Id'],
                     'videoCodec':'h264','audioCodec':'aac','subtitleMethod':'Encode',
                     'subtitleStreamIndex':self.tracks.choice[1],'startTimeTicks':start_ms*10_000,
-                    'allowVideoStreamCopy':'false','videoBitRate':12_000_000})
+                    'allowVideoStreamCopy':'false','videoBitRate':12_000_000}
+                if self.play_session_id:stream_query['PlaySessionId']=self.play_session_id
+                query=urlencode(stream_query)
                 path=request_url(client,f'Videos/{identity}/stream.ts?{query}')
             seek=[]
             if start_ms>0:
@@ -991,6 +1050,7 @@ class LibraryStream(LiveStream):
                 '-progress','pipe:2','-stats_period','1']),stdin=self.disc_reader.stdout if self.disc_reader else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            self.playback_session_active = True
             self.like=None if local or disc else (sources,slow_transcode)
             if self.disc_reader:self.disc_reader.release_stdout()
             self.progress={};self.warning_counts={}

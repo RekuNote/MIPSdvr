@@ -25,7 +25,7 @@ def assemble(source,payload,key,sequence):
         for path in sorted((source/'runtime'/folder).rglob('*')):
             relative=path.relative_to(source/'runtime').as_posix()
             if path.is_file() and not path.is_symlink() and not any(part in ('__pycache__','.git','bin','obj') for part in path.parts):
-                if path.suffix in ('.py','.c','.h','.sh','.js','.tcl','.lua','.desktop','.service','.timer'):
+                if path.suffix in ('.py','.c','.h','.sh','.js','.html','.css','.svg','.tcl','.lua','.desktop','.service','.timer'):
                     source_files['project/'+relative]=path
     public_key=source/'runtime/resources/update-public-key.pem'
     if not public_key.is_file():raise ValueError('The release public verification key is missing')

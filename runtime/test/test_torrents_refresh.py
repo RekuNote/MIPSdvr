@@ -58,8 +58,8 @@ class RefreshTest(unittest.TestCase):
                     Path='/var/lib/opentivo-torrents/media/movies/Example/video.mkv')
         od = SimpleNamespace(identity_path=None, artwork=None, source=SimpleNamespace(),
             remember=lambda row: 0x20000042,
-            collection=lambda n, offers=False: dict(type='collection', title='Example'),
-            mix=lambda n, details=False: dict(type='mix', mixId=f'tivo:mx.{n}', leaf=True),
+            collection=lambda n, offers=False,**kw: dict(type='collection', title='Example'),
+            mix=lambda n, details=False,**kw: dict(type='mix', mixId=f'tivo:mx.{n}', leaf=True),
             availability=lambda n: dict(type='mixOfferSummary', available=True))
         provider = Torrents(od, lambda action, **kw: progress if action == 'progress' else finished,
                             finished_resolver=lambda row: dict(item) if visible else None)

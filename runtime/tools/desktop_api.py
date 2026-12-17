@@ -17,8 +17,10 @@ def lan(address):
     except ValueError:return False
 
 class Pairing:
-    def __init__(self,root=STATE,clock=time.time):
+    def __init__(self,root=STATE,clock=time.time,digits=6):
         self.root=private(root);self.clock=clock;self.lock=threading.RLock()
+        if digits not in (4,6):raise ValueError('Unsupported pairing code length')
+        self.digits=digits
         self.requests={};self.attempts=collections.defaultdict(list);self.until=0;self.code='';self.failures=0;self.paired=False
         self.path=self.root/'clients.json'
         try:
@@ -41,7 +43,7 @@ class Pairing:
             return dict(request_id=identity,expires_in=300)
     def arm(self):
         with self.lock:
-            self.code=f'{secrets.randbelow(1_000_000):06}';self.until=self.clock()+300;self.failures=0;self.paired=False
+            self.code=str(secrets.randbelow(10**self.digits)).zfill(self.digits);self.until=self.clock()+300;self.failures=0;self.paired=False
             return self.status()
     def status(self):
         with self.lock:
@@ -73,7 +75,7 @@ class Service:
         self.data=Path(data);self.pairing=Pairing(state);self.media=media or Media(metadata_path=Path(state)/'metadata-search-items.json')
         self.version_fn=version;self.firmware_fn=firmware
         from desktop_activity import NativeActivity
-        self.activity=activity if activity is not None else NativeActivity(self.data)
+        self.activity=activity if activity is not None else NativeActivity(self.data,media=self.media)
         from desktop_libraries import Registry
         self.pc_libraries=pc_libraries if pc_libraries is not None else Registry(Path(state)/'pc-libraries.json',ids_path=self.data/'pc-library-ids.json')
         from desktop_display import Display
@@ -86,6 +88,10 @@ class Service:
         try:machine=Path('/etc/machine-id').read_text().strip()
         except OSError:machine=str(Path(state).resolve())
         self.identity=uuid.uuid5(uuid.NAMESPACE_DNS,'opentivo:'+machine).hex
+        from opentivo_web import Portal
+        self.web=Portal(Pairing(Path(state)/'web',digits=4),self.info)
+        from discord_metadata import PublicPresence
+        self.presence=PublicPresence(self.media,self.data)
         from multiroom import Rooms
         self.rooms=Rooms(state,self.data,self.pc_libraries,self.identity,self.info)
         from desktop_recording_art import RecordingArt
@@ -163,7 +169,7 @@ class Service:
         from app_identity import dvr_name
         return dict(schema=1,id=self.identity,name=dvr_name(),version=self.version()['version'],
             api_port=PORT,pairing_required=True,platform='OpenTiVo',
-            capabilities=['recordings','native_myshows','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents','local_channels_tvlist','android_tv','android_apk_import','android_apk_install_jobs','app_management'])
+            capabilities=['recordings','native_myshows','guide','catalog','remote','remote_display','messages','updates','apps','device_actions','pc_libraries','now_playing','activity','rooms','torrents','local_channels_tvlist','android_tv','android_apk_import','android_apk_install_jobs','app_management','opentivo_web'])
     def query(self,key,action,empty):
         category=key[0]
         if category!='myshows' and hasattr(self.media,'generation'):key=(self.media.generation(),key)
@@ -198,6 +204,8 @@ class Service:
             server_version='MIPSdvr';sys_version='';protocol_version='HTTP/1.0'
             def setup(self):super().setup();self.request.settimeout(30);self.response_started=False
             def end_headers(self):
+                from opentivo_web import security_headers
+                security_headers(self)
                 super().end_headers();self.response_started=True
             def log_message(self,*args):pass
             def reply(self,status,value,head=False):
@@ -220,7 +228,12 @@ class Service:
                 host=self.headers.get('Host','').partition(':')[0].lower()
                 return (ipaddress.ip_address(self.client_address[0]).is_loopback and
                         host in ('127.0.0.1','localhost') and not self.headers.get('Origin'))
-            def access(self):return lan(self.client_address[0]) and service.pairing.authorized(self.headers.get('Authorization',''))
+            def access(self):
+                if not lan(self.client_address[0]):return False
+                if service.pairing.authorized(self.headers.get('Authorization','')):return True
+                return bool(service.web.authorization(self))
+            def authorization(self):
+                return self.headers.get('Authorization') or ('Bearer '+service.web.authorization(self))
             def pc_native_local(self):
                 host=self.headers.get('Host','').partition(':')[0].lower()
                 return (ipaddress.ip_address(self.client_address[0]).is_loopback and
@@ -228,13 +241,17 @@ class Service:
             def pc_owner(self):
                 # Only called after ordinary pairing authorization. Never
                 # expose the bearer or this storage ownership key in a DTO.
-                return hashlib.sha256(self.headers['Authorization'][7:].encode()).hexdigest()
+                return hashlib.sha256(self.authorization()[7:].encode()).hexdigest()
             def do_HEAD(self):self.get(True)
             def do_GET(self):self.get(False)
             def get(self,head=False):
                 if not lan(self.client_address[0]):return self.reply(403,{'error':'Local network access only'},head)
                 parsed=urlsplit(self.path);path=parsed.path;query=parse_qs(parsed.query)
                 try:
+                    if service.web.get(self,path,head):return
+                    if path=='/v1/web-pair/code':
+                        if not self.local():return self.reply(403,{'error':'Open Web pairing on your DVR'},head)
+                        return self.reply(200,service.web.status(),head)
                     if path=='/native/rooms':
                         if not self.local():return self.reply(403,{'error':'Local runtime action only'},head)
                         return self.reply(200,service.rooms.status(),head)
@@ -255,7 +272,7 @@ class Service:
                     if path.startswith('/v1/notification-recordings/'):
                         match=re.fullmatch(r'/v1/notification-recordings/(tivo:rc\.[1-9][0-9]{0,9})/(art|frame)',path)
                         if not match:raise KeyError('Unknown recording image')
-                        body,kind=service.recording_art.image(*match.groups(),authorization=self.headers.get('Authorization',''),port=self.server.server_port)
+                        body,kind=service.recording_art.image(*match.groups(),authorization=self.authorization(),port=self.server.server_port)
                         self.send_response(200);self.send_header('Content-Type',kind)
                         self.send_header('Cache-Control','private, no-store');self.send_header('Content-Length',str(len(body)));self.end_headers()
                         if not head:self.wfile.write(body)
@@ -289,7 +306,14 @@ class Service:
                         return self.reply(200,value,head)
                     if path=='/v1/display/stream':return service.display.serve(self,head)
                     elif path=='/v1/pc-libraries':value=service.pc_libraries.devices()
-                    elif path=='/v1/activity':value=service.activity.status()
+                    elif path=='/v1/activity':
+                        value=service.activity.status()
+                        try:
+                            key=service.presence.key(value)
+                            if key:
+                                art=service.query(('presence-art',key),lambda:service.presence.resolve(key),{})
+                                value=dict(value,watching=dict(value['watching'],**{k:v for k,v in art.items() if k in ('channel_identifier','channel_logo_url','channel_logo_text','programme_art_url','channel')}))
+                        except (OSError,ValueError,AttributeError):pass
                     elif path=='/v1/now-playing':
                         # Not cached: this follows channel and playback changes on the TiVo.
                         value=service.media.now_playing(data=service.data,activity=service.activity.status())
@@ -400,6 +424,14 @@ class Service:
                 if not lan(self.client_address[0]):return self.reply(403,{'error':'Local network access only'})
                 path=urlsplit(self.path).path
                 try:
+                    if self.headers.get('Origin') and not service.web.same_origin(self):
+                        return self.reply(403,{'error':'Cross-origin device actions are not allowed'})
+                    if service.web.post(self,path):return
+                    if path in ('/v1/web-pair/code','/v1/web-pair/cancel'):
+                        if not self.local():return self.reply(403,{'error':'Open Web pairing on your DVR'})
+                        self.body()
+                        if path.endswith('/cancel'):service.web.pairing.cancel();return self.reply(200,{'ok':True})
+                        service.web.pairing.arm();return self.reply(200,service.web.status())
                     if path=='/v1/rooms/ask':
                         # Any box on the home network may ask; only a person
                         # at this TiVo can answer.

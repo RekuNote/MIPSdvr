@@ -24,6 +24,10 @@ The appliance boots into the original television interface. You can use the buil
 
 ## What you need
 
+The development version also includes [OpenTiVo Web](docs/opentivo-web.md), a
+mobile-friendly LAN companion with four-digit pairing on the DVR screen.
+This is a source update; the existing Release 61 downloads are unchanged.
+
 | Component | Requirements |
 | --- | --- |
 | Installation PC | Windows 10 or 11, x64, to run the Media Creation Tool. Administrator access is needed when writing installation media. |

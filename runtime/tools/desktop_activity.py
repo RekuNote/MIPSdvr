@@ -153,6 +153,18 @@ if {$recReady && $inputAvailable} {
 }
 foreach row $recordRows {puts $row}
 foreach database {activityRec activityPg activityNpk} {catch {$database progress 0 {}};catch {$database close}}
+# A listener observes the original player's timeline; it never acquires or
+# controls output. One initial position event is enough for this snapshot.
+if {$watchAvailable && $watchPicture && $watchType ne {LIVE_TV} && $watchType ne {IDLE}} {
+ catch {
+  set request [list .type TvVideoOutputListenerSelect idOutput 0 vStatusType {STREAM_POSITION_INFO}]
+  set event [tvidl serialtolist [tvbus simplecall TvVideoOutputListener [tvidl listtoserial $request]]]
+  set info [actGet $event event]
+  if {[actGet $info .type] eq {TvVideoPlayInfo} && ![actBool [actGet $info fStale]]} {
+   puts "OTACT_P\t[actHex [actGet [actGet $info tPosition] nanoseconds]]\t[actHex [actGet [actGet $info tBegin] nanoseconds]]\t[actHex [actGet [actGet $info tEnd] nanoseconds]]"
+  }
+ }
+}
 puts "OTACT_DONE\t[clock seconds]\t$recordAvailable\t$recordCount"
 exit
 '''
@@ -179,10 +191,20 @@ def inactive(pending=False):
                 recording_available=False,recordings=[],pending=pending,updated_at='')
 
 
+def duration(value):
+    # tvidl formats TvBusDuration.nanoseconds as an ISO 8601 duration.
+    match=re.fullmatch(r'P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?',value)
+    if not match or not any(match.groups()):raise ValueError('Invalid native playback time')
+    days,hours,minutes,seconds=(float(x or 0) for x in match.groups())
+    result=days*86400+hours*3600+minutes*60+seconds
+    if not math.isfinite(result) or not 0<=result<=7*86400:raise ValueError('Native playback time exceeds bound')
+    return result
+
+
 def parse(output):
     if not isinstance(output,str) or len(output)>65536:
         raise ValueError('Native activity response exceeds bound')
-    watch=None;records=[];done=None
+    watch=None;records=[];done=None;position=None
     for line in output.splitlines():
         if not line.startswith('OTACT_'):continue
         fields=line.split('\t')
@@ -192,6 +214,12 @@ def parse(output):
                 raise ValueError('Invalid native output state')
             watch=dict(available=available=='1',kind=kind,picture=picture=='1',paused=paused=='1',
                        title=text_hex(title),channel=text_hex(channel,128),channel_number=clean(number,16))
+        elif fields[0]=='OTACT_P' and len(fields)==4 and position is None:
+            position={}
+            try:
+                at,begin,end=(duration(text_hex(x)) for x in fields[1:])
+                if begin<=at<=end:position=dict(position_seconds=at-begin,duration_seconds=end-begin)
+            except ValueError:pass
         elif fields[0]=='OTACT_R' and len(fields)==8 and len(records)<8:
             _,identity,state,begin,end,title,channel,number=fields
             if any(not re.fullmatch('[0-9]{1,18}',v) for v in (identity,state,begin,end)):
@@ -210,7 +238,71 @@ def parse(output):
         raise ValueError('Inconsistent native recording count')
     if any(row['state']!=3 for row in records):
         raise ValueError('Non-active native recording returned')
+    if position and watch['kind']!='LIVE_TV':watch.update(position)
     return dict(watching=watch,recording_available=available,recordings=records if available else[],native_now=now)
+
+
+def vod_position(data,wall,paused=False):
+    """Return only the current account/item/decoder owner's presented position."""
+    try:
+        from vod_resume import _folder,_read,_valid_proof,_current,_path,STATE
+        _,folder=_folder(data);proof=_read(folder/STATE)
+        if not _valid_proof(proof) or not _current(data,proof):return None
+        value=_read(_path(data,proof['account'],proof['id']));sample=value.get('sample') or {}
+        claim={'session':proof['session'],'owner':proof['owner']}
+        if value.get('claim')!=claim or any(sample.get(k)!=v for k,v in claim.items()):return None
+        if value.get('account')!=proof['account'] or value.get('id')!=proof['id']:return None
+        milliseconds=sample.get('position_ms');updated=sample.get('updated_ns')
+        if type(milliseconds) is not int or not 0<=milliseconds<=proof['duration_ms']:return None
+        if sample.get('duration_ms')!=proof['duration_ms'] or type(updated) is not int:return None
+        age=wall-updated/1_000_000_000
+        if age<-.5 or not paused and age>6:return None
+        return milliseconds/1000
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,OverflowError):return None
+
+
+def current_vod(data):
+    """The accepted IP stream's identity, never a highlighted library item."""
+    try:
+        from vod_resume import _folder,_read,_valid_proof,_current,STATE
+        _,folder=_folder(data);proof=_read(folder/STATE)
+        return proof if _valid_proof(proof) and _current(data,proof) else None
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):return None
+
+
+def vod_metadata(media,proof):
+    from vod_resume import account
+    source=media.source()
+    owners=getattr(source,'sources',[(getattr(source,'provider_section','jellyfin'),source)])
+    matches=[owner for _,owner in owners if account(getattr(owner,'client',None))==proof['account']]
+    if len(matches)!=1:return None
+    item=matches[0].item(proof['id'])
+    if (uuid.UUID(item['Id']).hex!=proof['id'] or item.get('Type') not in ('Movie','Episode','Video')
+            or item.get('CanPlay') is False or item.get('PlayAccess') in ('None','Denied')
+            or any(item.get(k) for k in ('IsMissing','IsVirtualItem','IsPlaceHolder'))):return None
+    result={'title':clean(item.get('SeriesName') or item.get('Name')),
+            'episode_title':clean(item.get('Name')) if item.get('Type')=='Episode' else ''}
+    for source_key,target in [('ParentIndexNumber','season'),('IndexNumber','episode_number')]:
+        value=item.get(source_key)
+        if type(value) is int and 0<=value<=10000:result[target]=value
+    return result
+
+
+def live_start(data,session,now,wall):
+    # The accepted playback marker is written by the DVR, independently of
+    # Desktop. Opening/reconnecting Desktop must not restart an existing timer.
+    try:
+        path=Path(data)/'jellyfin/current-media.json'
+        try:value=json_file(path)
+        except (OSError,ValueError):value={}
+        if value.get('session')!=session or value.get('kind')!='live':
+            path=Path(data)/'linuxfs/sessions'/session/'run/opente3-live-channel'
+            fields=path.read_text().split()
+            if len(fields)!=3 or not fields[0].isdigit() or not fields[1].isdigit() or not re.fullmatch('[0-9a-f]{32}',fields[2]):return now
+        age=wall-path.stat().st_mtime
+        if math.isfinite(age) and 0<=age<=365*86400:return now-age
+    except (OSError,ValueError,TypeError):pass
+    return now
 
 
 def json_file(path, maximum=262144):
@@ -269,15 +361,31 @@ class NativeReader:
 
 
 class NativeActivity:
-    def __init__(self,data,reader=None,clock=time.monotonic,wall=time.time):
+    def __init__(self,data,reader=None,clock=time.monotonic,wall=time.time,media=None):
         self.data=Path(data);self.reader=reader or NativeReader(self.data);self.clock=clock;self.wall=wall
         self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='Native DVR activity')
         self.lock=threading.Lock();self.future=None;self.identity=None;self.value=None;self.at=0
         self.last_attempt=float('-inf')
+        self.live_started=None;self.live_session=None
         self.interested_until=0;self.wake=threading.Event();self.stopped=threading.Event();self.refresher=None
+        self.media=media;self.vod_cache=None
 
     def _read(self,identity):
-        return identity,self.reader(identity),self.clock()
+        value=self.reader(identity);native=value['watching']
+        if (self.media is not None and native.get('available') and native.get('picture')
+                and native.get('kind') in ('URL_STREAM','VOD_STREAM','IP_STREAM')):
+            proof=current_vod(self.data)
+            if proof:
+                key=tuple(proof[k] for k in ('session','account','id','owner'))
+                try:
+                    now=self.clock();generation=self.media.generation()
+                    cached=self.vod_cache
+                    if not cached or cached[:2]!=(key,generation) or now-cached[2]>5:
+                        metadata=vod_metadata(self.media,proof)
+                        cached=self.vod_cache=(key,generation,now,metadata)
+                    if cached[3]:value['vod']={'proof':key,**cached[3]}
+                except (OSError,ValueError,KeyError,TypeError,AttributeError):pass
+        return identity,value,self.clock()
 
     def _advance(self,current,now):
         if current!=self.identity:
@@ -322,12 +430,31 @@ class NativeActivity:
             for app in ('youtube','netflix'):
                 if (self.data/app/'control/active').exists():fresh=False
             native=value['watching'];title=clean(native.get('title'))
+            vod=value.get('vod') or {};proof=current_vod(self.data)
+            position=vod_position(self.data,self.wall(),bool(pause or native.get('paused')))
+            if (proof and vod.get('proof')==tuple(proof[k] for k in ('session','account','id','owner'))
+                    and native.get('kind') in ('URL_STREAM','VOD_STREAM','IP_STREAM') and position is not None):
+                title=clean(vod.get('title')) or title
+            else:vod={}
             known=native.get('available') is True
             active=known and native.get('picture') is True and native.get('kind') in ('LIVE_TV','RECORDING','URL_STREAM','VOD_STREAM','IP_STREAM') and bool(title) and fresh
             watching=dict(available=known and (bool(title) or native.get('kind')=='IDLE'),active=bool(active),
                           title=title if active else '',paused=bool(active and (pause or native.get('paused'))))
             if active:
                 watching.update(kind=native['kind'],channel=clean(native.get('channel'),128),channel_number=clean(native.get('channel_number'),16))
+                watching.update({k:vod[k] for k in ('episode_title','season','episode_number') if k in vod})
+            # Channel/programme changes keep the live viewing session's clock.
+            # A new runtime or another playback kind starts a fresh session.
+            if active and native['kind']=='LIVE_TV':
+                if self.live_started is None or self.live_session!=current:
+                    self.live_started=live_start(self.data,current,now,self.wall());self.live_session=current
+                watching['elapsed_seconds']=max(0,now-self.live_started)
+            elif known and (native.get('kind')!='LIVE_TV' or not native.get('picture') or
+                            any((self.data/app/'control/active').exists() for app in ('youtube','netflix'))):
+                self.live_started=None;self.live_session=None
+            if active and native['kind']!='LIVE_TV':
+                if position is None and native['kind']=='RECORDING':position=native.get('position_seconds')
+                if position is not None:watching['position_seconds']=position
             rows=[]
             for row in value['recordings']:
                 if row['state']==3:

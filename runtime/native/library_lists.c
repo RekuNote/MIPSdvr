@@ -323,9 +323,9 @@ static void wifi_creator(void *out,void *creator,void *data){
     real_wifi_creator(out,creator,data);
     if(list.mode!=2 || !list.screen || ((void**)creator)[5]!=list.screen || !data)return;
     void *button=*(void**)out,*def=((void**)data)[16];if(!button || !def)return;
-    Word escaped[2]={0};
-    ((void(*)(void*,const void*))lsym("_ZN10SiTvmlArea10EscapeTextERK9TmkString"))(escaped,(char*)def+16);
-    ((void(*)(void*,const void*))lsym("_ZN21TvAtlasMenuLineButton13SetButtonTextERK9TmkString"))(button,escaped);string_done(escaped);
+    /* SetButtonText forwards to SiTextComponent::SetText (0x2420b18), a
+     * literal text component. TVML escaping here displays &amp; verbatim. */
+    ((void(*)(void*,const void*))lsym("_ZN21TvAtlasMenuLineButton13SetButtonTextERK9TmkString"))(button,(char*)def+16);
     ((void(*)(void*,unsigned char))lsym("_ZN15TvAtlasMenuLine20SetFleetingCheckmarkEb"))(button,0);
 }
 static int query_open(void *self,Word type,Word route,void *spec,void *focus,void *label){

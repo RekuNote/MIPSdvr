@@ -19,6 +19,26 @@ static class DiscordPresenceTests
   Check(simultaneous.Details=="Watching: EastEnders"&&simultaneous.State=="Recording: News, Film","watching and simultaneous recording titles occupy separate presence lines");
   var recording=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":false},\"recordings\":[{\"active\":true,\"title\":\"News\"}]}"))!;Check(recording.Details=="Recording: News","recording-only activity contains the actual recording title");
   Check(DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"paused\":true,\"title\":\"Film\"}}"))!.Details=="Paused: Film","paused playback is not described as advancing playback");
+  var now=DateTimeOffset.FromUnixTimeSeconds(1800000000);
+  var episodeActivity=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"title\":\"Jane the Virgin\",\"kind\":\"IP_STREAM\",\"season\":1,\"episode_number\":1,\"position_seconds\":1014},\"recordings\":[{\"active\":true,\"title\":\"The Amazing World of Gumball\"}]}"),now)!;
+  Check(episodeActivity.Details=="Watching: Jane the Virgin · S1 E1"&&episodeActivity.State=="Recording: The Amazing World of Gumball"&&episodeActivity.StartTimestamp==1799998986,"IP episodes show series, season, episode, measured position and simultaneous recording");
+  static JsonElement Timed(string kind,double position,bool paused=false)=>JsonDocument.Parse(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",kind,paused,position_seconds=position,elapsed_seconds=position}})).RootElement.Clone();
+  var live=DiscordActivity.From(Timed("LIVE_TV",300),now)!;Check(live.StartTimestamp==1799999700,"live timer represents five minutes of viewing rather than programme duration");
+  foreach(var kind in new[]{"RECORDING","VOD_STREAM","URL_STREAM","IP_STREAM"})
+   Check(DiscordActivity.From(Timed(kind,1924),now)!.StartTimestamp==1799998076,kind+" timer starts at the current 32:04 playback position");
+  Check(DiscordActivity.From(Timed("VOD_STREAM",2400),now)!.StartTimestamp==1799997600,"seeking resynchronizes Discord's elapsed position");
+  var pausedMovie=DiscordActivity.From(Timed("VOD_STREAM",1924,true),now)!;
+  Check(pausedMovie.StartTimestamp==null&&pausedMovie.State=="Paused at 32:04","pausing freezes the displayed position instead of leaving Discord's clock running");
+  Check(DiscordActivity.From(Timed("VOD_STREAM",-5),now)!.StartTimestamp==null,"negative playback positions never create Discord timestamps");
+  Check(live.EquivalentTo(live with{StartTimestamp=live.StartTimestamp+1})&&!live.EquivalentTo(live with{StartTimestamp=live.StartTimestamp+60}),"polling jitter is ignored while real seeks update presence");
+  string logo="https://reximemo.net/channellogos/logos/"+new string('a',64)+".png";
+  var artwork=DiscordActivity.From(Json(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",kind="LIVE_TV",channel_identifier="BBCOne.uk@SD",channel="BBC One",channel_logo_url=logo,programme_art_url="https://image.tmdb.org/t/p/w500/fixture.jpg"}})),now)!;
+  Check(artwork.LargeImage=="https://image.tmdb.org/t/p/w500/fixture.jpg"&&artwork.SmallImage==logo,"programme artwork and exact-identifier channel logo occupy the large and small Discord images");
+  var logoOnly=DiscordActivity.From(Json(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",kind="LIVE_TV",channel_identifier="BBCOne.uk@SD",channel="BBC One",channel_logo_url=logo}})),now)!;
+  var logoPayload=JsonSerializer.SerializeToElement(logoOnly.Payload());
+  Check(logoOnly.LargeImage==""&&logoOnly.SmallImage==logo&&J.S(J.P(logoPayload,"assets"),"small_image")==logo,"a channel logo stays a small image when provider artwork is unavailable");
+  var unsafeArtwork=DiscordActivity.From(Json(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",channel_identifier="BBCOne.uk",channel_logo_url="https://reximemo.net/channellogos/../private.png?token=secret",programme_art_url="https://private.invalid/image?api_key=secret"}})),now)!;
+  Check(unsafeArtwork.LargeImage.Length==0&&unsafeArtwork.SmallImage.Length==0,"private URLs and non-manifest logo paths never reach Discord");
   Check(DiscordActivity.Clean("https://server.invalid/stream?api_key=private")=="Programme"&&DiscordActivity.Clean("Bearer private")=="Programme","presence suppresses URL and credential-shaped title strings");
   Check(DiscordActivity.Clean(new string('x',500)).Length==108&&Encoding.UTF8.GetByteCount(DiscordActivity.Clean(string.Concat(Enumerable.Repeat("😀",100))))<=108&&!DiscordActivity.Clean("A\r\nB").Contains('\n'),"presence text is bounded including Unicode and stripped of control characters");
   await using(var server=new FakeDiscord())
@@ -28,6 +48,8 @@ static class DiscordPresenceTests
    Check(server.PongSeen,"Discord PING receives a matching PONG while commands are pending");
    var payload=server.Activities.Single();Check(J.D(payload,"type")==3&&J.S(payload,"details")==simultaneous.Details&&J.S(payload,"state")==simultaneous.State,"SET_ACTIVITY uses Watching and the actual composed title lines");
    Check(J.P(payload,"assets").ValueKind==JsonValueKind.Undefined&&J.P(payload,"timestamps").ValueKind==JsonValueKind.Undefined,"text-only presence has no uploaded artwork or invented elapsed time");
+   await session.Set(live,CancellationToken.None);Check(J.D(J.P(server.Activities.Last(),"timestamps"),"start")==1799999700&&J.P(J.P(server.Activities.Last(),"timestamps"),"end").ValueKind==JsonValueKind.Undefined,"RPC sends a count-up start timestamp without a remaining-time end");
+   await session.Set(artwork,CancellationToken.None);var assets=J.P(server.Activities.Last(),"assets");Check(J.S(assets,"small_image")==logo&&J.S(assets,"large_text")=="Film"&&J.S(assets,"small_text")=="BBC One","RPC includes both public image URLs and their correct hover labels");
    await session.Set(null,CancellationToken.None);Check(server.Activities.Last().ValueKind==JsonValueKind.Null,"clear sends an explicit null activity");
    await server.Close();await session.Completion.WaitAsync(TimeSpan.FromSeconds(2));Check(session.Completion.IsCompleted,"Discord close/logout ends the local session cleanly");
   }

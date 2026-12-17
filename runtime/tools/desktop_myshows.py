@@ -125,6 +125,7 @@ class MyShows:
             self.rows[identity]=dict(native=native,deleted=deleted,row=dict(row));self.rows.move_to_end(identity)
             while len(self.rows)>8192:self.rows.popitem(last=False)
         return identity
+
     def page(self,offset=0,limit=MAXIMUM,parent=None):
         if type(offset) is not int or not 0<=offset<=4096 or type(limit) is not int or not 1<=limit<=100:raise ValueError('Invalid My Shows page')
         deleted=False;native_parent=None
@@ -153,11 +154,17 @@ class MyShows:
             if not isinstance(example,dict):example={}
             detail=example.get('recordingForChildRecordingId') or original.get('recordingForRecordingId') or {}
             if not isinstance(detail,dict):detail={}
-            item.update(id=item.get('id') or identity,title=text(original.get('title') or detail.get('title') or 'Untitled',300),
-                episode=text(original.get('episodeTitle') or detail.get('subtitle'),300),description=text(original.get('description') or detail.get('description')),
+            # The episode guide carries a series title and an episodeTitle;
+            # provider media holds its synopsis and duration. Keep both instead
+            # of replacing the provider metadata with empty native fields.
+            episode_title=(source.get('Name') if isinstance(source,dict) and source.get('Type')=='Episode' else None) or original.get('episodeTitle') or detail.get('subtitle') or ''
+            display_title=(episode_title if parent and not folder else '') or original.get('title') or detail.get('title') or item.get('title') or 'Untitled'
+            display_description=(source.get('Overview') if isinstance(source,dict) else None) or original.get('description') or detail.get('description')
+            item.update(id=item.get('id') or identity,title=text(display_title,300),
+                episode=text(episode_title,300),description=text(display_description),
                 type='Folder' if folder else 'Bookmark' if native.startswith('tivo:ctl.') else 'Recording' if native.startswith('tivo:rc.') else 'MyShowsItem',
                 item_kind='folder' if folder else 'bookmark' if native.startswith('tivo:ctl.') else 'recording' if native.startswith('tivo:rc.') else 'item',
-                recorded_at=original.get('startTime') or detail.get('startTime') or '',duration_seconds=original.get('duration') or detail.get('duration') or 0,
+                recorded_at=original.get('startTime') or detail.get('startTime') or item.get('recorded_at') or '',duration_seconds=original.get('duration') or detail.get('duration') or item.get('duration_seconds') or 0,
                 children_url='/v1/myshows?parent='+identity if folder else '',deleted=deleted,
                 status='Recently deleted' if deleted else 'Bookmark' if native.startswith('tivo:ctl.') else '')
             if not item.get('file_name'):item['file_name']=re.sub(r'[^\w .()-]','_',item['title'])[:100]+'.ts'

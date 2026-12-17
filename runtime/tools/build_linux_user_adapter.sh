@@ -4,7 +4,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 data=${OPENTE3_TRANSLATION_DATA:-/var/lib/opente3}
-output="$data/adapters/libopente3-linux-user-rebuilt.so"
+output=${1:-"$data/adapters/libopente3-linux-user-rebuilt.so"}
 cd "$root"
 mips-linux-gnu-gcc -D_TIME_BITS=32 -D_FILE_OFFSET_BITS=32 \
  -mips32 -mabi=32 -mfp32 -O2 -Wall -Wextra -fPIC -fno-stack-protector \

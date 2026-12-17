@@ -420,7 +420,9 @@ class Torrents:
     def finished_preview(self, n, row, item):
         # Keep local library identity/playback/bookmarks intact. Only this
         # private mapping's collection note gains its measured file details.
-        result = dict(self.on_demand.collection(n, offers=False))
+        # Browse needs metadata, not an episode's playable transport. Preparing
+        # offers for every finished title can time out the whole native list.
+        result = dict(self.on_demand.collection(n, offers=False, preview_offers=False))
         seconds = max(0, int(item.get('RunTimeTicks') or 0)) // 10_000_000
         length = self.preview_length((seconds + 59) // 60 if seconds else row.get('minutes'))
         size = max(0, int(row.get('size') or 0))
@@ -619,7 +621,7 @@ class Torrents:
                 if item:
                     n = self.on_demand.remember(item)
                     preview = self.finished_preview(n, row, item)
-                    mix = dict(self.on_demand.mix(n, details=False), collectionForCollectionId=preview,
+                    mix = dict(self.on_demand.mix(n, details=False, preview_offers=False), collectionForCollectionId=preview,
                                description=preview['description'])
                     rows.append(mix)
                     notes[mix['mixId']] = dict(collectionForCollectionId=preview,

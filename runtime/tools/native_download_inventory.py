@@ -196,6 +196,7 @@ class NativeDownloads:
         self.refresh_budget=REFRESH_BUDGET
         self.refresh_cooldown=REFRESH_COOLDOWN
         self._state=STATE_NONE
+        self.revision=0
         self._running=False;self._started=0.0;self._stuck_logged=False
         self._finished=None;self._slow=False
         self._deferred=frozenset();self._torrent_rows=()
@@ -241,6 +242,8 @@ class NativeDownloads:
     def _publish(self,snapshot,bookmarks,counts,state):
         with self._state_lock:
             if state<self._state:return False
+            if (snapshot,bookmarks,counts,state)!=(self.snapshot,self.bookmarks,self.bookmark_counts,self._state):
+                self.revision+=1
             self.snapshot=snapshot;self.bookmarks=bookmarks;self.bookmark_counts=counts
             self._state=state
             return True

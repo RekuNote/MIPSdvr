@@ -17,19 +17,70 @@ public sealed class DiscordSharingSettings
 }
 public sealed record DiscordActivity(string Details,string State)
 {
+ public long? StartTimestamp{get;init;}
+ public string LargeImage{get;init;}="";
+ public string LargeText{get;init;}="";
+ public string SmallImage{get;init;}="";
+ public string SmallText{get;init;}="";
+ public object Payload()
+ {
+  var value=new Dictionary<string,object>{["type"]=3,["details"]=Details,["state"]=State,["instance"]=false};
+  if(StartTimestamp is long start)value["timestamps"]=new{start};
+  if(LargeImage.Length>0||SmallImage.Length>0)
+  {
+   var assets=new Dictionary<string,string>();
+   if(LargeImage.Length>0){assets["large_image"]=LargeImage;assets["large_text"]=LargeText;}
+   if(SmallImage.Length>0){assets["small_image"]=SmallImage;assets["small_text"]=SmallText;}
+   value["assets"]=assets;
+  }
+  return value;
+ }
+ public bool EquivalentTo(DiscordActivity? other)=>other!=null&&Details==other.Details&&State==other.State&&LargeImage==other.LargeImage&&LargeText==other.LargeText&&SmallImage==other.SmallImage&&SmallText==other.SmallText&&
+  (StartTimestamp==other.StartTimestamp||StartTimestamp is long first&&other.StartTimestamp is long second&&Math.Abs(first-second)<=2);
+ static string PublicImage(string value,bool channel=false)
+ {
+  if(value.Length>2048||!Uri.TryCreate(value,UriKind.Absolute,out var uri)||uri.Scheme!="https"||uri.Port!=443||uri.UserInfo.Length>0||uri.Query.Length>0||uri.Fragment.Length>0)return "";
+  if(channel)return uri.Host=="reximemo.net"&&Regex.IsMatch(uri.AbsolutePath,"^/channellogos/logos/[0-9a-f]{64}\\.png$",RegexOptions.CultureInvariant)?value:"";
+  return new[]{"image.tmdb.org","artworks.thetvdb.com","www.thetvdb.com","thetvdb.com","images.thetvdb.com"}.Contains(uri.Host,StringComparer.OrdinalIgnoreCase)?value:"";
+ }
  public static string Clean(string value,int maximum=108)
  {
   if(value.Contains("://",StringComparison.Ordinal)||value.Contains("Bearer ",StringComparison.OrdinalIgnoreCase)||value.Contains("api_key=",StringComparison.OrdinalIgnoreCase)||value.Contains("access_token",StringComparison.OrdinalIgnoreCase))return "Programme";
   var text=Regex.Replace(new string(value.Where(ch=>!char.IsControl(ch)).ToArray()),"\\s+"," ").Trim();
   var output=new StringBuilder();int bytes=0;foreach(var rune in text.EnumerateRunes()){if(bytes+rune.Utf8SequenceLength>maximum)break;bytes+=rune.Utf8SequenceLength;output.Append(rune.ToString());}return output.ToString();
  }
- public static DiscordActivity? From(JsonElement status)
+ public static DiscordActivity? From(JsonElement status,DateTimeOffset? observed=null)
  {
   if(J.D(status,"schema")!=1)return null;var watching=J.P(status,"watching");
   string title=J.P(watching,"active").ValueKind==JsonValueKind.True?Clean(J.S(watching,"title")):"";
   var recordings=J.Items(status,"recordings").Where(item=>J.P(item,"active").ValueKind==JsonValueKind.True).Select(item=>Clean(J.S(item,"title"))).Where(name=>name.Length>0).Distinct(StringComparer.Ordinal).ToArray();
   string recording=recordings.Length==0?"":Clean(string.Join(", ",recordings.Take(2))+(recordings.Length>2?$" (+{recordings.Length-2})":""),112);
-  if(title.Length>0)return new((J.P(watching,"paused").ValueKind==JsonValueKind.True?"Paused: ":"Watching: ")+title,recording.Length>0?"Recording: "+recording:"On OpenTiVo");
+  if(title.Length>0)
+  {
+   bool paused=J.P(watching,"paused").ValueKind==JsonValueKind.True;
+   bool live=J.S(watching,"kind")=="LIVE_TV";
+   var field=J.P(watching,live?"elapsed_seconds":"position_seconds");
+   double? seconds=field.ValueKind==JsonValueKind.Number&&field.TryGetDouble(out var number)&&double.IsFinite(number)&&number>=0&&number<=365*86400?number:null;
+   string state=recording.Length>0?"Recording: "+recording:"On OpenTiVo";
+   // Discord cannot freeze an elapsed timestamp. Paused media shows its exact
+   // sampled position as text and resumes the animated clock only on Play.
+   if(paused&&seconds is double at)
+   {
+    var span=TimeSpan.FromSeconds(at);string position=span.TotalHours>=1?$"{(int)span.TotalHours}:{span.Minutes:00}:{span.Seconds:00}":$"{(int)span.TotalMinutes}:{span.Seconds:00}";
+    state=Clean("Paused at "+position+(recording.Length>0?" · Recording: "+recording:""),120);
+   }
+   long? start=!paused&&seconds is double elapsed?(observed??DateTimeOffset.UtcNow).ToUnixTimeSeconds()-(long)elapsed:null;
+   string logo=J.S(watching,"channel_identifier").Length>0?PublicImage(J.S(watching,"channel_logo_url"),true):"";
+   string artwork=PublicImage(J.S(watching,"programme_art_url"));
+   string episode="";
+   if(J.P(watching,"episode_number").ValueKind==JsonValueKind.Number&&J.P(watching,"episode_number").TryGetInt32(out int ep)&&ep>=0&&ep<=10000)
+   {
+    episode=J.P(watching,"season").ValueKind==JsonValueKind.Number&&J.P(watching,"season").TryGetInt32(out int season)&&season>=0&&season<=10000?$" · S{season} E{ep}":$" · Episode {ep}";
+   }
+   return new(Clean((paused?"Paused: ":"Watching: ")+title+episode,120),state){StartTimestamp=start>0?start:null,
+    LargeImage=artwork,LargeText=title,
+    SmallImage=logo,SmallText=Clean(J.S(watching,"channel_logo_text").Length>0?J.S(watching,"channel_logo_text"):J.S(watching,"channel"))};
+  }
   return recording.Length>0?new("Recording: "+recording,recordings.Length==1?"Recording on OpenTiVo":$"{recordings.Length} programmes recording"):null;
  }
 }
@@ -58,7 +109,7 @@ public sealed class DiscordRpcSession : IAsyncDisposable
  public async Task Set(DiscordActivity? activity,CancellationToken token)
  {
   string nonce=Guid.NewGuid().ToString("N");var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);replies[nonce]=completion;
-  try{await Write(1,JsonSerializer.SerializeToUtf8Bytes(new{cmd="SET_ACTIVITY",args=new{pid=Environment.ProcessId,activity=activity==null?null:new{type=3,details=activity.Details,state=activity.State,instance=false}},nonce}),token);await completion.Task.WaitAsync(TimeSpan.FromSeconds(3),token);}finally{replies.TryRemove(nonce,out _);}
+  try{await Write(1,JsonSerializer.SerializeToUtf8Bytes(new{cmd="SET_ACTIVITY",args=new{pid=Environment.ProcessId,activity=activity?.Payload()},nonce}),token);await completion.Task.WaitAsync(TimeSpan.FromSeconds(3),token);}finally{replies.TryRemove(nonce,out _);}
  }
  async Task Write(int opcode,byte[] body,CancellationToken token)
  {
@@ -105,7 +156,7 @@ public sealed class DiscordPresenceRunner
      try
      {
       if(session==null){session=await connect(token);sent=null;last=DateTimeOffset.MinValue;}
-      if(activity!=sent&&DateTimeOffset.UtcNow-last>=minimumUpdate){await session.Set(activity,token);sent=activity;last=DateTimeOffset.UtcNow;}
+      if(!activity.EquivalentTo(sent)&&DateTimeOffset.UtcNow-last>=minimumUpdate){await session.Set(activity,token);sent=activity;last=DateTimeOffset.UtcNow;}
      }
      catch(Exception error)when(error is IOException or TimeoutException or InvalidDataException){report?.Invoke("retry-"+error.GetType().Name);if(session!=null){await session.DisposeAsync();session=null;}sent=null;await Task.Delay(reconnect,token);}
     }

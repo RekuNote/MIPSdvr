@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#411e32">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>OpenTiVo Web</title>
+  <link rel="icon" href="/web/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/web/style.css">
+  <script src="/web/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <button id="menu" class="icon-button" aria-label="Show navigation" aria-expanded="false">☰</button>
+    <a href="#home" class="brand"><img src="/web/icon.svg" alt="" width="34" height="34">OpenTiVo <span>Web</span></a>
+    <span id="device-name" class="device-name"></span>
+    <span id="connection" role="status">Connecting…</span>
+  </header>
+  <div class="shell">
+    <nav id="navigation" aria-label="Main navigation" hidden></nav>
+    <main id="content" tabindex="-1" aria-live="polite"><p class="loading">Connecting to your DVR…</p></main>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div><button id="close-dialog" class="secondary">Close</button></dialog>
+</body>
+</html>

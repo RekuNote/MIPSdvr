@@ -14,7 +14,6 @@ Items (each a firmware FSM event handled by native/settings_autoboot.c):
   Reboot to Linux Desktop             one boot, saved autoboot unchanged
 """
 import json
-from html import escape
 from pathlib import Path
 
 from parse_brf import MAGIC, Reader, parse
@@ -91,9 +90,9 @@ def build(original, items, title='OpenTiVo'):
     for (event_index, label_index), (event, label) in zip(ITEMS, items):
         out[event_index] = record(248, bytes([0x01, 0x00, 0x40]) + string(event))
         contract, type_id, payload = _fields(chunks[label_index])
-        # Only the generated menu-button label is TVML text. Keep event names
-        # and the screen's ordinary native title string unchanged.
-        out[label_index] = record(type_id, payload[:9] + string(escape(label,quote=False)) + payload[-1:], contract)
+        # BRF menu labels are literal native strings, not TVML markup.
+        # Escaping here makes SiTextComponent display entities verbatim.
+        out[label_index] = record(type_id, payload[:9] + string(label) + payload[-1:], contract)
         labels.append(label_index)
     inserted = []
     for n, (event, label) in enumerate(items[len(ITEMS):]):
@@ -101,7 +100,7 @@ def build(original, items, title='OpenTiVo'):
         inserted += [record(248, bytes([0x01, 0x00, 0x40]) + string(event)),
                      record(75, bytes([0x01, 0x00, 0x04]) + natural(event_id)),
                      record(198, bytes([0x07, 0x05, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00, 0x60]) +
-                            string(escape(label,quote=False)) + natural(event_id + 1))]
+                            string(label) + natural(event_id + 1))]
         labels.append(event_id + 2)
     tail = []
     for index in range(INSERT_AT, len(chunks)):
@@ -151,7 +150,7 @@ def items():
     try:local_installed=bool(local_status().get('installed'))
     except (OSError,ValueError,RuntimeError):local_installed=False
     result.append((EVENTS['local'],'Local Channels' if local_installed else 'Install support for Local Channels'))
-    result.append((EVENTS['desktop_pair'],'Connect OpenTiVo Desktop'))
+    result.append((EVENTS['desktop_pair'],'Connect Desktop or OpenTiVo Web'))
     result.append((EVENTS['torrents'],'Torrents'))
     if len(servers) > 1:
         result.append((EVENTS['livetv'], 'Live TV From: ' + live))

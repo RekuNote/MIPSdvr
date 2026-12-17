@@ -11,8 +11,8 @@ public partial class MainWindow
  {
   if(ManagePanel.Content is not StackPanel container)return;
   var panel=new StackPanel();panel.Children.Add(new TextBlock{Text="Discord activity",FontSize=18,FontWeight=FontWeights.SemiBold});
-  panel.Children.Add(new TextBlock{Text="Friends can see the programme actually playing and any programmes currently recording on your paired DVR. No artwork, server addresses or account tokens are shared. Discord must be running on this PC.",TextWrapping=TextWrapping.Wrap,Foreground=(Brush)FindResource("MutedBrush"),Margin=new(0,8,0,10)});
-  var sharing=new CheckBox{Content="Share watching and recording titles with Discord",IsChecked=settings.Discord.Enabled};panel.Children.Add(sharing);
+  panel.Children.Add(new TextBlock{Text="Friends can see what your DVR is playing or recording, its playback timer, public programme artwork and an exactly matched channel logo. Private server addresses and account tokens stay on your DVR. Discord must be running on this PC.",TextWrapping=TextWrapping.Wrap,Foreground=(Brush)FindResource("MutedBrush"),Margin=new(0,8,0,10)});
+  var sharing=new CheckBox{Content="Share watching and recording activity with Discord",IsChecked=settings.Discord.Enabled};panel.Children.Add(sharing);
   panel.Children.Add(new TextBlock{Text="Discord application ID (advanced)",Foreground=(Brush)FindResource("MutedBrush"),Margin=new(0,8,0,5)});
   var identifier=new TextBox{Text=settings.Discord.ApplicationId,MaxLength=20,MinWidth=240,HorizontalAlignment=HorizontalAlignment.Left};panel.Children.Add(identifier);
   var save=new Button{Content="Save Discord settings",HorizontalAlignment=HorizontalAlignment.Left,Margin=new(0,12,0,0)};panel.Children.Add(save);

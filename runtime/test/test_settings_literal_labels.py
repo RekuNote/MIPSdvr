@@ -1,5 +1,4 @@
-"""Generated Settings button labels are literal TVML text, exactly once."""
-import html
+"""SD Settings labels reach SiTextComponent as literal text, without entities."""
 import os
 from pathlib import Path
 import sys
@@ -45,14 +44,13 @@ def labels(blob,count):
 
 
 class SettingsLabels(unittest.TestCase):
-    def test_reused_and_inserted_button_slots_escape_literal_ampersands_and_markup(self):
+    def test_reused_and_inserted_button_slots_preserve_literal_text(self):
         raw=['Restart & Refresh Channels','<Local> & Remote','A &amp; B','"Music" & Movies > TV']
         original=original_fixture()
         built=opente3_menu.build(original,[('custom:event'+str(n),label) for n,label in enumerate(raw)],'Title & Devices <plain>')
         encoded=labels(built,4)
-        self.assertEqual(encoded,['Restart &amp; Refresh Channels','&lt;Local&gt; &amp; Remote','A &amp;amp; B','"Music" &amp; Movies &gt; TV'])
-        self.assertEqual([html.unescape(value) for value in encoded],raw)
-        # Titles are not the menu-button TVML boundary.
+        self.assertEqual(encoded,raw)
+        # Titles use the same literal string representation.
         self.assertIn(b'Title & Devices <plain>',built)
         self.assertNotIn(b'Title &amp; Devices',built)
         for n in range(4):self.assertIn(('custom:event'+str(n)).encode(),built)
@@ -67,7 +65,7 @@ class SettingsLabels(unittest.TestCase):
         original=(Path(os.environ['OPENTE3_TEST_FIRMWARE'])/opente3_menu.MENU).read_bytes()
         built=opente3_menu.build(original,[('event:a','Restart & Refresh Channels'),('event:b','<Local> & Remote'),
                                           ('event:c','A &amp; B'),('event:d','Extra & Devices')],'Settings & Devices')
-        self.assertEqual(labels(built,4),['Restart &amp; Refresh Channels','&lt;Local&gt; &amp; Remote','A &amp;amp; B','Extra &amp; Devices'])
+        self.assertEqual(labels(built,4),['Restart & Refresh Channels','<Local> & Remote','A &amp; B','Extra & Devices'])
 
 
 if __name__=='__main__':unittest.main()

@@ -10,8 +10,8 @@ from urllib.request import Request,urlopen
 from jellyfin_server_menu import ServerMenu,current_top
 
 
-def desktop_pair(method='GET',action='code'):
-    request=Request('http://127.0.0.1:11440/v1/pair/'+action,
+def desktop_pair(method='GET',action='code',web=False):
+    request=Request('http://127.0.0.1:11440/v1/'+('web-pair' if web else 'pair')+'/'+action,
                     data=b'{}' if method=='POST' else None,method=method,
                     headers={'Content-Type':'application/json'})
     with urlopen(request,timeout=2) as response:return json.load(response)
@@ -22,6 +22,7 @@ class ApplianceMenu(ServerMenu):
         super().__init__(data,firmware,restart)
         self.page=None;self.status_value=None;self.status_job=False;self.status_checked=0
         self.pair_value=None;self.pair_job=False;self.pair_checked=0;self.pair_problem=False
+        self.pair_web=False
         self.entry_generation=0;self.local_problem=''
         self.connection_rows=[];self.connection_busy=False;self.connection_generation=0
 
@@ -124,20 +125,21 @@ class ApplianceMenu(ServerMenu):
                 with self.lock:self.status_job=False;self.status_checked=0;self.poll_local()
         threading.Thread(target=work,daemon=True,name='Install local channel support').start()
 
-    def pairing(self,new=True):
+    def pairing(self,new=True,web=None):
+        if web is not None:self.pair_web=web;self.pair_value=None
         self.preview_heading(True,'Pairing');self.native_mode='wifi';self.page='pairing'
         self.pair_checked=0
         if self.pair_job:return
         self.pair_job=True;self.pair_problem=False
         def work():
-            try:value=desktop_pair('POST' if new else 'GET')
+            try:value=desktop_pair('POST' if new else 'GET',web=self.pair_web)
             except (OSError,ValueError):value={};self.pair_problem=True
             with self.lock:self.pair_value=value;self.pair_job=False;self.pair_checked=time.monotonic()
         threading.Thread(target=work,daemon=True,name='Desktop pairing display').start()
 
     def cancel_pair(self):
         def work():
-            try:desktop_pair('POST','cancel')
+            try:desktop_pair('POST','cancel',web=self.pair_web)
             except (OSError,ValueError):pass
         threading.Thread(target=work,daemon=True,name='Close desktop pairing').start()
 
@@ -151,19 +153,22 @@ class ApplianceMenu(ServerMenu):
             if not self.connection_busy:row('retry','Test Again',self.check_connection)
             row('back','Back to Network Connection',self.connection_back)
         elif self.page=='pairing':
-            title='Connect MIPSdvr Desktop'
+            title='Set up OpenTiVo Web' if self.pair_web else 'Connect MIPSdvr Desktop'
             if not self.pair_job and time.monotonic()-self.pair_checked>=2:self.pairing(False)
             state=self.pair_value or {};code=str(state.get('code') or '')
-            if len(code)==6 and code.isdigit():
-                row('code','Pairing code: '+code[:3]+' '+code[3:])
-                row('instruction','Enter this code in MIPSdvr Desktop.')
+            if len(code)==(4 if self.pair_web else 6) and code.isdigit():
+                row('code','Pairing code: '+(code if self.pair_web else code[:3]+' '+code[3:]))
+                if self.pair_web:
+                    for index,url in enumerate(state.get('urls',[])[:1]):row('url'+str(index),'Open '+url)
+                row('instruction','Enter these four digits in OpenTiVo Web.' if self.pair_web else 'Enter this code in MIPSdvr Desktop.')
                 minutes=max(1,math.ceil(int(state.get('expires_in',0))/60))
                 row('expiry','Code expires in '+str(minutes)+' minute'+('s' if minutes!=1 else '')+'.')
-            elif self.pair_problem:row('problem','Desktop connection service is not ready.')
+            elif self.pair_problem:row('problem',('Web' if self.pair_web else 'Desktop')+' connection service is not ready.')
             elif self.pair_value is None:row('loading','Preparing a pairing code...')
-            elif state.get('paired'):row('connected','MIPSdvr Desktop is connected.')
+            elif state.get('paired'):row('connected','OpenTiVo Web is connected.' if self.pair_web else 'MIPSdvr Desktop is connected.')
             else:row('expired','No active pairing code. Select Get New Code.')
             row('new','Get New Code',lambda:self.pairing(True))
+            row('switch','Connect Desktop' if self.pair_web else 'Set up OpenTiVo Web',self.switch_pairing)
             row('back','Back to MIPSdvr',self.main)
         else:
             self.poll_local();state=self.status_value or {}
@@ -203,6 +208,15 @@ class ApplianceMenu(ServerMenu):
             row['action']()
             if self.native_mode!='wifi':return 'back'
         return 'stay'
+
+    def switch_pairing(self):
+        if self.pair_job:return
+        previous=self.pair_web
+        def work():
+            try:desktop_pair('POST','cancel',web=previous)
+            except (OSError,ValueError):pass
+        threading.Thread(target=work,daemon=True,name='Cancel previous pairing').start()
+        self.pairing(True,web=not previous)
 
     def connection_back(self):
         self.page=None;self.native_mode=None;self.main()

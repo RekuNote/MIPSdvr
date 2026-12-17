@@ -27,6 +27,8 @@ SUPPORTED_ADAPTERS = frozenset((
     '4e3714b6e3ac5beb792d059a2223062612fce75a565be3f75ea5fbb8435ab0a2',
     # Full release-61 adapter, including Android/YouTube and playback repairs.
     'da345e14d3318bcfa0bcbd10f19d75a61b23dd9ff185c8e85473cea0a30b9247',
+    # Same channel-number boundary; literal SD text setter and saved-series fixes.
+    '4329a8829b3c5b04449a78ea4dc7feacc01a377cf9aaf834d1ea7f41acf56718',
 ))
 
 
