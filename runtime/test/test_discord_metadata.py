@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime,timedelta,timezone
 from unittest.mock import patch,Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
@@ -40,6 +41,30 @@ class LogoTests(unittest.TestCase):
         self.assertTrue(public_art('https://image.tmdb.org/t/p/w500/image.jpg'))
         for value in ('http://image.tmdb.org/x','https://127.0.0.1/x','https://image.tmdb.org/x?api_key=secret','https://token@image.tmdb.org/x','https://image.tmdb.org.attacker.invalid/x'):
             self.assertFalse(public_art(value))
+    def test_verified_jellyfin_item_is_an_artwork_fallback(self):
+        class Client:
+            user_id='user';url='https://jellyfin.example'
+            def get(self,path,**kwargs):
+                if path.startswith('LiveTv/Channels/'):
+                    return {'Name':'BBC One','ProviderIds':{'tvg-id':'BBCOne.uk'}}
+                if path.startswith('Items/') and path.endswith('/RemoteImages'):
+                    return {'Images':[{'Url':'https://image.tmdb.org/t/p/w500/shetland.jpg'}]}
+                raise AssertionError(path)
+        client=Client();now=datetime.now(timezone.utc)
+        class Source:
+            def client_for(self,identity):return client
+            def programs(self,*args):return {'Items':[{'Id':'b'*32,'Name':'Shetland',
+                'StartDate':(now-timedelta(minutes=5)).isoformat(),
+                'EndDate':(now+timedelta(minutes=55)).isoformat(),
+                '_verified_art_item':{'Id':'c'*32}}]}
+        class Media:
+            def source(self):return Source()
+        class Logos:
+            def get(self,key):return ''
+        with tempfile.TemporaryDirectory() as temporary:
+            presence=PublicPresence(Media(),Path(temporary),Logos())
+            result=presence.resolve(('lease','live','a'*32,'owner','Shetland',''))
+        self.assertEqual(result.get('programme_art_url'),'https://image.tmdb.org/t/p/w500/shetland.jpg')
     def test_local_crosswalk_uses_external_tuner_id_and_never_name_or_number(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);database=root/'jellyfin.db';cache=root/'cache';cache.mkdir()

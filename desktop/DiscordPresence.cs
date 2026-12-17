@@ -29,7 +29,10 @@ public sealed record DiscordActivity(string Details,string State)
   if(LargeImage.Length>0||SmallImage.Length>0)
   {
    var assets=new Dictionary<string,string>();
+   // Explicitly clear a previously cached large image when only the channel
+   // logo is available; Discord otherwise may retain the old artwork.
    if(LargeImage.Length>0){assets["large_image"]=LargeImage;assets["large_text"]=LargeText;}
+   else if(SmallImage.Length>0)assets["large_image"]="";
    if(SmallImage.Length>0){assets["small_image"]=SmallImage;assets["small_text"]=SmallText;}
    value["assets"]=assets;
   }

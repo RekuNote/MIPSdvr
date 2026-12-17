@@ -179,11 +179,15 @@ class PublicPresence:
             result.update(self.channel_logo(source,identity))
             now=datetime.now(timezone.utc)
             from desktop_media import when
+            current=[]
             for candidate in source.programs([identity],now-timedelta(hours=4),now+timedelta(hours=1)).get('Items',[]):
                 if when(candidate.get('StartDate'),now)<=now<when(candidate.get('EndDate'),now):
-                    # The original player supplies the title being shared.
-                    if candidate.get('Name')==title:row=candidate
-                    break
+                    current.append(candidate)
+            # The original player supplies the title being shared. Prefer its
+            # exact guide row; a single current row remains authoritative when
+            # Jellyfin has normalized the displayed title differently.
+            row=next((candidate for candidate in current if candidate.get('Name')==title),None)
+            if row is None and len(current)==1:row=current[0]
         else:
             row=client.get('Users/'+client.user_id+'/Items/'+str(uuid.UUID(identity)),_timeout=4)
             if recording:
@@ -192,7 +196,9 @@ class PublicPresence:
         if row:
             direct=public_art(row.get('ImageUrl'))
             if not direct:
-                for image_id in (row.get('Id'),row.get('SeriesId')):
+                verified=row.get('_verified_art_item') or {}
+                image_ids=(row.get('Id'),row.get('SeriesId'),verified.get('Id'),verified.get('SeriesId'))
+                for image_id in dict.fromkeys(image_ids):
                     if not image_id:continue
                     try:
                         images=client.get('Items/'+str(uuid.UUID(image_id))+'/RemoteImages',type='Primary',limit=20,_timeout=4)
