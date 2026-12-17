@@ -19,7 +19,7 @@ static class DiscordPresenceTests
   Check(simultaneous.Details=="EastEnders"&&simultaneous.State=="Recording: News, Film","watching and simultaneous recording titles occupy separate presence lines");
   var shetland=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"title\":\"Shetland\"}}"))!;
   var shetlandPayload=JsonSerializer.SerializeToElement(shetland.Payload());
-  Check(J.D(shetlandPayload,"type")==3&&J.D(shetlandPayload,"status_display_type")==2&&J.S(shetlandPayload,"details")=="Shetland","Discord's compact status shows Watching Shetland without a duplicated Watching prefix");
+  Check(J.D(shetlandPayload,"type")==3&&J.P(shetlandPayload,"status_display_type").ValueKind==JsonValueKind.Undefined&&J.S(shetlandPayload,"details")=="Shetland","Discord's local RPC shows Watching Shetland without a duplicated Watching prefix");
   var recording=DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":false},\"recordings\":[{\"active\":true,\"title\":\"News\"}]}"))!;Check(recording.Details=="Recording: News","recording-only activity contains the actual recording title");
   Check(DiscordActivity.From(Json("{\"schema\":1,\"watching\":{\"active\":true,\"paused\":true,\"title\":\"Film\"}}"))!.Details=="Paused: Film","paused playback is not described as advancing playback");
   var now=DateTimeOffset.FromUnixTimeSeconds(1800000000);

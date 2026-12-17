@@ -24,7 +24,7 @@ public sealed record DiscordActivity(string Details,string State)
  public string SmallText{get;init;}="";
  public object Payload()
  {
-  var value=new Dictionary<string,object>{["type"]=3,["status_display_type"]=2,["details"]=Details,["state"]=State,["instance"]=false};
+  var value=new Dictionary<string,object>{["type"]=3,["details"]=Details,["state"]=State,["instance"]=false};
   if(StartTimestamp is long start)value["timestamps"]=new{start};
   if(LargeImage.Length>0||SmallImage.Length>0)
   {
