@@ -29,10 +29,7 @@ public sealed record DiscordActivity(string Details,string State)
   if(LargeImage.Length>0||SmallImage.Length>0)
   {
    var assets=new Dictionary<string,string>();
-   // Explicitly clear a previously cached large image when only the channel
-   // logo is available; Discord otherwise may retain the old artwork.
    if(LargeImage.Length>0){assets["large_image"]=LargeImage;assets["large_text"]=LargeText;}
-   else if(SmallImage.Length>0)assets["large_image"]="";
    if(SmallImage.Length>0){assets["small_image"]=SmallImage;assets["small_text"]=SmallText;}
    value["assets"]=assets;
   }
@@ -160,7 +157,11 @@ public sealed class DiscordPresenceRunner
      try
      {
       if(session==null){session=await connect(token);sent=null;last=DateTimeOffset.MinValue;}
-      if(!activity.EquivalentTo(sent)&&DateTimeOffset.UtcNow-last>=minimumUpdate){await session.Set(activity,token);sent=activity;last=DateTimeOffset.UtcNow;}
+      if(!activity.EquivalentTo(sent)&&DateTimeOffset.UtcNow-last>=minimumUpdate)
+      {
+       if(sent?.LargeImage.Length>0&&activity.LargeImage.Length==0){await session.Set(null,token);sent=null;}
+       await session.Set(activity,token);sent=activity;last=DateTimeOffset.UtcNow;
+      }
      }
      catch(Exception error)when(error is IOException or TimeoutException or InvalidDataException){report?.Invoke("retry-"+error.GetType().Name);if(session!=null){await session.DisposeAsync();session=null;}sent=null;await Task.Delay(reconnect,token);}
     }

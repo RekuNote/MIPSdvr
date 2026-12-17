@@ -39,7 +39,7 @@ static class DiscordPresenceTests
   Check(artwork.LargeImage=="https://image.tmdb.org/t/p/w500/fixture.jpg"&&artwork.SmallImage==logo,"programme artwork and exact-identifier channel logo occupy the large and small Discord images");
   var logoOnly=DiscordActivity.From(Json(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",kind="LIVE_TV",channel_identifier="BBCOne.uk@SD",channel="BBC One",channel_logo_url=logo}})),now)!;
   var logoPayload=JsonSerializer.SerializeToElement(logoOnly.Payload());
-  Check(logoOnly.LargeImage==""&&logoOnly.SmallImage==logo&&J.S(J.P(logoPayload,"assets"),"large_image")==""&&J.S(J.P(logoPayload,"assets"),"small_image")==logo,"a channel logo stays a small image and clears stale large artwork when provider artwork is unavailable");
+  Check(logoOnly.LargeImage==""&&logoOnly.SmallImage==logo&&J.P(J.P(logoPayload,"assets"),"large_image").ValueKind==JsonValueKind.Undefined&&J.S(J.P(logoPayload,"assets"),"small_image")==logo,"a channel logo stays a small image without an invalid empty large artwork value");
   var unsafeArtwork=DiscordActivity.From(Json(JsonSerializer.Serialize(new{schema=1,watching=new{active=true,title="Film",channel_identifier="BBCOne.uk",channel_logo_url="https://reximemo.net/channellogos/../private.png?token=secret",programme_art_url="https://private.invalid/image?api_key=secret"}})),now)!;
   Check(unsafeArtwork.LargeImage.Length==0&&unsafeArtwork.SmallImage.Length==0,"private URLs and non-manifest logo paths never reach Discord");
   Check(DiscordActivity.Clean("https://server.invalid/stream?api_key=private")=="Programme"&&DiscordActivity.Clean("Bearer private")=="Programme","presence suppresses URL and credential-shaped title strings");
