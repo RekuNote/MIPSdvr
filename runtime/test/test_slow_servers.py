@@ -1,5 +1,7 @@
 """A slow or failing server must not cost the viewer a film."""
-import threading,time,types,unittest
+import threading,time,types,unittest,json
+from http.client import IncompleteRead
+from unittest.mock import patch
 from jellyfin_catalog import Jellyfin
 from jellyfin_media import MediaGateway
 from jellyfin_source import MultiSource
@@ -25,7 +27,7 @@ class Owner(unittest.TestCase):
 
 class Steady(unittest.TestCase):
     def client(self,*replies):
-        client=Jellyfin.__new__(Jellyfin);self.calls=[];replies=list(replies)
+        client=object.__new__(Jellyfin);self.calls=[];replies=list(replies)
         def get(path,_timeout=None,**_):
             self.calls.append(_timeout);value=replies.pop(0)
             if isinstance(value,Exception):raise value
@@ -36,6 +38,17 @@ class Steady(unittest.TestCase):
     def test_refusal_is_final(self):
         with self.assertRaises(ValueError):self.client(ValueError('Jellyfin returned HTTP 403 for x')).steady_get('x')
         self.assertEqual(len(self.calls),1)
+
+    def test_catalog_retries_an_incomplete_idempotent_read(self):
+        client=object.__new__(Jellyfin);client.url='https://jellyfin.test';client.authorization='MediaBrowser Token="test"';client.connection_stats_key=None
+        client.channel_aliases=lambda:types.SimpleNamespace(request=lambda value:value,
+            url=lambda url,path,params:url+'/'+path,response=lambda value:value)
+        class Response:
+            def __enter__(self):return self
+            def __exit__(self,*args):return False
+            def read(self):return json.dumps({'Id':'ok'}).encode()
+        with patch('jellyfin_catalog.urlopen',side_effect=[IncompleteRead(b'partial',10),Response()]):
+            self.assertEqual(client.get('Users/u/Items/x'),{'Id':'ok'})
 
 class Permission(unittest.TestCase):
     def allowed(self,policy,item):

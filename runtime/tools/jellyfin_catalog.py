@@ -1,10 +1,13 @@
 """Read MIPSdvr's On Demand and Guide data from a configured Jellyfin server."""
 import argparse
 from datetime import datetime, timedelta, timezone
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import ssl
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -90,16 +93,33 @@ class Jellyfin:
         from app_identity import version
         request.add_header('User-Agent', 'MIPSdvr/'+version())
         request.add_unredirected_header("Authorization", self.authorization)
+        # Remote Jellyfin proxies occasionally close a chunked HTTPS response
+        # after sending its headers (IncompleteRead/SSL EOF).  GETs are
+        # idempotent, so retry one time before surfacing a provider outage;
+        # native VOD opens depend on these reads completing.
+        attempts=2 if method in ('GET','HEAD') else 1
         try:
-            with urlopen(request, timeout=timeout) as response:
-                body=response.read()
-                result=json.loads(body) if body else {}
-                record(stats_key,'success')
-                return aliases.response(result) if path!='Users/Me' else result
+            for attempt in range(attempts):
+                try:
+                    with urlopen(request, timeout=timeout) as response:
+                        body=response.read()
+                        result=json.loads(body) if body else {}
+                        record(stats_key,'success')
+                        return aliases.response(result) if path!='Users/Me' else result
+                except HTTPError:
+                    raise
+                except (URLError, TimeoutError, http.client.IncompleteRead,
+                        http.client.RemoteDisconnected, ConnectionResetError, ssl.SSLError) as exc:
+                    if attempt+1<attempts:
+                        time.sleep(.15)
+                        continue
+                    raise
         except HTTPError as exc:
             record(stats_key,'failure','HTTP '+str(exc.code))
             raise ValueError(f"Jellyfin returned HTTP {exc.code} for {path}") from exc
-        except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (URLError, TimeoutError, http.client.IncompleteRead,
+                http.client.RemoteDisconnected, ConnectionResetError, ssl.SSLError,
+                json.JSONDecodeError) as exc:
             record(stats_key,'failure',type(exc).__name__)
             raise ValueError(f"Could not read Jellyfin response for {path}: {exc}") from exc
 
