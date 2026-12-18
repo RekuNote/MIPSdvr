@@ -534,8 +534,38 @@ class Torrents:
                     item.get('PlayAccess') not in ('None', 'Denied')):
                 matches.append({**item,'_server':'jellyfin.local','_torrent_download':True})
         from torrent_media import managed_path
-        return next((item for item in matches if managed_path(item, exclusive=True)),
+        item = next((item for item in matches if managed_path(item, exclusive=True)),
                     matches[0] if matches else None)
+        if item is None:
+            return None
+        # The torrent helper has already verified the release and carries a
+        # provider synopsis/poster.  Preserve Jellyfin's account-scoped fields
+        # when present, but fill holes left by older Jellyfin field selections
+        # so a finished title still has a useful My Shows card.
+        result = dict(item)
+        if not result.get('Overview') and row.get('overview'):
+            result['Overview'] = row['overview']
+        if not result.get('Name') and row.get('title'):
+            result['Name'] = row['title']
+        if not result.get('ProductionYear') and row.get('year'):
+            result['ProductionYear'] = row['year']
+        if not result.get('Genres') and row.get('genres'):
+            result['Genres'] = list(row['genres'])
+        if not result.get('OfficialRating') and row.get('rating'):
+            result['OfficialRating'] = row['rating']
+        if not result.get('RunTimeTicks') and row.get('minutes'):
+            result['RunTimeTicks'] = int(row['minutes']) * 60 * 10_000_000
+        poster = row.get('poster')
+        if isinstance(poster, str) and poster.startswith('https://'):
+            result['_torrent_poster'] = poster
+        # Keep the exact provider identity available when the local library
+        # row was imported before Radarr/Sonarr wrote its IDs.
+        app, _, provider_id = row.get('key', '').partition(':')
+        if provider_id:
+            providers = dict(result.get('ProviderIds') or {})
+            providers.setdefault('Tmdb' if app == 'radarr' else 'Tvdb', provider_id)
+            result['ProviderIds'] = providers
+        return result
 
     def finished_items(self):
         """Fresh, completed managed files for the native recording inventory.

@@ -771,7 +771,15 @@ class OnDemand:
         under each image type Encore asks for."""
         if not self.artwork:
             return {}
-        if item.get('_metadata_only'):
+        # A managed torrent's completion record includes a verified public
+        # poster from the local torrent service.  Use it when the Jellyfin
+        # library row has not finished importing ImageTags yet; this keeps
+        # finished titles useful in My Shows immediately after completion.
+        torrent_poster=item.get('_torrent_poster')
+        if (item.get('_torrent_download') and isinstance(torrent_poster,str)
+                and torrent_poster.startswith('https://')):
+            url=self.artwork.register_url(torrent_poster,crop=True,title=item.get('Name'),discovery=discovery)
+        elif item.get('_metadata_only'):
             url=item.get('ImageUrl') or ''
             if not url.startswith('https://'):return {}
             url=(self.artwork.register_url(url,crop=True,title=item.get('Name'),discovery=True) if discovery else
@@ -1065,8 +1073,9 @@ class OnDemand:
         number=self.numbers.get(uuid.UUID(item['Id']).hex)
         local=getattr(self,'local_series',{}).get(number)
         if local is not None:
-            children=sorted(local,key=lambda child:(int(child.get('ParentIndexNumber') or 0),
-                int(child.get('IndexNumber') or 0),child['Id']))
+            children=self._unique_episodes(local)
+            children=sorted(children,key=lambda child:(int(child.get('ParentIndexNumber') or 0),
+                int(child.get('IndexNumber') or 0),child.get('Id','')))
             return EpisodeList([{**child,'SeriesId':item['Id'],'SeriesName':item['Name']}
                                 for child in children],total=len(children))
         episodes=[];deadline=time.monotonic()+3.2;pending=False;total=0
@@ -1076,8 +1085,37 @@ class OnDemand:
             total=max(total,int(page.get('TotalRecordCount') or 0))
             pending=bool(page.get('Pending')) or len(episodes)<total
             if page.get('Pending') or len(episodes)>=total or not page['Items'] or time.monotonic()>=deadline:break
+        episodes=self._unique_episodes(episodes)
         return EpisodeList([{**child,'SeriesId':item['Id'],'SeriesName':item['Name']} for child in episodes],
-                           pending=pending,total=total)
+                           pending=pending,total=len(episodes) if not pending else max(len(episodes),total))
+
+    @staticmethod
+    def _unique_episodes(rows):
+        """Collapse repeated provider rows without merging different titles.
+
+        Jellyfin can briefly repeat a cached page while a library scan is
+        finishing.  A bookmark's episode guide should still contain one row
+        per episode.  Stable IDs are preferred; season/episode plus title is a
+        safe fallback for rows from older caches that omitted IDs.
+        """
+        result=[];seen_ids=set();seen_numbers=set()
+        for row in rows:
+            if not isinstance(row,dict):continue
+            identity=row.get('Id')
+            if identity:
+                key=str(identity).casefold()
+                if key in seen_ids:continue
+                seen_ids.add(key)
+            season=row.get('ParentIndexNumber');episode=row.get('IndexNumber')
+            title=' '.join(str(row.get('Name') or '').split()).casefold()
+            if season is not None and episode is not None and title:
+                try:semantic=(int(season),int(episode),title)
+                except (TypeError,ValueError):semantic=None
+                if semantic is not None:
+                    if semantic in seen_numbers:continue
+                    seen_numbers.add(semantic)
+            result.append(row)
+        return result
 
     def grouped_reply(self, request, offset, count):
         """contentSearch groupBy (seasonNumber / originalAirYear).

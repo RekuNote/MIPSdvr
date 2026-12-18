@@ -20,7 +20,13 @@ from jellyfin_catalog import Jellyfin, load_local_config
 
 
 FIELDS = 'Overview,DateCreated,ChildCount,RecursiveItemCount,UserData,ProviderIds,Genres'
-LIBRARY_FIELDS = 'Overview,DateCreated,ProviderIds,Genres,Studios,MediaSources,MediaStreams,People,ChildCount,RecursiveItemCount,PlayAccess,Path'
+# Finished torrent inventory needs the same artwork descriptors as ordinary
+# catalogue rows.  Without these fields the native My Shows adapter receives
+# a playable file and synopsis but no cover identity, so it cannot expose the
+# cover through the existing artwork transport.
+LIBRARY_FIELDS = ('Overview,DateCreated,ProviderIds,Genres,Studios,MediaSources,MediaStreams,People,'
+                  'ChildCount,RecursiveItemCount,PlayAccess,Path,ImageTags,SeriesPrimaryImageTag,'
+                  'ParentPrimaryImageTag,BackdropImageTags,PrimaryImageTag')
 TYPES = {
     'Movie': 'MediaBrowser.Controller.Entities.Movies.Movie',
     'Series': 'MediaBrowser.Controller.Entities.TV.Series',
