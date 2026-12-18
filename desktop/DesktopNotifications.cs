@@ -15,8 +15,20 @@ public sealed class DesktopNotificationTracker
 {
  readonly Dictionary<string,string> recordingStates=[];
  Dictionary<string,(int Episodes,string Added)> finished=[];
- bool recordingBaseline,torrentBaseline;
- public void Reconnect(){recordingBaseline=false;torrentBaseline=false;}
+ bool recordingBaseline,torrentBaseline;bool? batteryLow;
+ public void Reconnect(){recordingBaseline=false;torrentBaseline=false;batteryLow=null;}
+ public DesktopNotice? Battery(JsonElement snapshot)
+ {
+  if(J.P(snapshot,"available").ValueKind!=JsonValueKind.True)return null;
+  var raw=J.P(snapshot,"percentage");
+  if(raw.ValueKind!=JsonValueKind.Number||!raw.TryGetDouble(out var percentage)||!double.IsFinite(percentage)||percentage<0||percentage>100)return null;
+  bool charging=J.P(snapshot,"charging").ValueKind==JsonValueKind.True;
+  bool low=!charging&&percentage<=20;
+  DesktopNotice? notice=low&&batteryLow!=true
+   ?new("battery-low","battery-low","TiVo battery low",$"The TiVo laptop battery is at {percentage:0}%. Connect power.")
+   :null;
+  batteryLow=low;return notice;
+ }
  public IReadOnlyList<DesktopNotice> Recordings(JsonElement snapshot)
  {
   if(J.P(snapshot,"available").ValueKind!=JsonValueKind.True||J.P(snapshot,"pending").ValueKind==JsonValueKind.True||J.P(snapshot,"items").ValueKind!=JsonValueKind.Array)return [];

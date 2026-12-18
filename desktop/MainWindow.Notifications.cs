@@ -37,6 +37,7 @@ public partial class MainWindow
    using var api=new DeviceApi(target);var state=await api.Get("v1/status",deadline.Token);
    if(device!=target)return;string theme=DesktopTheme.Normalize(J.S(state,"ui_theme"));notificationThemes[target.Id]=theme;DesktopTheme.Apply(theme);
    if(!settings.NotificationsEnabled){tracker.Reconnect();return;}
+   if(tracker.Battery(J.P(state,"battery")) is DesktopNotice battery)ShowDesktopNotice(battery,target.DisplayName,theme,target);
    foreach(var notice in tracker.Recordings(J.P(state,"recordings")))ShowDesktopNotice(notice,target.DisplayName,theme,target);
    if(target.Supports("torrents"))
    {

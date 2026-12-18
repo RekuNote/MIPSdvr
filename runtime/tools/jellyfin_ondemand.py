@@ -1090,6 +1090,27 @@ class OnDemand:
                            pending=pending,total=len(episodes) if not pending else max(len(episodes),total))
 
     @staticmethod
+    def _episode_rank(row):
+        """Prefer a playable edition when a provider lists one episode twice."""
+        sources=row.get('MediaSources') or []
+        if not isinstance(sources,list):sources=[]
+        streams=[]
+        for source in sources:
+            if isinstance(source,dict):streams.extend(source.get('MediaStreams') or [])
+        if not streams:streams=row.get('MediaStreams') or []
+        video=any(isinstance(stream,dict) and stream.get('Type')=='Video' and not stream.get('IsAttachedPic')
+                  for stream in streams)
+        audio={str(stream.get('Codec') or '').casefold() for stream in streams
+               if isinstance(stream,dict) and stream.get('Type')=='Audio'}
+        # AAC/AC-3 can pass through the TiVo transport; E-AC-3 requires a
+        # server audio conversion.  Both are valid, but the compatible copy
+        # is preferable when the episode has multiple editions.
+        compatible=bool(audio & {'aac','ac3','mp2','mp3'})
+        direct=any(isinstance(source,dict) and source.get('SupportsDirectPlay') for source in sources)
+        size=max((int(source.get('Size') or 0) for source in sources if isinstance(source,dict)),default=0)
+        return (int(video),int(compatible),int(direct),size)
+
+    @staticmethod
     def _unique_episodes(rows):
         """Collapse repeated provider rows without merging different titles.
 
@@ -1098,7 +1119,7 @@ class OnDemand:
         per episode.  Stable IDs are preferred; season/episode plus title is a
         safe fallback for rows from older caches that omitted IDs.
         """
-        result=[];seen_ids=set();seen_numbers=set()
+        result=[];seen_ids=set();seen_numbers={}
         for row in rows:
             if not isinstance(row,dict):continue
             identity=row.get('Id')
@@ -1112,8 +1133,11 @@ class OnDemand:
                 try:semantic=(int(season),int(episode),title)
                 except (TypeError,ValueError):semantic=None
                 if semantic is not None:
-                    if semantic in seen_numbers:continue
-                    seen_numbers.add(semantic)
+                    prior=seen_numbers.get(semantic)
+                    if prior is not None:
+                        if OnDemand._episode_rank(row)>OnDemand._episode_rank(result[prior]):result[prior]=row
+                        continue
+                    seen_numbers[semantic]=len(result)
             result.append(row)
         return result
 

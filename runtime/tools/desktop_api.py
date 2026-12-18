@@ -268,7 +268,13 @@ class Service:
                         if not self.local():return self.reply(403,{'error':'Open pairing on your OpenTiVo'},head)
                         return self.reply(200,service.pairing.status(),head)
                     if not self.access():return self.reply(401,{'error':'Pair this desktop with your OpenTiVo'},head)
-                    if path=='/v1/status':return self.reply(200,{'ui_theme':service.ui_theme(),'recordings':service.recording_status()},head)
+                    if path=='/v1/status':
+                        # The companion uses this small, non-sensitive snapshot
+                        # to warn before a laptop battery can shut the DVR down.
+                        from battery_info import snapshot as battery_snapshot
+                        return self.reply(200,{'ui_theme':service.ui_theme(),
+                            'recordings':service.recording_status(),
+                            'battery':battery_snapshot()},head)
                     if path.startswith('/v1/notification-recordings/'):
                         match=re.fullmatch(r'/v1/notification-recordings/(tivo:rc\.[1-9][0-9]{0,9})/(art|frame)',path)
                         if not match:raise KeyError('Unknown recording image')
