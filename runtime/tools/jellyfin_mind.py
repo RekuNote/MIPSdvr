@@ -574,6 +574,17 @@ class JellyfinMind:
                   'attribute': ['tvSeries' if source['Type'] in ('Series','Episode') else 'movie'],
                   'isFolder': series, 'count': source.get('RecursiveItemCount', 0) if series else 1,
                   'newItemCount': user.get('UnplayedItemCount', 0), 'levelOfDetail': 'medium'}
+        if source.get('_torrent_download'):
+            # Finished torrent movies are native My Shows leaves as well as
+            # playable local media.  Include the same verified cover used by
+            # the recording detail response on the list row; otherwise the
+            # stock My Shows card falls back to its blank placeholder.
+            try:
+                art = self.on_demand.images(source, landscape=True)
+            except (OSError, ValueError, KeyError):
+                art = {}
+            if art.get('image'):
+                result['image'] = art['image']
         if series and result['count']==0:result['title']+=' [0]'
         children=source.get('_children') or []
         example=self.recording(children[0] if children else number,body_id) if children or not series else None
