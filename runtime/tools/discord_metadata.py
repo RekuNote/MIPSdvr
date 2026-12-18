@@ -163,8 +163,66 @@ class PublicPresence:
             if not isinstance(owner,str) or not re.fullmatch('[0-9a-f]{32}',owner):return None
             return session,kind,identity,owner,watching.get('title',''),self.recording_channel(activity,session)
         except (OSError,ValueError,KeyError,TypeError):return None
+    def image(self,client,row):
+        direct=public_art(row.get('ImageUrl'))
+        if direct:return direct
+        verified=row.get('_verified_art_item') or {}
+        for image_id in dict.fromkeys((row.get('Id'),row.get('SeriesId'),verified.get('Id'),verified.get('SeriesId'))):
+            if not image_id:continue
+            try:
+                images=client.get('Items/'+str(uuid.UUID(image_id))+'/RemoteImages',limit=100,_timeout=4)
+                rows=[r for r in (images.get('Images') or [])[:100] if isinstance(r,dict)
+                      and r.get('Type','Primary') in ('Thumb','Primary','Backdrop') and public_art(r.get('Url'))]
+                rows.sort(key=lambda r:('Thumb','Primary','Backdrop').index(r.get('Type','Primary')))
+                if rows:return public_art(rows[0]['Url'])
+            except (OSError,ValueError,KeyError,TypeError):continue
+        return ''
+
+    def metadata_image(self,client,row):
+        from native_recording_metadata import match_results,title_key
+        name=row.get('Name') or '';year=row.get('ProductionYear')
+        cache=self.__dict__.setdefault('_metadata_images',{})
+        key=(client.url,client.user_id,name,year,row.get('Overview') or '')
+        cached=cache.get(key)
+        if cached and time.monotonic()<cached[0]:return cached[1]
+        choices=('Movie',) if row.get('IsMovie') else ('Series',) if row.get('IsSeries') else ('Movie','Series')
+        matches=[]
+        for kind in choices:
+            try:
+                search={'Name':name}
+                if year:search['Year']=year
+                rows=client._json_request('Items/RemoteSearch/'+kind,'POST',
+                    {'SearchInfo':search,'IncludeDisabledProviders':False},{},timeout=4)
+                if not isinstance(rows,list):continue
+                match=match_results(rows,name,year)
+                if match and public_art(match.get('ImageUrl')):
+                    matches.append(public_art(match['ImageUrl']));continue
+                # A same-title remake needs independent broadcast evidence.
+                # Match distinctive synopsis words, never the first search hit.
+                stop={'the','and','for','with','that','from','this','their','they','into','while','after','when','who','his','her','one','out','but','are','has','have','not','its','she','him','was'}
+                words=lambda text:{w for w in re.findall(r'[a-z]{3,}',text.lower()) if w not in stop}
+                broadcast=words(row.get('Overview') or '')
+                ranked=[]
+                for candidate in rows[:100]:
+                    if not isinstance(candidate,dict) or title_key(candidate.get('Name') or '')!=title_key(name):continue
+                    if year and candidate.get('ProductionYear')!=year:continue
+                    terms=words(candidate.get('Overview') or '')
+                    overlap=len(broadcast & terms);score=overlap/max(1,len(broadcast))
+                    ranked.append((score,overlap,candidate))
+                ranked.sort(key=lambda entry:entry[0],reverse=True)
+                if (ranked and ranked[0][1]>=4 and ranked[0][0]>=.25
+                        and (len(ranked)==1 or ranked[0][0]-ranked[1][0]>=.15)):
+                    match=match_results([ranked[0][2]],name,year)
+                    if match and public_art(match.get('ImageUrl')):matches.append(public_art(match['ImageUrl']))
+            except (OSError,ValueError,KeyError,TypeError):continue
+        result=matches[0] if len(set(matches))==1 else ''
+        cache[key]=(time.monotonic()+(21600 if result else 300),result)
+        while len(cache)>128:cache.pop(next(iter(cache)))
+        return result
+
     def resolve(self,key):
         session,kind,identity,owner,title,recording=key;result={};source=self.media.source()
+        local=next((s for section,s in getattr(source,'sources',[]) if section=='jellyfin.local'),None)
         if kind=='vod':
             from desktop_activity import current_vod
             from vod_resume import account
@@ -173,37 +231,33 @@ class PublicPresence:
             matches=[o.client for _,o in getattr(source,'sources',[(None,source)]) if account(o.client)==proof['account']]
             if len(matches)!=1:return {}
             client=matches[0]
-        else:client=source.client_for(identity)
-        row=None
+        else:
+            client=local.client if local is not None and local_channel_identifier(identity) else source.client_for(identity)
         if kind=='live':
-            result.update(self.channel_logo(source,identity))
-            now=datetime.now(timezone.utc)
+            try:result.update(self.channel_logo(source,identity))
+            except (OSError,ValueError,KeyError):pass
             from desktop_media import when
-            current=[]
-            for candidate in source.programs([identity],now-timedelta(hours=4),now+timedelta(hours=1)).get('Items',[]):
-                if when(candidate.get('StartDate'),now)<=now<when(candidate.get('EndDate'),now):
-                    current.append(candidate)
-            # The original player supplies the title being shared. Prefer its
-            # exact guide row; a single current row remains authoritative when
-            # Jellyfin has normalized the displayed title differently.
-            row=next((candidate for candidate in current if candidate.get('Name')==title),None)
-            if row is None and len(current)==1:row=current[0]
+            now=datetime.now(timezone.utc)
+            try:
+                page=client.get('LiveTv/Programs',userId=client.user_id,channelIds=identity,
+                    minEndDate=now.isoformat(),maxStartDate=(now+timedelta(hours=1)).isoformat(),
+                    fields='Overview,ProviderIds',limit=20,_timeout=4)
+                rows=[r for r in page.get('Items',[]) if r.get('Name')==title
+                      and when(r.get('StartDate'),now)<=now<when(r.get('EndDate'),now)]
+                row=rows[0] if len(rows)==1 else None
+            except (OSError,ValueError,KeyError,TypeError):row=None
+            if row:
+                direct=public_art(row.get('ImageUrl'))
+                if not direct and local is not None and client is not local.client:direct=self.metadata_image(local.client,row)
+                if not direct:direct=self.image(client,row)
+                if not direct and local is not None:direct=self.metadata_image(local.client,row)
+                if not direct and (local is None or client is not local.client):direct=self.metadata_image(client,row)
+                if direct:result['programme_art_url']=direct
         else:
             row=client.get('Users/'+client.user_id+'/Items/'+str(uuid.UUID(identity)),_timeout=4)
             if recording:
                 try:result.update(self.channel_logo(source,recording,recording=True))
                 except (OSError,ValueError,KeyError):pass
-        if row:
-            direct=public_art(row.get('ImageUrl'))
-            if not direct:
-                verified=row.get('_verified_art_item') or {}
-                image_ids=(row.get('Id'),row.get('SeriesId'),verified.get('Id'),verified.get('SeriesId'))
-                for image_id in dict.fromkeys(image_ids):
-                    if not image_id:continue
-                    try:
-                        images=client.get('Items/'+str(uuid.UUID(image_id))+'/RemoteImages',type='Primary',limit=20,_timeout=4)
-                        direct=next((public_art(r.get('Url')) for r in images.get('Images',[])[:20] if isinstance(r,dict) and public_art(r.get('Url'))),'')
-                    except (OSError,ValueError,KeyError):continue
-                    if direct:break
+            direct=self.image(client,row)
             if direct:result['programme_art_url']=direct
         return result

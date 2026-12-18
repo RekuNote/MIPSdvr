@@ -47,8 +47,9 @@ class LogoTests(unittest.TestCase):
             def get(self,path,**kwargs):
                 if path.startswith('LiveTv/Channels/'):
                     return {'Name':'BBC One','ProviderIds':{'tvg-id':'BBCOne.uk'}}
+                if path=='LiveTv/Programs':return Source().programs()
                 if path.startswith('Items/') and path.endswith('/RemoteImages'):
-                    return {'Images':[{'Url':'https://image.tmdb.org/t/p/w500/shetland.jpg'}]}
+                    return {'Images':[{'Url':'https://image.tmdb.org/t/p/w500/shetland.jpg'}]} if 'c'*8 in path else {'Images':[]}
                 raise AssertionError(path)
         client=Client();now=datetime.now(timezone.utc)
         class Source:
@@ -65,6 +66,35 @@ class LogoTests(unittest.TestCase):
             presence=PublicPresence(Media(),Path(temporary),Logos())
             result=presence.resolve(('lease','live','a'*32,'owner','Shetland',''))
         self.assertEqual(result.get('programme_art_url'),'https://image.tmdb.org/t/p/w500/shetland.jpg')
+
+    def test_local_metadata_uses_broadcast_synopsis_to_disambiguate_and_caches(self):
+        image='https://image.tmdb.org/t/p/w500/film.jpg'
+        client=Mock(url='http://127.0.0.1:8097',user_id='local')
+        rows=[dict(Name='The Departed',ProviderIds={'Tmdb':'1'},ImageUrl=image,
+                   Overview='An undercover cop infiltrates the Irish mafia in South Boston'),
+              dict(Name='The Departed',ProviderIds={'Tmdb':'2'},ImageUrl=image.replace('film','other'),
+                   Overview='An expat revives a tradition in Prague')]
+        client._json_request.side_effect=lambda path,*a,**kw:rows if path.endswith('/Movie') else []
+        presence=PublicPresence(Mock(),Path('.'))
+        programme=dict(Name='The Departed',Overview='An undercover cop and police infiltrate the Irish gang in South Boston')
+        self.assertEqual(presence.metadata_image(client,programme),image)
+        self.assertEqual(presence.metadata_image(client,programme),image)
+        self.assertEqual(client._json_request.call_count,2)
+        programme['Overview']=''
+        self.assertEqual(presence.metadata_image(client,programme),'')
+
+    def test_local_metadata_precedes_network_provider(self):
+        image='https://image.tmdb.org/t/p/w500/film.jpg';now=datetime.now(timezone.utc)
+        client=Mock(url='http://127.0.0.1:8097',user_id='local')
+        row=dict(Name='Film',Id='b'*32,IsMovie=True,StartDate=(now-timedelta(minutes=2)).isoformat(),EndDate=(now+timedelta(hours=1)).isoformat())
+        client.get.side_effect=lambda path,**kw:{'Items':[row]} if path=='LiveTv/Programs' else {'Images':[]}
+        client._json_request.return_value=[dict(Name='Film',ProviderIds={'Tmdb':'1'},ImageUrl=image)]
+        local=Mock(client=client);source=Mock(sources=[('jellyfin.local',local)])
+        presence=PublicPresence(Mock(source=lambda:source),Path('.'))
+        with patch('discord_metadata.local_channel_identifier',return_value='BBCOne.uk'),patch.object(presence,'channel_logo',return_value={'channel_logo_url':'logo'}):
+            result=presence.resolve(('lease','live','a'*32,'owner','Film',''))
+        self.assertEqual(result['programme_art_url'],image)
+        source.client_for.assert_not_called()
     def test_local_crosswalk_uses_external_tuner_id_and_never_name_or_number(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);database=root/'jellyfin.db';cache=root/'cache';cache.mkdir()

@@ -50,7 +50,10 @@ explicit identifier; otherwise their logo is omitted.
 Provider artwork is limited to public TMDb/TVDb image hosts. No private server
 image URL, stream URL, API key, account ID or local path is sent to Discord. When
 available, programme art is the large image and the matched channel logo is the
-small image. If only the channel logo is available, it becomes the large image.
+small image. A channel logo is never assigned to the large image. Live guide
+items without artwork use the local Jellyfin metadata provider first, with
+exact titles and independent synopsis evidence to reject ambiguous remakes.
+Successful lookups are cached for six hours; misses retry after five minutes.
 
 ## Verification
 
