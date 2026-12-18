@@ -94,10 +94,10 @@ class Jellyfin:
         request.add_header('User-Agent', 'MIPSdvr/'+version())
         request.add_unredirected_header("Authorization", self.authorization)
         # Remote Jellyfin proxies occasionally close a chunked HTTPS response
-        # after sending its headers (IncompleteRead/SSL EOF).  GETs are
-        # idempotent, so retry one time before surfacing a provider outage;
-        # native VOD opens depend on these reads completing.
-        attempts=2 if method in ('GET','HEAD') else 1
+        # after sending its headers (IncompleteRead/SSL EOF). GETs are
+        # idempotent, so use a short bounded backoff before surfacing a
+        # provider outage; native VOD opens depend on PlaybackInfo completing.
+        attempts=4 if method in ('GET','HEAD') else 1
         try:
             for attempt in range(attempts):
                 try:
@@ -111,7 +111,7 @@ class Jellyfin:
                 except (URLError, TimeoutError, http.client.IncompleteRead,
                         http.client.RemoteDisconnected, ConnectionResetError, ssl.SSLError) as exc:
                     if attempt+1<attempts:
-                        time.sleep(.15)
+                        time.sleep((.2,.5,1.0)[min(attempt,2)])
                         continue
                     raise
         except HTTPError as exc:
