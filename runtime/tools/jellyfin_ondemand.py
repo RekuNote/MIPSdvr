@@ -1110,8 +1110,13 @@ class OnDemand:
                 if parent.get('Type')=='Series':parent_number=self.remember(parent)
             except (OSError,ValueError,KeyError):parent=None
         if not parent or parent.get('Type')!='Series':return
-        try:page=self.episode_page(parent,0,200)
-        except (OSError,ValueError):return
+        try:
+            owner=self.source.source_for(series_id) if hasattr(self.source,'source_for') else self.source
+            try:page=owner.library_page(0,200,series_id=series_id,_timeout=15)
+            except TypeError:page=owner.library_page(0,200,series_id=series_id)
+        except (OSError,ValueError):
+            try:page=self.episode_page(parent,0,200)
+            except (OSError,ValueError):return
         rows=[row for row in page.get('Items') or []
               if self._episode_key(row)==self._episode_key(item)]
         if rows:self._prepare_episode_rows(parent,rows)
