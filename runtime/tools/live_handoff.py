@@ -28,6 +28,20 @@ def mark_kind(data,kind,identity,owner,new_request=False):
     with _media_lock:return _mark_kind(data,kind,identity,owner,new_request)
 
 
+def clear_kind(data,kind,identity,owner):
+    """Remove a failed playback intent without touching a newer request."""
+    with _media_lock:
+        path=Path(data)/'jellyfin/current-media.json'
+        try:
+            value=json.loads(path.read_text())
+            if (value.get('kind'),value.get('id'),value.get('owner'),value.get('session'))!=(kind,identity,owner,session(data)):
+                return False
+            path.unlink()
+            return True
+        except (OSError,ValueError,AttributeError,TypeError):
+            return False
+
+
 def _mark_kind(data,kind,identity,owner,new_request=False):
     """Name the latest accepted playback request, without an old live reader
     overwriting a newer VOD request during its delayed close/fallback path.

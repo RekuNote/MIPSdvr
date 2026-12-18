@@ -1620,6 +1620,15 @@ class MediaGateway:
                     if not sent:
                         self.send_error(502, 'Live source unavailable')
                 finally:
+                    if kind=='vod' and not announced:
+                        # The native player can leave the accepted VOD intent
+                        # behind when Jellyfin fails before its first MPEG-TS
+                        # bytes. Clear only this request so a newer playback
+                        # handoff or an active recording is never disturbed.
+                        try:
+                            from live_handoff import clear_kind
+                            clear_kind(data_root(),kind,identity,request_owner)
+                        except (OSError,ValueError,TypeError):pass
                     if filler:filler.close()
                     process=getattr(stream,'process',None)
                     code=process.poll() if process else None
