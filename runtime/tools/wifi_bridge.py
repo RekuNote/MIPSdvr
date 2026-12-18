@@ -109,6 +109,17 @@ class Bridge:
             with self.connect_lock:
                 if revision!=self.connect_revision:return
                 try:
+                    # The firmware often asks wpa_supplicant to reconnect to
+                    # the SSID that is already carrying the host.  Calling
+                    # `nmcli device wifi connect` for that case briefly
+                    # drops the active profile and can return a transient
+                    # failure.  Keep the existing connection authoritative so
+                    # the firmware sees COMPLETED throughout startup.
+                    existing = self.current()
+                    if existing and existing.get('ssid') == ssid:
+                        self.rejected = False
+                        print('OPENTE3_WIFI_CONNECT ok=1', flush=True)
+                        return
                     # A previously failed password entry can leave an NM
                     # profile whose security group has no key-mgmt. Repair
                     # only the selected saved SSID, never the active network
@@ -126,8 +137,16 @@ class Bridge:
                             if repaired.returncode:raise ValueError('Saved Wi-Fi security update failed')
                     if revision!=self.connect_revision:return
                     result = nmcli(*args, timeout=60)
-                    self.rejected=result.returncode!=0
-                    print(f'OPENTE3_WIFI_CONNECT ok={int(result.returncode == 0)}', flush=True)
+                    # The firmware may ask NetworkManager to reconnect to the
+                    # SSID that is already carrying the laptop.  NM can reject
+                    # that redundant profile operation (for example while a
+                    # saved PSK is being repaired) even though the active
+                    # connection remains usable.  Do not report Wi-Fi down in
+                    # that case: the original Mind client needs the active
+                    # interface to stay marked completed during boot.
+                    active=next((n for n in networks() if n.get('active') and n.get('ssid')==ssid),None)
+                    self.rejected=result.returncode!=0 and active is None
+                    print(f'OPENTE3_WIFI_CONNECT ok={int(result.returncode == 0 or active is not None)}', flush=True)
                 except (OSError,ValueError,subprocess.TimeoutExpired):
                     self.rejected=True
                     print('OPENTE3_WIFI_CONNECT ok=0',flush=True)
