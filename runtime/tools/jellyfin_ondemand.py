@@ -75,6 +75,7 @@ class OnDemand:
         self.source = source
         self.items = {}
         self.numbers = {}
+        self.episode_versions = {}
         self.lock = threading.Lock()
         # Keep already authenticated ready pages when the bridge reloads its
         # provider; the surviving artwork transport still owns the old source.
@@ -1021,7 +1022,7 @@ class OnDemand:
             if len(premiere) == 10 and premiere[4] == '-' and premiere[:4].isdigit():
                 result['originalAirdate'] = premiere
         if offers:
-            variants=self.title_variants(number) if not episode else [number]
+            variants=self._episode_version_numbers(number) if episode else self.title_variants(number)
             result['hasBroadbandOffers']=bool(variants)
             result['broadbandOfferGroupForContentId']=self.offer_groups(variants)
             if getattr(self,'torrent_vod',None):result=self.torrent_vod.decorate(number,result,content=True)
@@ -1067,17 +1068,47 @@ class OnDemand:
             return dict(Items=[],TotalRecordCount=max(1,self.known_episode_count(item) or 0),
                         StartIndex=offset,Pending=True)
 
+    @staticmethod
+    def _episode_key(row):
+        try:return int(row.get('ParentIndexNumber')),int(row.get('IndexNumber'))
+        except (TypeError,ValueError):return None
+
+    def _prepare_episode_rows(self,item,rows):
+        """Keep one playable row while retaining editions for More Options."""
+        enriched=[{**row,'SeriesId':item['Id'],'SeriesName':item['Name']}
+                  for row in rows if isinstance(row,dict)]
+        versions={}
+        for row in enriched:
+            key=self._episode_key(row)
+            if key is not None:versions.setdefault(key,[]).append(row)
+        selected=self._unique_episodes(enriched)
+        for row in selected:
+            key=self._episode_key(row)
+            if key is not None and row.get('Id'):
+                self.episode_versions[str(row['Id']).casefold()]=versions.get(key,[row])
+        return selected
+
+    def _episode_version_numbers(self,number):
+        self.ensure_item(number);item=self.items[number]
+        rows=self.episode_versions.get(str(item.get('Id') or '').casefold(),[item])
+        playable=[row for row in rows if self._episode_rank(row)[0]]
+        rows=playable or rows
+        values=[]
+        for row in rows:
+            value=self.remember({**row,'SeriesId':item.get('SeriesId'),'SeriesName':item.get('SeriesName')})
+            if value not in values:values.append(value)
+        return values or [number]
+
     def series_episodes(self, item):
         """All episodes of one library series, bounded, season/episode order."""
         if item.get('_metadata_only'):return EpisodeList()
         number=self.numbers.get(uuid.UUID(item['Id']).hex)
         local=getattr(self,'local_series',{}).get(number)
         if local is not None:
-            children=self._unique_episodes(local)
+            children=self._prepare_episode_rows(item,local)
             children=sorted(children,key=lambda child:(int(child.get('ParentIndexNumber') or 0),
                 int(child.get('IndexNumber') or 0),child.get('Id','')))
-            return EpisodeList([{**child,'SeriesId':item['Id'],'SeriesName':item['Name']}
-                                for child in children],total=len(children))
+            return EpisodeList(children,total=len(children))
         episodes=[];deadline=time.monotonic()+3.2;pending=False;total=0
         while len(episodes)<2000:
             page=self.episode_page(item,len(episodes),min(200,2000-len(episodes)))
@@ -1085,8 +1116,8 @@ class OnDemand:
             total=max(total,int(page.get('TotalRecordCount') or 0))
             pending=bool(page.get('Pending')) or len(episodes)<total
             if page.get('Pending') or len(episodes)>=total or not page['Items'] or time.monotonic()>=deadline:break
-        episodes=self._unique_episodes(episodes)
-        return EpisodeList([{**child,'SeriesId':item['Id'],'SeriesName':item['Name']} for child in episodes],
+        episodes=self._prepare_episode_rows(item,episodes)
+        return EpisodeList(episodes,
                            pending=pending,total=len(episodes) if not pending else max(len(episodes),total))
 
     @staticmethod
@@ -1112,12 +1143,12 @@ class OnDemand:
 
     @staticmethod
     def _unique_episodes(rows):
-        """Collapse repeated provider rows without merging different titles.
+        """Collapse provider release editions into one row per episode.
 
-        Jellyfin can briefly repeat a cached page while a library scan is
-        finishing.  A bookmark's episode guide should still contain one row
-        per episode.  Stable IDs are preferred; season/episode plus title is a
-        safe fallback for rows from older caches that omitted IDs.
+        Jellyfin can list every release edition as a separate row.  A bookmark's
+        episode guide should still contain one row per numbered episode, with
+        the most playable edition retained.  Stable IDs are preferred for rows
+        without season and episode numbers.
         """
         result=[];seen_ids=set();seen_numbers={}
         for row in rows:
@@ -1128,9 +1159,8 @@ class OnDemand:
                 if key in seen_ids:continue
                 seen_ids.add(key)
             season=row.get('ParentIndexNumber');episode=row.get('IndexNumber')
-            title=' '.join(str(row.get('Name') or '').split()).casefold()
-            if season is not None and episode is not None and title:
-                try:semantic=(int(season),int(episode),title)
+            if season is not None and episode is not None:
+                try:semantic=(int(season),int(episode))
                 except (TypeError,ValueError):semantic=None
                 if semantic is not None:
                     prior=seen_numbers.get(semantic)
@@ -1324,6 +1354,7 @@ class OnDemand:
                             page=self.episode_page(self.items[variant],offset,count)
                             pending|=bool(page.get('Pending'))
                             playable.extend(self.remember(episode) for episode in page['Items'])
+                    elif field=='contentId' and item['Type']=='Episode':playable.extend(self._episode_version_numbers(number))
                     elif field in ('contentId','collectionId'):playable.extend(self.title_variants(number))
                     elif not item.get('_metadata_only'):playable.append(number)
                 playable=sorted(dict.fromkeys(playable),key=self.playback_priority)
