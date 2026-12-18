@@ -1002,6 +1002,10 @@ class OnDemand:
         self.ensure_item(number)
         item = self.items[number]
         episode = item['Type'] == 'Episode'
+        variants=(self._episode_version_numbers(number)
+                  if episode and (offers or not self._episode_rank(item)[0]) else [number])
+        if episode and variants:
+            number=variants[0];item=self.items[number]
         parent = self.numbers[uuid.UUID(item['SeriesId']).hex] if episode else number
         result = {'type': 'content', 'contentId': f'tivo:ct.{number}',
                   'collectionId': f'tivo:cl.{parent}', 'contentType': 'video',
@@ -1022,7 +1026,7 @@ class OnDemand:
             if len(premiere) == 10 and premiere[4] == '-' and premiere[:4].isdigit():
                 result['originalAirdate'] = premiere
         if offers:
-            variants=self._episode_version_numbers(number) if episode else self.title_variants(number)
+            variants=variants if episode else self.title_variants(number)
             result['hasBroadbandOffers']=bool(variants)
             result['broadbandOfferGroupForContentId']=self.offer_groups(variants)
             if getattr(self,'torrent_vod',None):result=self.torrent_vod.decorate(number,result,content=True)
@@ -1086,13 +1090,37 @@ class OnDemand:
             key=self._episode_key(row)
             if key is not None and row.get('Id'):
                 self.episode_versions[str(row['Id']).casefold()]=versions.get(key,[row])
+        for row in enriched:
+            key=self._episode_key(row)
+            if key is not None and row.get('Id'):
+                self.episode_versions[str(row['Id']).casefold()]=versions.get(key,[row])
         return selected
 
-    def _episode_version_numbers(self,number):
+    def _hydrate_episode_versions(self,number):
         self.ensure_item(number);item=self.items[number]
+        identity=str(item.get('Id') or '').casefold()
+        if identity in self.episode_versions or item.get('Type')!='Episode':return
+        series_id=item.get('SeriesId')
+        try:parent_number=self.numbers.get(uuid.UUID(str(series_id)).hex)
+        except (ValueError,TypeError,AttributeError):parent_number=None
+        parent=self.items.get(parent_number) if parent_number is not None else None
+        if parent is None and series_id:
+            try:
+                parent=self.source.item(series_id)
+                if parent.get('Type')=='Series':parent_number=self.remember(parent)
+            except (OSError,ValueError,KeyError):parent=None
+        if not parent or parent.get('Type')!='Series':return
+        try:page=self.episode_page(parent,0,200)
+        except (OSError,ValueError):return
+        rows=[row for row in page.get('Items') or []
+              if self._episode_key(row)==self._episode_key(item)]
+        if rows:self._prepare_episode_rows(parent,rows)
+
+    def _episode_version_numbers(self,number):
+        self._hydrate_episode_versions(number);self.ensure_item(number);item=self.items[number]
         rows=self.episode_versions.get(str(item.get('Id') or '').casefold(),[item])
         playable=[row for row in rows if self._episode_rank(row)[0]]
-        rows=playable or rows
+        rows=sorted(playable or rows,key=self._episode_rank,reverse=True)
         values=[]
         for row in rows:
             value=self.remember({**row,'SeriesId':item.get('SeriesId'),'SeriesName':item.get('SeriesName')})

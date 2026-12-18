@@ -313,7 +313,14 @@ def main():
         from debian_config import read_settings, connection_environment
         os.environ.update(connection_environment(read_settings()))
         os.environ.setdefault('OPENTE3_TRANSLATION_DATA','/var/lib/opente3')
-    root=data_root();dvr=Dvr(configured_source(),root);dvr.permission()
+    root=data_root();dvr=Dvr(configured_source(),root)
+    try:dvr.permission()
+    except ValueError:
+        # A playback-only Jellyfin account can still serve VOD and guide data.
+        # Keep the scheduler bridge alive so it does not restart in a tight
+        # loop. Recording requests perform the same permission check and return
+        # the normal scheduler failure response.
+        LOG.info('OPENTE3_DVR_RECORDING_DISABLED permission=management')
     while True:
         bus=None
         try:
