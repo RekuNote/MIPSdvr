@@ -89,7 +89,7 @@ public sealed record DiscordActivity(string Details,string State)
 /// <summary>Local IPC only. Implements Discord's documented RPC framing without OAuth or an SDK.</summary>
 public sealed class DiscordRpcSession : IAsyncDisposable
 {
- readonly Stream stream;readonly CancellationTokenSource stop=new();readonly SemaphoreSlim writes=new(1);readonly ConcurrentDictionary<string,TaskCompletionSource> replies=new();readonly TaskCompletionSource ready=new(TaskCreationOptions.RunContinuationsAsynchronously);readonly Task reader;Task? pong;
+ readonly Stream stream;readonly CancellationTokenSource stop=new();readonly SemaphoreSlim writes=new(1);readonly ConcurrentDictionary<string,TaskCompletionSource> replies=new();readonly TaskCompletionSource ready=new(TaskCreationOptions.RunContinuationsAsynchronously);readonly Task reader;readonly object pongLock=new();Task pong=Task.CompletedTask;
  public Task Completion=>reader;
  internal string? Failure{get;private set;}
  DiscordRpcSession(Stream stream){this.stream=stream;reader=ReadLoop();}
@@ -110,7 +110,7 @@ public sealed class DiscordRpcSession : IAsyncDisposable
  public async Task Set(DiscordActivity? activity,CancellationToken token)
  {
   string nonce=Guid.NewGuid().ToString("N");var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);replies[nonce]=completion;
-  try{await Write(1,JsonSerializer.SerializeToUtf8Bytes(new{cmd="SET_ACTIVITY",args=new{pid=Environment.ProcessId,activity=activity?.Payload()},nonce}),token);await completion.Task.WaitAsync(TimeSpan.FromSeconds(3),token);}finally{replies.TryRemove(nonce,out _);}
+  try{await Write(1,JsonSerializer.SerializeToUtf8Bytes(new{cmd="SET_ACTIVITY",args=new{pid=Environment.ProcessId,activity=activity?.Payload()},nonce}),token);await completion.Task.WaitAsync(TimeSpan.FromSeconds(3),token);Task pending;lock(pongLock)pending=pong;await pending.WaitAsync(token);}finally{replies.TryRemove(nonce,out _);}
  }
  async Task Write(int opcode,byte[] body,CancellationToken token)
  {
@@ -124,7 +124,11 @@ public sealed class DiscordRpcSession : IAsyncDisposable
    while(!stop.IsCancellationRequested)
    {
     var header=new byte[8];await stream.ReadExactlyAsync(header,stop.Token);int opcode=BinaryPrimitives.ReadInt32LittleEndian(header),size=BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));if(size<0||size>65536)throw new InvalidDataException("Discord frame exceeds its limit.");var body=new byte[size];await stream.ReadExactlyAsync(body,stop.Token);
-    if(opcode==3){if(pong is{IsCompleted:false})throw new InvalidDataException("Discord sent overlapping pings.");pong=SendPong(body);continue;}if(opcode==2)throw new IOException("Discord closed the connection.");if(opcode==4)continue;if(opcode!=1)throw new InvalidDataException("Discord returned an unexpected opcode.");
+    // Discord may send another ping while a SET_ACTIVITY command is in
+    // flight. Queue the pong behind the current frame instead of blocking the
+    // reader while SET_ACTIVITY owns the write gate; Set waits for the queued
+    // pong after its acknowledgement.
+    if(opcode==3){lock(pongLock){var previous=pong;pong=QueuePong(previous,body);}continue;}if(opcode==2)throw new IOException("Discord closed the connection.");if(opcode==4)continue;if(opcode!=1)throw new InvalidDataException("Discord returned an unexpected opcode.");
     using var document=JsonDocument.Parse(body);var frame=document.RootElement;string evt=J.S(frame,"evt"),nonce=J.S(frame,"nonce");
     if(evt=="READY")ready.TrySetResult();
     if(evt=="CURRENT_USER_UPDATE")throw new IOException("Discord account changed.");
@@ -133,8 +137,9 @@ public sealed class DiscordRpcSession : IAsyncDisposable
   }
   catch(Exception error)when(error is IOException or OperationCanceledException or JsonException or InvalidDataException or ObjectDisposedException){Failure=error.GetType().Name;ready.TrySetException(new IOException("Discord connection is unavailable."));foreach(var reply in replies.Values)reply.TrySetException(new IOException("Discord connection is unavailable."));}
  }
+ async Task QueuePong(Task previous,byte[] body){try{await previous.ConfigureAwait(false);}catch(Exception error)when(error is not OutOfMemoryException){}await SendPong(body).ConfigureAwait(false);}
  async Task SendPong(byte[] body){try{await Write(4,body,stop.Token);}catch(Exception error)when(error is not OutOfMemoryException){stop.Cancel();}}
- public async ValueTask DisposeAsync(){stop.Cancel();stream.Dispose();await reader;if(pong!=null)await pong;stop.Dispose();writes.Dispose();}
+ public async ValueTask DisposeAsync(){stop.Cancel();stream.Dispose();await reader;stop.Dispose();writes.Dispose();}
 }
 
 public sealed class DiscordPresenceRunner
