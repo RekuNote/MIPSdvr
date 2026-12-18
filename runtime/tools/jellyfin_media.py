@@ -1499,8 +1499,19 @@ class MediaGateway:
                                     options.pop('shared',None)
                                     if resume.again():continue
                                     raise
-                                if kind=='vod' and not opening_attempt and not byte_count and (film and options.pop('like',None) or try_another_way(failed)):
-                                    options.pop('shared',None);film=None;continue
+                                if kind=='vod' and not opening_attempt and not byte_count:
+                                    direct=getattr(failed,'direct',None)
+                                    fallback=bool(film and options.pop('like',None) or try_another_way(failed))
+                                    # Some MKV files return a clean zero-byte
+                                    # FFmpeg exit through the byte-range proxy.
+                                    # Force the server conversion path for the
+                                    # next opening even when no read error was
+                                    # reported by the proxy.
+                                    if direct:
+                                        _direct_failures[direct]=time.monotonic()+600
+                                        fallback=True
+                                    if fallback:
+                                        options.pop('shared',None);film=None;continue
                                 if kind!='live' or opening_attempt==5 or not gateway.permitted(identity):raise
                                 if isinstance(error,HiddenChannel) or opening_attempt%2:
                                     if not isinstance(error,HiddenChannel):
