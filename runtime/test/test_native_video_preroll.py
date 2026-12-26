@@ -6,7 +6,7 @@ import shutil,socket,struct,subprocess,sys,tempfile,time
 import unittest
 
 TOOLS=Path(__file__).resolve().parents[1]/'tools';sys.path.insert(0,str(TOOLS))
-from native_video_preroll import History,Server,fetch,prime_source,before_target,video_pts,NAME,VOD_NAME,WITNESS,PACKET,LIMIT,WRAP
+from native_video_preroll import History,Server,fetch,prime_source,before_target,video_pts,NAME,VOD_NAME,WITNESS,PACKET,LIMIT,WRAP,PrerollAudioClock
 from mpegts_psi import program_tables
 
 
@@ -21,6 +21,26 @@ def fixture():
 
 
 class PrerollIdentity(unittest.TestCase):
+    def test_missing_audio_timestamps_follow_samples_only_after_a_real_anchor(self):
+        from fractions import Fraction
+        from types import SimpleNamespace
+        clock=PrerollAudioClock()
+        def frame(pts=None):
+            return SimpleNamespace(pts=pts,sample_rate=44100,samples=1024,time_base=Fraction(1,90000))
+        first=frame()
+        self.assertFalse(clock.stamp(first,1))
+        self.assertIsNone(first.pts)
+        self.assertFalse(clock.stamp(frame(90000),1))
+        for i in range(1,101):
+            item=frame()
+            self.assertTrue(clock.stamp(item,1))
+            self.assertEqual(item.pts,90000+round(i*1024*90000/44100))
+        self.assertFalse(clock.stamp(frame(42),1))
+        item=frame()
+        self.assertTrue(clock.stamp(item,1))
+        self.assertEqual(item.pts,42+round(1024*90000/44100))
+        self.assertFalse(clock.stamp(frame(),2))
+
     def test_stale_film_marker_cannot_select_vod_history_for_live_tv(self):
         import json
         from native_video_preroll import vod_path, VOD_NAME
@@ -130,12 +150,14 @@ class ActualDecoder(unittest.TestCase):
     def tearDownClass(cls):cls.folder.cleanup()
     def decode(self,source,target=None):
         pictures=[];suppressed=0;invalid=0;audio=[]
+        clock=PrerollAudioClock()
         with self.av.open(source,format='mpegts',mode='r',buffer_size=32768,
-                          options={'probesize':'32768','analyzeduration':'500000'}) as container:
+                          options={'probesize':str(getattr(source,'probe_size',32768)),'analyzeduration':'500000'}) as container:
             for packet in container.demux():
                 try:frames=packet.decode()
                 except self.av.error.InvalidDataError:invalid+=1;continue
                 for frame in frames:
+                    if isinstance(frame,self.av.AudioFrame):clock.stamp(frame,packet.stream.index)
                     if before_target(frame.pts,frame.time_base,target):suppressed+=1;continue
                     if isinstance(frame,self.av.VideoFrame):
                         import hashlib
@@ -157,6 +179,28 @@ class ActualDecoder(unittest.TestCase):
         self.assertGreater(suppressed,50);self.assertEqual(invalid,0)
         self.assertEqual([row[0] for row in recovered],sorted(set(row[0] for row in recovered)))
         self.assertTrue(all(stamp>=target for stamp in audio))
+    def test_video_only_first_read_does_not_hide_later_audio(self):
+        # Give the decoder exactly its video witness before the next PAT/PMT.
+        class ShortReads(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(WITNESS if size<0 else min(size,WITNESS))
+        tail = self.raw[self.cut*PACKET:]
+        packets = [tail[i:i+PACKET] for i in range(0,len(tail),PACKET)]
+        witness, rest = [], []
+        for p in packets:
+            if len(witness)<8 and ((p[1]&31)<<8|p[2])==256:witness.append(p)
+            else:rest.append(p)
+        sample = b''.join(witness+rest)
+        source,target,outcome=prime_source(ShortReads(sample),256,'unused',
+            query=lambda path,w,pid,pts:self.history.lookup(w,pid))
+        self.assertEqual(outcome,'primed')
+        self.assertLessEqual(source.probe_size,LIMIT+256*1024)
+        pictures,_,_,audio=self.decode(source,target)
+        self.assertGreater(len(pictures),50)
+        self.assertGreater(len(audio),80)
+        self.assertEqual(audio,sorted(set(audio)))
+        self.assertGreaterEqual(audio[0],target)
+
     def test_authenticated_service_returns_exact_video_only_prefix_and_refuses_unknown_source(self):
         path=Path(self.folder.name)/NAME;server=Server(path,[self.history],os.getuid())
         try:

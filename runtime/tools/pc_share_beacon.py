@@ -89,7 +89,7 @@ def shares(port):
 
 def beacon(port):
     text = ('tivoconnect=1\nmethod=connected\nplatform=pc/OpenTiVo\nmachine=OpenTiVo\n'
-            f'identity={IDENTITY}\nservices=TiVoMediaServer:{port}/http\nswversion=0.2.0\n').encode()
+            f'identity={IDENTITY}\nservices=TiVoMediaServer:{port}/http\nswversion=0.2.1\n').encode()
     sock = socket.create_connection(('127.0.0.1', 2190), timeout=10)
     sock.sendall(struct.pack('>I', len(text)) + text)
     length = struct.unpack('>I', sock.recv(4))[0]

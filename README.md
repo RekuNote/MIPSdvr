@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.2 · Build 63 · Installer hotfix**
+**Latest public release · 0.2.1 · Build 64 · Live TV audio**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software, a local channel service or your Jellyfin servers for television, guide data and media.
 
@@ -124,6 +124,8 @@ Build 60 repairs stale WiFi update offers and keeps native Home/My Shows navigat
 Build 62 is the Christmas update. It keeps Finished torrent rows stable while they are indexed, keeps My Shows navigation responsive, improves startup and stream recovery, and adds guided FLIRC button programming with the official utility. The installer and updater exclude personal settings, channels, playlists and credentials.
 
 Build 63 makes the public installer self-contained with the documented tivo/alpine account default and makes removal of an obsolete network watchdog unit non-fatal during upgrades.
+
+Build 64 fixes choppy or missing audio when Live TV starts. The decoder looks past the initial video frames to find the audio track and gives the stream a short time to buffer before playback starts.
 
 Build 61 accepts supported user-owned Premiere VHDs by validating the firmware and required original resources instead of requiring one whole-disk checksum. Fixed and dynamic containers, alternate firmware banks and a donor drive’s geometry have been checked; a complete installation from an independent personal backup still needs testing. See [user-image validation](docs/user-premiere-images.md).
 

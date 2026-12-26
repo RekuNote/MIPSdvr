@@ -278,19 +278,31 @@ class DecoderTests(unittest.TestCase):
         pump = self.create([])
         pump.live_identity = 'live:test'
         result = []
-        worker = threading.Thread(target=lambda: result.append(pump.pace(0., audio=True)))
+        worker = threading.Thread(target=lambda: result.append(pump.pace(9.99, audio=True)))
         worker.start();self.addCleanup(worker.join, 1)
-        time.sleep(.06)
+        deadline=time.monotonic()+1
+        while not pump.metrics.get('live_audio_start_waits') and time.monotonic()<deadline:time.sleep(.005)
         self.assertTrue(worker.is_alive())
         self.assertEqual(result, [])
         self.assertIsNone(pump.origin_pts)
-        with pump.condition:
-            pump.presented_frames = 1
-            pump.condition.notify_all()
+        self.assertTrue(pump.present_video(FakeVideo(10.), (24,1), (1,1)))
         worker.join(.25)
         self.assertEqual(result, [True])
-        self.assertIsNotNone(pump.origin_pts)
-        self.assertGreater(pump.metrics['live_audio_start_waits'], 0)
+        self.assertEqual(pump.origin_pts,10.)
+        self.assertGreaterEqual(pump.metrics['live_start_reserve_s'],.35)
+
+    def test_native_live_audio_cannot_block_demux_before_first_picture(self):
+        pump = self.create([])
+        pump.native_live = True
+        for n in range(pump.audio_queue.maxsize):
+            pump.audio_queue.put_nowait((n/50, b'pcm', 257, 0))
+        result = []
+        worker = threading.Thread(target=lambda: result.append(pump.pace(0., audio=True)))
+        worker.start()
+        worker.join(.5)
+        self.assertEqual(result, [False])
+        self.assertIsNone(pump.origin_pts)
+        self.assertEqual(pump.metrics['live_audio_preroll_drops'],1)
 
     def test_stopped_generation_cannot_publish_after_prepare_finishes(self):
         pump = self.create([])

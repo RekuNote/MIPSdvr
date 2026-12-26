@@ -5,6 +5,7 @@ tuner history. Only its preceding SPS/PPS/IDR is returned. No channel ID,
 hardware token, PID alone, URL, last picture, or cached decoder authorizes it.
 """
 from collections import deque
+from fractions import Fraction
 import io,os,socket,stat,struct,threading,time
 from pathlib import Path
 from tuner_clock import pes_stamp,unwrap,WRAP
@@ -40,6 +41,31 @@ def before_target(pts,time_base,target):
     if pts is None or time_base is None:return True
     ticks=round(pts*time_base*90000)
     return unwrap(ticks%WRAP,target)<target
+
+
+class PrerollAudioClock:
+    """Time consecutive PCM frames from the same stream within one decode."""
+    def __init__(self):
+        self.stream=None
+        self.next_time=None
+
+    def stamp(self,frame,index):
+        # AAC may have one timestamp per PES and many frames per PES.
+        # Keep exact sample time until converting to the decoder's ticks.
+        rate=frame.sample_rate
+        base=frame.time_base
+        if not rate or not base or self.stream!=(index,rate):
+            self.next_time=None
+            self.stream=(index,rate)
+        if not rate or not base:return False
+        missing=frame.pts is None
+        if missing:
+            if self.next_time is None:return False
+            frame.pts=round(self.next_time/base)
+        else:
+            self.next_time=frame.pts*base
+        self.next_time+=Fraction(frame.samples,rate)
+        return missing
 
 
 class History:
@@ -275,4 +301,9 @@ def prime_source(source,pid,path,query=fetch,*,identify=False):
                   if ((buffered[at+1]&31)<<8|buffered[at+2])!=pid)
     video=b''.join(buffered[at:at+PACKET] for at in range(first,complete,PACKET)
                    if ((buffered[at+1]&31)<<8|buffered[at+2])==pid)
-    return Source(source,head+prefix+video+bytes(buffered[complete:])),target,'primed'
+    result=Source(source,head+prefix+video+bytes(buffered[complete:]))
+    # A short first read may contain only video. Let FFmpeg reach the
+    # original PAT/PMT and audio even after a long video-only prefix.
+    # The prefix is capped at LIMIT and this is a probe ceiling, not a read.
+    result.probe_size=len(prefix)+256*1024
+    return result,target,'primed'

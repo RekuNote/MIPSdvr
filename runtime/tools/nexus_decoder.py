@@ -310,6 +310,7 @@ class Pump:
         self.reconnect_deadline = None
         self.live_cushion = 0.
         self.native_live = False
+        self.live_audio_floor = None
         self.start_order = 0
         self.vod_generation = None
         self.resume_witness=None
@@ -384,6 +385,7 @@ class Pump:
             self.input.end(discard=True);self.video_presenter.reset()
             self.origin_pts=None;self.origin_wall=None;self.clock_serial+=1;self.live_cushion=0.
             self.presented_frames=0;self.next_audio_stamp=None;self.stamp_audio_pid=None
+            self.live_audio_floor=None
             while True:
                 try:self.audio_queue.get_nowait()
                 except queue.Empty:break
@@ -529,19 +531,25 @@ class Pump:
                         self.metrics['trick_clock_resyncs']=self.metrics.get('trick_clock_resyncs',0)+1
                     self.origin_wall=due;self.origin_pts=seconds
                 else:
-                    # Live audio can arrive before the first decoded picture.
-                    # Letting it establish the shared clock, then dropping it
-                    # because the plane has no owner yet, produces a burst of
-                    # sequence gaps and choppy sound.  Pause/resume happened
-                    # to repair this by reanchoring the clock after video was
-                    # already visible.  Hold only the initial live audio until
-                    # that first picture owns the plane.  VOD and UI audio keep
-                    # their existing startup behavior.
+                    # The first live picture owns the clock. Audio and video
+                    # share one demuxer, so a full PCM queue must be able to
+                    # roll forward until the decoder reaches that picture.
                     if audio and buffer_live and self.video_enabled and not self.presented_frames:
+                        if self.audio_queue.full() or self.input.ended:
+                            self.metrics['live_audio_preroll_drops'] = self.metrics.get('live_audio_preroll_drops', 0) + 1
+                            return False
                         self.metrics['live_audio_start_waits'] = self.metrics.get('live_audio_start_waits', 0) + 1
                         self.condition.wait(.02)
                         continue
-                    if self.origin_pts is None:self.origin_pts=seconds;self.origin_wall=time.monotonic()+held
+                    if self.origin_pts is None:
+                        delay = held
+                        if (not audio and not self.presented_frames and not self.paused
+                                and self.speed == 1 and not trick and (live or self.metrics.get('native_preroll') == 'primed' and buffer_live)):
+                            # Let a burst of interleaved live packets accumulate
+                            # once, without adding latency on every resume.
+                            delay = max(delay, .35)
+                            self.metrics['live_start_reserve_s'] = delay
+                        self.origin_pts=seconds;self.origin_wall=time.monotonic()+delay
                     due=self.origin_wall+(seconds-self.origin_pts)/self.speed
                     now=time.monotonic()
                     cushion = getattr(self, 'live_cushion', 0.)
@@ -621,6 +629,9 @@ class Pump:
             if not self.presented_frames and self.plane.begin(self) is False:return False
             if not self.plane.publish_prepared(self,picture,fps,sar):return False
             self.presented_frames+=1
+            if self.presented_frames == 1:
+                self.live_audio_floor = frame.time if (getattr(self,'live_identity',None) or getattr(self,'native_live',False)) else None
+                self.condition.notify_all()
             if self.plane.visible:
                 self.autoplay.presented(frame.time,paused=self.paused,trick_mode=self.trick_mode or self.speed!=1)
                 witness=getattr(self,'resume_witness',None)
@@ -649,6 +660,12 @@ class Pump:
             with self.plane.lock:
                 if self.plane.owner is not self or not self.video_enabled or epoch!=self.decode_epoch:
                     continue
+                if self.live_audio_floor is not None and stamp is not None:
+                    # Do not send a backlog of pre-picture audio in a burst.
+                    if stamp + len(samples) / (48000 * 4) <= self.live_audio_floor:
+                        self.metrics['live_audio_preroll_drops'] = self.metrics.get('live_audio_preroll_drops', 0) + 1
+                        continue
+                    self.live_audio_floor = None
                 for at in range(0,len(samples),1152):
                     if epoch!=self.decode_epoch:break
                     # Channel 3 follows the shared video output. Its sequence
@@ -681,19 +698,22 @@ class Pump:
             if epoch!=self.decode_epoch:return
             input_source=source;preroll_target=None
             if self.video_codec==5:
-                from native_video_preroll import prime_source,before_target,NAME,VOD_NAME,vod_context
+                from native_video_preroll import prime_source,before_target,NAME,VOD_NAME,vod_context,PrerollAudioClock
                 data = self.plane.diagnostics.parent
                 vod = vod_context(data,require_request=False)
                 path = data / VOD_NAME if vod else data / NAME if NATIVE_DVR else None
                 self.native_live = not vod and NATIVE_DVR
                 if path is not None:
                     input_source,preroll_target,outcome=prime_source(source,self.video_pid,path,identify=bool(vod))
+                    if preroll_target is not None:audio_clock=PrerollAudioClock()
                     self.metrics['native_preroll']=outcome
                     self.metrics['native_preroll_target_pts90k']=preroll_target
                     if vod and outcome in ('primed','matched') and vod_context(data)==vod:
                         self.vod_generation=vod
+            probe_size = getattr(input_source, 'probe_size', 32768)
+            self.metrics['probe_bytes'] = probe_size
             with av.open(input_source,format='mpegts',mode='r',buffer_size=32768,
-                         options={'probesize':'32768','analyzeduration':'500000'}) as container:
+                         options={'probesize':str(probe_size),'analyzeduration':'500000'}) as container:
                 streams=[s for s in container.streams if s.type in ('video','audio')]
                 video=next((s for s in streams if s.type=='video' and s.id==self.video_pid),None)
                 if video is None:video=next((s for s in streams if s.type=='video'),None)
@@ -704,8 +724,7 @@ class Pump:
                 cadence=FrameCadence()
                 sar=video.sample_aspect_ratio
                 sar=(sar.numerator,sar.denominator) if sar else (1,1)
-                audio=next((s for s in streams if s.type=='audio' and
-                            (self.audio_pid is None or s.id==self.audio_pid)),None)
+                self.metrics['probed_audio_pids'] = [s.id for s in streams if s.type=='audio']
                 resampler=av.AudioResampler(format='s16',layout='stereo',rate=48000)
                 self.metrics['phase']='demuxing'
                 # A live PMT update can introduce a new AVStream with the
@@ -737,6 +756,8 @@ class Pump:
                     for frame in decoded:
                         if epoch!=self.decode_epoch:break
                         if preroll_target is not None:
+                            if isinstance(frame,av.AudioFrame) and audio_clock.stamp(frame,packet.stream.index):
+                                self.metrics['audio_sample_timestamps']=self.metrics.get('audio_sample_timestamps',0)+1
                             if before_target(frame.pts,frame.time_base,preroll_target):
                                 name='native_preroll_video_frames' if isinstance(frame,av.VideoFrame) else 'native_preroll_audio_frames'
                                 self.metrics[name]=self.metrics.get(name,0)+1
