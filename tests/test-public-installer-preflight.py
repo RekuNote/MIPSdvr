@@ -18,12 +18,13 @@ for value in ('', 'a\nb', 'a\rb', 'a:b', 'valid-test-value'):
         events.append('root-check')
         raise BoundaryReached()
 
-    namespace = {'os': SimpleNamespace(environ={'MIPSDVR_INSTALL_PASSWORD': value}, geteuid=boundary)}
+    namespace = {'os': SimpleNamespace(environ={'MIPSDVR_INSTALL_PASSWORD': value}, geteuid=boundary),
+                 'DEFAULT_INSTALL_PASSWORD': 'alpine'}
     exec(compile(ast.Module(body=[install], type_ignores=[]), str(source), 'exec'), namespace)
     try:
         namespace['install'](None, None, '', '', '', lambda *args: events.append('progress'))
     except BoundaryReached:
-        assert value == 'valid-test-value'
+        assert value in ('', 'valid-test-value')
         assert events == ['root-check']
     except RuntimeError as error:
         assert value != 'valid-test-value'
@@ -32,4 +33,4 @@ for value in ('', 'a\nb', 'a\rb', 'a:b', 'valid-test-value'):
     else:
         raise AssertionError('Unexpected installer return')
 
-print('PASS missing/invalid account-password input is rejected before root/disk/install operations; valid input reaches preflight')
+print('PASS public installer uses the documented default account password and rejects invalid overrides before disk operations')

@@ -37,7 +37,12 @@ for name in ('installer.py','network_probe.py','install_system.py','HelveticaNeu
     shutil.copyfile(media/name,page/name);(page/name).chmod(0o644)
 # Retire the automatic takeover on upgrades as well as new installations.
 if Path('/etc/systemd/system/opentivo-network-watchdog.service').exists():
-    subprocess.run(['systemctl','disable','--now','opentivo-network-watchdog.service'],check=True)
+    # An old unit can remain on disk while systemd has already forgotten it,
+    # especially when this runs from the installer environment. Cleanup is
+    # best effort and must never turn a completed install into a failure.
+    subprocess.run(['systemctl','disable','--now','opentivo-network-watchdog.service'],check=False)
+    Path('/etc/systemd/system/opentivo-network-watchdog.service').unlink(missing_ok=True)
+    subprocess.run(['systemctl','daemon-reload'],check=False)
 # Let the tivo account (netdev) join networks from the manual setup page.
 rules=Path('/etc/polkit-1/rules.d');rules.mkdir(parents=True,exist_ok=True)
 (rules/'50-opentivo-network.rules').write_text('''polkit.addRule(function(action, subject) {

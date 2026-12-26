@@ -7,6 +7,7 @@ from pathlib import Path
 _log=lambda line:None
 _pct=lambda value:None
 _task=lambda message:None
+DEFAULT_INSTALL_PASSWORD='alpine'
 
 def target_environment():
     """Configure the installed system without the live RAM session's flags."""
@@ -378,9 +379,11 @@ def select_next_boot(target,ch,log,create):
 
 def install(media, selected, region, timezone, hostname, progress, log=None, device_name=None):
     global _log,_pct,_task
-    install_password = os.environ.get('MIPSDVR_INSTALL_PASSWORD', '')
+    # The public MCT has a documented tivo/alpine first-login. Private source
+    # builds may override that value without requiring an environment secret.
+    install_password = os.environ.get('MIPSDVR_INSTALL_PASSWORD') or DEFAULT_INSTALL_PASSWORD
     if not install_password or any(c in install_password for c in '\r\n:'):
-        raise RuntimeError('Set MIPSDVR_INSTALL_PASSWORD before installing from the public source tree')
+        raise RuntimeError('MIPSDVR_INSTALL_PASSWORD contains an unsupported character')
     last=[0.0]
     def pct(v):
         if v>=last[0]:last[0]=v;progress(None,v)
