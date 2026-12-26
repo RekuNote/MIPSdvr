@@ -274,6 +274,24 @@ class DecoderTests(unittest.TestCase):
         pump.rate(1);worker.join(.25)
         self.assertEqual(result, [True])
 
+    def test_live_audio_waits_for_first_picture_before_anchoring_clock(self):
+        pump = self.create([])
+        pump.live_identity = 'live:test'
+        result = []
+        worker = threading.Thread(target=lambda: result.append(pump.pace(0., audio=True)))
+        worker.start();self.addCleanup(worker.join, 1)
+        time.sleep(.06)
+        self.assertTrue(worker.is_alive())
+        self.assertEqual(result, [])
+        self.assertIsNone(pump.origin_pts)
+        with pump.condition:
+            pump.presented_frames = 1
+            pump.condition.notify_all()
+        worker.join(.25)
+        self.assertEqual(result, [True])
+        self.assertIsNotNone(pump.origin_pts)
+        self.assertGreater(pump.metrics['live_audio_start_waits'], 0)
+
     def test_stopped_generation_cannot_publish_after_prepare_finishes(self):
         pump = self.create([])
         entered, release = threading.Event(), threading.Event()

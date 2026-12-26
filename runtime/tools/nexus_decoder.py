@@ -529,6 +529,18 @@ class Pump:
                         self.metrics['trick_clock_resyncs']=self.metrics.get('trick_clock_resyncs',0)+1
                     self.origin_wall=due;self.origin_pts=seconds
                 else:
+                    # Live audio can arrive before the first decoded picture.
+                    # Letting it establish the shared clock, then dropping it
+                    # because the plane has no owner yet, produces a burst of
+                    # sequence gaps and choppy sound.  Pause/resume happened
+                    # to repair this by reanchoring the clock after video was
+                    # already visible.  Hold only the initial live audio until
+                    # that first picture owns the plane.  VOD and UI audio keep
+                    # their existing startup behavior.
+                    if audio and buffer_live and self.video_enabled and not self.presented_frames:
+                        self.metrics['live_audio_start_waits'] = self.metrics.get('live_audio_start_waits', 0) + 1
+                        self.condition.wait(.02)
+                        continue
                     if self.origin_pts is None:self.origin_pts=seconds;self.origin_wall=time.monotonic()+held
                     due=self.origin_wall+(seconds-self.origin_pts)/self.speed
                     now=time.monotonic()
