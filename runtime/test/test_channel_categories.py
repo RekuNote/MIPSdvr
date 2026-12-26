@@ -91,6 +91,27 @@ class ChannelCategories(unittest.TestCase):
         for name,genre in [('Sky Cinema Premiere',7),('BBC News HD',9),('Sky Sports Main Event',10),
                            ('CBeebies',5),('MTV',8),('Food Network',6),('National Geographic',18)]:
             with self.subTest(name=name):self.assertEqual(categories.category_genre({'Name':name}),genre)
+    def test_provider_tag_shared_by_mixed_channels_is_not_a_genre(self):
+        channels = [
+            ('Sky Cinema Premiere HD', 'mixed', 7),
+            ('Pluto TV Family Movie Club', 'mixed', 7),
+            ('Pluto TV Comedy Movies', 'mixed', 7),
+            ('Curzon', 'mixed', 7),
+            ('QVC UK Style', 'mixed', 6),
+            ('beIN SPORTS XTRA', 'mixed', 10),
+            ('Cartoon Network', 'mixed', 5),
+            ('BBC One Scotland', 'mixed', 0),
+            ('Community TV', 'children', 5),
+        ]
+        rows = [
+            {'Id':uuid.UUID(int=i).hex,'Name':name,'_server':provider,'Tags':['Kids']}
+            for i,(name,provider,_) in enumerate(channels,1)
+        ]
+        entries = [{'id':row['Id'],'number':(i,0)} for i,row in enumerate(rows,1)]
+        self.assertEqual(
+            [entry['category_genre'] for entry in categories.attach(entries,rows)],
+            [genre for _,_,genre in channels],
+        )
     def test_derived_metadata_cannot_change_native_definitions_numbers_or_transport(self):
         channels=[{'Id':uuid.UUID(int=n).hex,'Name':name,'ChannelNumber':str(n)}
                   for n,name in [(1,'Sky News'),(2,'BBC One'),(3,'CBeebies')]]

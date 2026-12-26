@@ -13,6 +13,17 @@ startup_epg_channels=lb.startup_epg_channels
 
 
 class StartupEpgChannelsTest(unittest.TestCase):
+    def test_warm_boot_reuses_valid_visible_guide_and_repairs_gaps(self):
+        existing={(n,0) for n in range(1,8)}
+        entries=self.entries(8)
+        before=repr(entries)
+        selected=startup_epg_channels(entries,existing,coverage={1:5000,2:1100,3:0},
+                                      visible={1,2,3,8},now=1000)
+        self.assertEqual(selected,[2,3,8])
+        self.assertEqual(repr(entries),before)
+        self.assertEqual(startup_epg_channels(entries,existing,True,coverage={1:999999},
+                                             visible={8},now=1000),list(range(1,9)))
+
     def entries(self,count):return [{'number':[n,0]} for n in range(1,count+1)]
 
     def test_fresh_database_is_capped(self):

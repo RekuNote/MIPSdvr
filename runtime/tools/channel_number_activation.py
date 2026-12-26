@@ -29,6 +29,8 @@ SUPPORTED_ADAPTERS = frozenset((
     'da345e14d3318bcfa0bcbd10f19d75a61b23dd9ff185c8e85473cea0a30b9247',
     # Same channel-number boundary; literal SD text setter and saved-series fixes.
     '4329a8829b3c5b04449a78ea4dc7feacc01a377cf9aaf834d1ea7f41acf56718',
+    # Build 62 adapter with the Finished/My Shows refresh fix.
+    'b108dad28094dc3ebc3c44bac2fb021e2cce0d14eb190bb5dd19be6c044174f2',
 ))
 
 

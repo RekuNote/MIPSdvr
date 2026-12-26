@@ -1,6 +1,6 @@
 # MIPSdvr
 
-**Latest public release: 0.1.5 · Release 61**
+**Latest public release: 0.2 · Build 62 · Christmas update!**
 
 Turn an ordinary x86-64 PC into a DVR appliance, using the original TiVo Premiere software, a local channel service or your Jellyfin servers for television, guide data and media.
 
@@ -77,7 +77,7 @@ Hardware and provider compatibility vary. Being able to boot Debian does not cer
 
 ### Install MIPSdvr
 
-Use MCT build 61 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
+Use MCT build 62 to create installation media. Recreate an older installer USB with the current MCT to include the latest installer and software fixes.
 
 Build 57 also fixes the USB selector display and checks refreshed partition metadata and drive letters before copying installation files.
 
@@ -119,6 +119,9 @@ Build 57 adds independent **Wine Red / Blue** theme and **Home & Live (UK) / TiV
 Build 59 fixes large **.TVLIST** imports with channel artwork by keeping the artwork rollback plan only once in the import journal. Desktop **0.2.6** reports a safe, useful import error when the DVR rejects a list. This recovery release restores the complete graphics/transport adapter and fixes fresh-install database initialization and a startup connection race. Releases 57 and 58 have been withdrawn; recreate their installer USBs with the current MCT. Genuine SD screens retain their native SD canvas.
 
 Build 60 repairs stale WiFi update offers and keeps native Home/My Shows navigation intact while an update is downloading. It corrects native service message fragmentation and startup permissions on older installations, rejects stale decoder status during fullscreen/miniplayer handoffs, and supplies genuine programme identities for native fullscreen thumbs ratings. HDMI audio can recover a lost audio handshake with a connected TV without changing its video mode or volume. Wine Red uses the original regional white outline rating icons from your VHD; Blue retains its existing icons. Desktop remains **0.2.6**.
+
+
+Build 62 is the Christmas update. It keeps Finished torrent rows stable while they are indexed, keeps My Shows navigation responsive, improves startup and stream recovery, and adds guided FLIRC button programming with the official utility. The installer and updater exclude personal settings, channels, playlists and credentials.
 
 Build 61 accepts supported user-owned Premiere VHDs by validating the firmware and required original resources instead of requiring one whole-disk checksum. Fixed and dynamic containers, alternate firmware banks and a donor drive’s geometry have been checked; a complete installation from an independent personal backup still needs testing. See [user-image validation](docs/user-premiere-images.md).
 
@@ -369,7 +372,7 @@ Desktop also contains discovery, network remote control and supported TiVoConnec
 
 Choose **Remote Control → Remote Display...** to open the DVR's actual screen in a separate window. Menus, overlays and the currently presented video are captured together.
 
-- Targets **30 fps**, at up to **1280×720**, with about **200 ms** of client buffering.
+- Targets **30 fps**, at up to **1280Ã—720**, with about **200 ms** of client buffering.
 - Keeps a small bounded queue and drops stale queued frames rather than allowing delay to keep growing after a slowdown.
 - Shows the measured presentation rate and PC receipt-to-presentation buffering. Capture, network travel and the original stream's latency are additional.
 - Supports the usual remote keyboard commands while focused; **F11** toggles full screen, and **Escape** leaves full screen before acting as Back.

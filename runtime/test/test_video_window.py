@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 
 TOOLS=Path(__file__).resolve().parents[1]/'tools'
@@ -37,7 +38,8 @@ class VideoWindow(unittest.TestCase):
         self.path=Path(self.folder.name)/'video.live'
         self.plane=decoder_plane_class()(self.path)
         self.reader=VideoPlane(self.path)
-        self.pump=object();self.plane.begin(self.pump)
+        self.pump=SimpleNamespace(start_order=1,vod_generation=None)
+        self.plane.begin(self.pump)
         self.picture=PreparedPicture(2,2,b'\x20\x40\x60\xff'*4,90000)
 
     def tearDown(self):

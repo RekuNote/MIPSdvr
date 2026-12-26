@@ -5,6 +5,7 @@ GetStringForChannelGenre/PresentationDocument resource bindings. This module
 never writes a firmware database, channel number, tune route or user flag.
 HD and Favourites retain their original native selection paths.
 """
+from collections import defaultdict
 import os
 from pathlib import Path
 import re
@@ -24,17 +25,17 @@ METADATA = (
     ('kids',r'\b(?:kids?|children|childrens|cartoons?|preschool)\b'),
     ('music',r'\b(?:music|musical|concerts?)\b'),
     ('news',r'\b(?:news|current affairs|business news)\b'),
-    ('lifestyle',r'\b(?:lifestyle|cooking|food|gardening|home improvement|travel)\b'),
+    ('lifestyle',r'\b(?:lifestyle|cooking|food|gardening|home improvement|travel|shopping)\b'),
     ('documentaries',r'\b(?:documentar(?:y|ies)|history|science|nature|wildlife|factual)\b'),
 )
 NETWORKS = (
-    ('movies',r'\b(?:sky cinema|film ?4|talking pictures|great movies|movies? (?:greats|classic|hits)|pluto (?:tv )?(?:movies|cinema))\b'),
-    ('sport',r'\b(?:sports?|espn\d*|eurosport\d*|racing (?:tv|uk)|golf channel|motorsport|dazn|f1 tv)\b'),
-    ('kids',r'\b(?:cartoon network|boomerang|cbeebies|cbbc|nick(?:elodeon|toons|jr)?|nick jr|baby tv|tiny pop|pop max|citv|pbs kids|disney (?:channel|xd|junior))\b'),
-    ('music',r'\b(?:mtv\d*|vh1|vevo|4music|kiss|kerrang|magic (?:tv|music)|now (?:70s|80s|90s|music)|clubland|trace (?:hits|vault|urban)|box hits)\b'),
+    ('movies',r'\b(?:sky cinema|film ?4|talking pictures|great movies|movies? (?:greats|classic|hits)|pluto (?:tv )?(?:movies|cinema|comedy movies|cult films|family movie club)|mytime movie network|moviesphere|british screen classics|curzon)\b'),
+    ('sport',r'\b(?:sports?|espn\d*|eurosport\d*|racing (?:tv|uk)|golf channel|motorsport|dazn|f1 tv|fifa|pga tour|rugby pass|talksport|snooker)\b'),
+    ('kids',r'\b(?:cartoon network|cartoonito|boomerang|cbeebies|cbbc|nick(?:elodeon|toons|jr)?|nick jr|baby tv|tiny pop|pop max|citv|pbs kids|disney (?:channel|xd|junior)|moonbug|pluto tv (?:kids|retro toons)|teletubbies)\b|^pop(?:$| (?:uk|pluto|hd)\b)'),
+    ('music',r"\b(?:mtv\d*|vh1|vevo|4music|kiss|kerrang|magic (?:tv|music)|now (?:70s|80s|90s|music|rock)|thats (?:60s|70s|80s|90s|rock)|clubland|trace (?:hits|vault|urban)|box hits)\b"),
     ('news',r'\b(?:bbc news|sky news|cnn|msnbc|cnbc|bloomberg|gb news|talktv|euronews|al jazeera|france ?24|newsmax|fox news)\b'),
-    ('lifestyle',r'\b(?:hgtv|food network|good food|home and health|dabl|travel channel|cooking channel)\b'),
-    ('documentaries',r'\b(?:discovery|national geographic|nat geo|animal planet|bbc (?:earth|history)|history (?:channel|hd)|sky (?:documentaries|nature|history)|pbs america|smithsonian)\b'),
+    ('lifestyle',r'\b(?:hgtv|food network|good food|home and health|dabl|travel channel|cooking channel|qvc|foodxp|pluto tv food|homes under hammer|antiques road trip)\b'),
+    ('documentaries',r'\b(?:discovery|national geographic|nat geo|animal planet|bbc (?:earth|history)|history (?:channel|hd|hit)|sky (?:documentaries|nature|history)|pluto tv (?:history|science|investigation|conspiracy|american true crime|britain at war)|pbs america|smithsonian)\b'),
 )
 
 
@@ -44,26 +45,50 @@ def _text(value):
     return re.sub(r'[^\w]+',' ',value).strip()
 
 
-def category_genre(channel):
-    """Prefer channel-level provider tags; never infer from a current show."""
+def _network(name):
+    text=_text(name)
+    return next((CATEGORIES[key] for key,pattern in NETWORKS if re.search(pattern,text)), OTHERS)
+
+
+def category_genre(channel, ignored_tags=()):
+    """Use channel-level metadata and ignore tags known to group mixed channels."""
+    network=_network(channel.get('Name'))
     for field in ('Genres','Tags','GroupTitle','ChannelGroup'):
+        if field=='Tags' and network:return network
         values=channel.get(field)
         if isinstance(values,str):values=[values]
         if not isinstance(values,(list,tuple)):continue
-        text=' '.join(_text(value) for value in values[:64])
+        text=' '.join(_text(value) for value in values[:64]
+                      if field!='Tags' or _text(value) not in ignored_tags)
         for key,pattern in METADATA:
             if re.search(pattern,text):return CATEGORIES[key]
-    text=_text(channel.get('Name'))
-    for key,pattern in NETWORKS:
-        if re.search(pattern,text):return CATEGORIES[key]
-    return OTHERS
+    return network
 
 
 def attach(entries,channels):
     """Add presentation metadata without reallocating or changing identities."""
     metadata={uuid.UUID(channel['Id']).hex:channel for channel in channels}
-    return [{**entry,'category_genre':category_genre(metadata[uuid.UUID(entry['id']).hex])}
-            for entry in entries]
+    # A provider can use Tags for user access groups. If the same tag
+    # contradicts recognized stations from multiple genres, treat it as a
+    # grouping label for this provider, not as a genre for any of its rows.
+    conflicts=defaultdict(set)
+    for channel in channels:
+        genre=_network(channel.get('Name'))
+        tags=channel.get('Tags') or []
+        if isinstance(tags,str):tags=[tags]
+        if not genre or not isinstance(tags,(list,tuple)):continue
+        for tag in tags[:64]:
+            label=_text(tag)
+            tagged=category_genre({'Tags':[label]})
+            if tagged and tagged!=genre:conflicts[channel.get('_server'),label].add(genre)
+    ignored=defaultdict(set)
+    for (provider,label),genres in conflicts.items():
+        if len(genres)>1:ignored[provider].add(label)
+    result=[]
+    for entry in entries:
+        channel=metadata[uuid.UUID(entry['id']).hex]
+        result.append({**entry,'category_genre':category_genre(channel,ignored[channel.get('_server')])})
+    return result
 
 
 def serialize(entries):

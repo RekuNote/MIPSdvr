@@ -66,6 +66,8 @@ def fit_kiosk_window(sdl, window):
         if (width.value, height.value) != (bounds.w, bounds.h):
             sdl.SDL_SetWindowSize(window, bounds.w, bounds.h)
             sdl.SDL_SetWindowPosition(window, bounds.x, bounds.y)
+            return True
+    return False
 
 
 def renderer_flags(modules=Path('/sys/module')):
@@ -432,9 +434,10 @@ class Viewer:
                 temporary.replace(path)
             app_report_at=time.perf_counter();app_frames=0;app_samples=[];app_generation=None;app_presented_total=0
             while not self.closed.is_set():
+                repaint_display = False
                 if self.kiosk and time.monotonic() >= display_check:
                     display_check = time.monotonic() + .5
-                    fit_kiosk_window(sdl, window)
+                    repaint_display = fit_kiosk_window(sdl, window)
                 if self.kiosk and sys.platform=='linux' and time.monotonic()>=release_check:
                     release_check=time.monotonic()+1
                     try:current_release=release_file.read_bytes()
@@ -454,6 +457,10 @@ class Viewer:
                     kind = ctypes.c_uint32.from_buffer(event).value
                     if kind == 0x100:
                         self.closed.set()
+                    elif kind == 0x200 and event.raw[12] in (3, 5, 6, 18):
+                        # Exposed, resized, size changed or moved to another display.
+                        # A paused frame or a static menu may have no new pixels.
+                        repaint_display = True
                     elif kind == 0x200 and event.raw[12] == 13:  # SDL_WINDOWEVENT_FOCUS_LOST
                         self.keys.reset()
                     elif kind == 0x303:
@@ -511,8 +518,8 @@ class Viewer:
                         if app_generation!=self.youtube.generation:
                             if app_texture:sdl.SDL_DestroyTexture(app_texture);app_texture=None
                             app_generation=self.youtube.generation;app_report_at=time.perf_counter();app_frames=0;app_samples.clear();app_presented_total=0
-                        if app_changed:
-                            if self.youtube.pixels:
+                        if app_changed or repaint_display:
+                            if app_changed and self.youtube.pixels:
                                 if not app_texture:
                                     app_texture=sdl.SDL_CreateTexture(renderer,0x16362004,1,1280,720)
                                     if not app_texture:raise OSError(sdl.SDL_GetError().decode())
@@ -535,7 +542,7 @@ class Viewer:
                             app_report_at=app_now;app_frames=0;app_samples.clear()
                         self.closed.wait(.001);continue
                     if app_texture:sdl.SDL_DestroyTexture(app_texture);app_texture=None
-                redraw=False
+                redraw=repaint_display
                 fresh_video=video_plane.capture() if self.video_enabled and not (self.session and self.session.get('linux_user')) else None
                 if self.video_enabled and self.session and self.session.get('linux_user'):
                     try:fresh_video=self.videos.get_nowait()

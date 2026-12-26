@@ -12,13 +12,13 @@ RESTARTABLE=('guide','media','decoder','audio','mind','system-info','tuner-feede
 
 # The startup guide import runs before the UI starts. Creating a station is
 # slow (about 18 per minute), so on a fresh database a full lineup kept the
-# first boot on "Almost there" for over an hour. Import every already-known
-# channel plus at most this many new ones; native_epg_refresher imports the
+# first boot on "Almost there" for over an hour. Reuse valid listings and
+# bound new stations; native_epg_refresher imports the
 # rest (channels without listings are always due) once the UI is running.
 STARTUP_NEW_CHANNELS=60
 # The menus wait for this import. A slow machine needed 15 minutes for 279
 # known channels, so stop here too and leave the rest to the refresher.
-STARTUP_EPG_SECONDS=120
+STARTUP_EPG_SECONDS=30
 FRESH_OVERLAY_BYTES=256<<20   # a new TiVo database: every station is new
 
 
@@ -36,11 +36,19 @@ def background(child):
     except (AttributeError,OSError):pass
 
 
-def startup_epg_channels(entries,existing,fresh_database=False):
-    if fresh_database:existing=set()
+def startup_epg_channels(entries,existing,fresh_database=False,*,coverage=None,visible=None,now=None):
+    if fresh_database:
+        existing=set()
+        coverage=None
+        visible=None
+    now=time.time() if now is None else now
     numbers=[];new=0
     for entry in sorted(entries,key=lambda e:e['number']):
         key=(entry['number'][0],max(0,entry['number'][1] if len(entry['number'])>1 else 0))
+        if visible and key[0] not in visible:
+            continue
+        if coverage is not None and key in existing and coverage.get(key[0],0)>=now+3600:
+            continue
         if key not in existing:
             if new>=STARTUP_NEW_CHANNELS:continue
             new+=1
@@ -182,8 +190,15 @@ class Backend:
             from prepare_native_epg import prepare as prepare_epg
             overlay=self.data/'storage/premiere-overlay.sqlite3'
             fresh=not overlay.is_file() or overlay.stat().st_size<FRESH_OVERLAY_BYTES
-            report=prepare_epg(source,epg,hours=6,channel_numbers=startup_epg_channels(entries,existing,fresh),
-                budget=STARTUP_EPG_SECONDS,first=visible_channels(self.data))
+            covered=None
+            if not fresh:
+                from native_epg_refresher import coverage
+                try:covered=coverage(self.data/'linuxfs/runtime/db')
+                except (OSError,sqlite3.Error,ValueError):pass
+            visible=visible_channels(self.data)
+            needed=startup_epg_channels(entries,existing,fresh,coverage=covered,visible=visible)
+            report=prepare_epg(source,epg,hours=6,channel_numbers=needed,
+                budget=STARTUP_EPG_SECONDS,first=visible)
             if report['channels']:
                 print('Prepared native guide metadata:',report['channels'],
                       'channels,',report['programmes'],'programmes',flush=True)
@@ -217,6 +232,7 @@ class Backend:
         epg_log=(self.data/'epg-refresh-process.log').open('wb')
         refresher=subprocess.Popen([sys.executable,str(ROOT/'tools/native_epg_refresher.py')],
             stdout=epg_log,stderr=subprocess.STDOUT,start_new_session=True)
+        background(refresher)
         background(refresher)
         self.children.append((refresher,epg_log))
         self.graceful_waits[refresher]=125

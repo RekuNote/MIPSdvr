@@ -1,5 +1,6 @@
 """A film continues after its server broke off (Release55)."""
 import os
+import io
 import struct
 import threading
 import unittest
@@ -8,10 +9,29 @@ from types import SimpleNamespace
 
 import dvd_image
 from read_ahead import ReadAhead
-from jellyfin_media import Resume
+from jellyfin_media import Resume, LiveStream, LibraryStream, MediaError
+from unittest.mock import Mock, patch
 
 
 class ResumeTest(unittest.TestCase):
+    def test_broken_remux_uses_continuation_instead_of_clean_eof(self):
+        film = LibraryStream.__new__(LibraryStream)
+        film.process = Mock()
+        with patch.object(LiveStream, 'read', return_value=b''):
+            film.process.poll.return_value = 0
+            self.assertEqual(film.read(), b'')
+            film.process.poll.return_value = None
+            film.process.wait.return_value = 183
+            with self.assertRaises(MediaError):
+                film.read()
+            film.process.poll.return_value = 0
+            film.read_timed_out = True
+            with self.assertRaises(MediaError):
+                film.read()
+            film.handed_over = True
+            with self.assertRaises(ConnectionError):
+                film.read()
+
     def stream(self,seconds,duration=6_000_000):
         return SimpleNamespace(progress={'out_time_us':str(int(seconds*1e6))},duration_ms=duration)
 
@@ -22,6 +42,26 @@ class ResumeTest(unittest.TestCase):
 
     def test_a_finished_film_is_not_asked_for_again(self):
         self.assertIsNone(Resume().position(0,self.stream(5990)))
+
+    def test_clean_exit_far_from_the_expected_end_is_retried_after_a_seek(self):
+        resume=Resume(clock=lambda:100.)
+        movie=self.stream(240,duration=3_600_000)
+        self.assertFalse(resume.early_eof(1_200_000,movie))
+        movie.progress['progress']='end'
+        self.assertTrue(resume.early_eof(1_200_000,movie))
+        self.assertEqual(resume.position(1_200_000,movie),1_440_000)
+        self.assertFalse(resume.early_eof(3_350_000,movie))
+        movie.duration_ms=0
+        self.assertFalse(resume.early_eof(1_200_000,movie))
+
+    def test_remux_reports_terminal_progress_to_the_gateway(self):
+        movie=LibraryStream.__new__(LibraryStream)
+        movie.progress, movie.warning_counts = {}, {}
+        movie.duration_ms=3_600_000
+        movie.process=SimpleNamespace(stderr=io.BytesIO(b'out_time_us=240000000\nprogress=end\n'))
+        with patch('pathlib.Path.write_text'):
+            movie._progress()
+        self.assertTrue(Resume().early_eof(1_200_000,movie))
 
     def test_a_server_that_only_sends_moments_is_given_up(self):
         resume=Resume();results=[resume.position(0,self.stream(1)) for _ in range(Resume.LIMIT)]

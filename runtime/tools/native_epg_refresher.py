@@ -20,7 +20,8 @@ BATCH=6              # channels per tivosh run
 CYCLE=10*60
 PAUSE=2              # seconds between batches
 HORIZON=14*86400     # OnePass, WishList and Upcoming search two weeks ahead
-FUTURE_BUDGET=150    # seconds of future-listing import per cycle
+CURRENT_BUDGET=90   # seconds per pass before yielding to playback
+FUTURE_BUDGET=30    # seconds of future-listing import per cycle
 RETRY_EXHAUSTED=3*3600
 
 
@@ -175,6 +176,12 @@ def run_batch(execute,script):
     return False
 
 
+def rest_after_batch(started):
+    """Let playback catch up after a sustained firmware import."""
+    elapsed = time.monotonic() - started
+    stopping.wait(max(PAUSE, min(20, elapsed / 2)))
+
+
 def current_refresh_numbers(entries,ends,visible,now):
     """Initialize missing native guide data before refreshing covered rows.
 
@@ -229,14 +236,18 @@ def cycle(source,data,execute,prepare,allocate_numbers):
     gaps=sum(entry['number'][1]==0 and until(entry['number'][0])<now+LOOKAHEAD for entry in entries)
     if gaps*4>len(entries):refresh_jellyfin_guide(source)
     order={number:at for at,number in enumerate(pending)};changed.sort(key=order.get)
+    current_deadline=time.monotonic()+CURRENT_BUDGET
     for at in range(0,len(changed),BATCH):
         if stopping.is_set():raise SessionChanged()
+        if time.monotonic()>=current_deadline:
+            return len(pending),stations,imported
         report=prepare(Frozen(),script,hours=HOURS,channel_numbers=changed[at:at+BATCH])
         if not report['channels']:continue  # no Jellyfin listings for these
+        batch_started = time.monotonic()
         if not run_batch(execute,script):continue
         remember(report.get('records',{}),time.time())
         stations+=report['channels'];imported+=report['programmes']
-        stopping.wait(PAUSE)
+        rest_after_batch(batch_started)
     # Then extend toward two weeks, one 8-hour window at a time, as far as
     # Jellyfin's listings reach. Channels with nothing further are skipped
     # until their source has had time to refresh.
@@ -256,10 +267,11 @@ def cycle(source,data,execute,prepare,allocate_numbers):
         for end,number in batch:
             if number not in found:exhausted[number]=(end,now)
         if not report['channels']:continue
+        batch_started = time.monotonic()
         if not run_batch(execute,script):continue
         remember(report.get('records',{}),time.time())
         stations+=report['channels'];imported+=report['programmes'];tried+=batch
-        stopping.wait(PAUSE)
+        rest_after_batch(batch_started)
     if tried:
         after=coverage(data/'linuxfs/runtime/db')
         for end,number in tried:

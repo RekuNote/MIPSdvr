@@ -173,6 +173,58 @@ class Fixture(unittest.TestCase):
         self.assertFalse(p.pace(120,audio=True,decode_epoch=old_epoch))
         resampler=SimpleNamespace(resample=lambda frame:[SimpleNamespace(time=120,samples=2,planes=[b'12345678'])])
         p.sound(None,resampler,257,old_epoch);self.assertTrue(p.audio_queue.empty())
+    def test_data_reconnect_keeps_paused_decoder_until_real_seek(self):
+        p = self.pump
+        p.generation = 42
+        p.rate(0)
+        p.start(256, 5)
+        source = p.input
+        source.push(b'00120')
+        self.wait(lambda: self.published == [120])
+        source.push(b'00121')
+        self.wait(lambda: p.video_presenter.snapshot()['retained_frames'] > 0)
+        self.assertTrue(p.wait_for_reconnect())
+        self.assertFalse(p.reconnect(43, object()))
+        self.assertTrue(p.reconnect(42, object()))
+        self.assertTrue(p.paused)
+        self.assertIs(p.input, source)
+        p.rate(1)
+        self.wait(lambda: self.published == [120, 121])
+        self.assertEqual(self.opened, [source])
+        p.transport_stop()
+        p.transport_start()
+        self.assertTrue(source.ended)
+        self.assertIsNot(p.input, source)
+
+    def test_reconnect_expires_and_rejects_legacy_generation(self):
+        p = self.pump
+        p.generation = 0
+        p.start(256, 5)
+        self.assertFalse(p.wait_for_reconnect())
+        self.assertFalse(p.reconnect(0, object()))
+        p.generation = 42
+        self.assertTrue(p.wait_for_reconnect())
+        p.reconnect_deadline = time.monotonic() - 1
+        self.assertFalse(p.reconnect(42, object()))
+
+    def test_late_local_picture_resumes_without_live_delay(self):
+        p = self.pump
+        now = [10.]
+        p.input.last_starvation = now[0]
+        p.origin_pts, p.origin_wall = 0., 9.
+        with patch.dict(self.ns, {'time': SimpleNamespace(monotonic=lambda: now[0])}), \
+                patch.object(p.condition, 'wait', side_effect=lambda delay: now.__setitem__(0, now[0]+delay)):
+            self.assertTrue(p.pace(0.))
+            self.assertEqual(now[0], 10.)
+            p.native_live = True
+            p.origin_wall = 9.
+            self.assertTrue(p.pace(0.))
+            self.assertAlmostEqual(now[0], 11.)
+            self.assertEqual(p.metrics['live_cushion_s'], 1.)
+            p.origin_wall = 10.
+            self.assertTrue(p.pace(0.))
+            self.assertAlmostEqual(now[0], 11.)
+
     def test_selected_rewind_does_not_burst_expired_deadlines_after_stall(self):
         p=self.pump;p.trick([0,(-300)&0xffffffff,2,0,256,0]);p.frame_interval=.04
         now=[10.0]

@@ -28,6 +28,7 @@ class HostMenu(ServerMenu):
         super().__init__(data,firmware,restart);self.learning_kind=None;self.step=0;self.draft={};self.nonce='';self.receiver=None;self.raw_first=None
         self.drives=None;self.problem='';self.jobs=set();self.led_status=None;self.receiver_status=None
         self.native_pages=False;self.page_title='';self.page_rows=[];self.page_back=None
+        self.program_flirc=None;self.flirc_erase=False
     def write(self,title,rows):
         if not self.native_pages:return super().write(title,rows)
         self.preview_heading(True,'Settings')
@@ -163,21 +164,27 @@ class HostMenu(ServerMenu):
         if not self.receiver_status:
             self.write('IR Remote Setup',[('Connect a supported USB IR receiver.',lambda:None),
               ('Check Again',self.rescan_receivers),('Back',self.remote)]);return
-        rows=[('Set Up IR Remote',lambda:self.begin('ir')),
-              (self.receiver_status[0]['name'][:64],lambda:None)]
-        if any(row.get('flirc') or 'flirc' in row['name'].lower() for row in self.receiver_status):
-            rows.append(('FLIRC pairing and button setup',self.flirc_setup))
-        self.write('IR Remote Setup',rows+[('Check Again',self.rescan_receivers),('Back',self.remote)])
-    def flirc_setup(self):
-        self.write('FLIRC Remote Setup',[
-            ('First pair your remote in the FLIRC app.',lambda:None),
-            ('Pair arrows, Enter, Backspace and Space.',lambda:None),
-            ('FLIRC keeps the pairings on the receiver.',lambda:None),
-            ('Then return here to assign TiVo buttons.',lambda:None),
-            ('Unpaired buttons send no keyboard input.',lambda:None),
-            ('Set Up IR Remote',lambda:self.begin('ir')),('Back',self.ir_setup)])
+        rows=[('Set Up IR Remote',lambda:self.begin('ir'))]
+        flirc=next((row for row in self.receiver_status if row.get('flirc')),None)
+        if flirc:rows.append(('Set Up FLIRC Remote',lambda:self.flirc_setup(flirc)))
+        rows.extend([(self.receiver_status[0]['name'][:64],lambda:None),('Back',self.remote)])
+        self.write('IR Remote Setup',rows)
     def rescan_receivers(self):self.receiver_status=None;self.ir_setup()
+    def flirc_setup(self,row):
+        def prepare():
+            from host_hardware import request
+            request('flirc-prepare')
+            with self.lock:
+                if self.page_title=='FLIRC Remote Setup':
+                    self.begin('ir')
+                    self.program_flirc=row['id']
+        self.problem=''
+        self.write('FLIRC Remote Setup',[('Preparing FLIRC button recording...',lambda:None),
+            ('Check Again',lambda:self.flirc_setup(row)),('Back',self.ir_setup)])
+        self.job('flirc-prepare',prepare)
+
     def begin(self,kind):
+        self.program_flirc=None;self.flirc_erase=False
         self.learning_kind=kind;self.step=0;self.draft={};self.receiver=None;self.problem='';self.raw_first=None;self.nonce=secrets.token_hex(16)
         self.native_mode='wifi';self.preview_heading(True,'Button')
     def clear_learning(self):
@@ -193,7 +200,9 @@ class HostMenu(ServerMenu):
                 print('OPENTE3_INPUT_BINDINGS_UNREADABLE kind='+str(kind),flush=True)
             else:
                 if kind=='keyboard':current['keyboard']=self.draft
-                elif self.receiver:current.setdefault('ir',{})[self.receiver]=self.draft
+                elif self.receiver:
+                    if self.program_flirc:current.setdefault('ir',{}).setdefault(self.receiver,{}).update(self.draft)
+                    else:current.setdefault('ir',{})[self.receiver]=self.draft
                 save_bindings(current)
         self.native_pages=True;self.remote()
     def native_snapshot(self):
@@ -202,18 +211,28 @@ class HostMenu(ServerMenu):
             if not self.native_pages or self.native_mode!='wifi':return super().native_snapshot()
             rows=[dict(id=str(index),text=text,checked=False,kind='action' if action else 'status',action=action)
                   for index,(text,action) in enumerate(self.page_rows)]
+            if self.page_title=='FLIRC Remote Setup' and self.problem:
+                rows.insert(1,dict(id='problem',text=self.problem,checked=False,kind='status'))
             signature=('host-pages',self.page_title,tuple(row['text'] for row in rows))
             if signature!=self.native_signature:self.native_revision+=1;self.native_signature=signature
             self.native_rows=rows
             return self.native_revision,'wifi',self.page_title,rows
         label,button=BUTTONS[self.step]
         state=dict(kind=self.learning_kind,nonce=self.nonce,button=button,expires=time.monotonic()+2)
+        if self.program_flirc:
+            state.update(program_flirc=self.program_flirc,flirc_index=self.step,flirc_erase=self.flirc_erase)
         path=input_root()/'input-learning.json';temporary=path.with_suffix('.new')
         temporary.write_text(json.dumps(state));temporary.chmod(0o600);temporary.replace(path)
         title=('Keyboard' if self.learning_kind=='keyboard' else 'IR Remote')+' Binding '+str(self.step+1)+' of '+str(len(BUTTONS))
         rows=[dict(id='prompt',text='Press '+label+' button',checked=False,kind='status'),
               dict(id='skip',text='Skip this button (F10)',checked=False,kind='skip'),
               dict(id='cancel',text='Cancel setup (F11)',checked=False,kind='cancel')]
+        if self.program_flirc:
+            from flirc_support import status
+            problem=status(state)
+            rows.insert(1,dict(id='saved',text='FLIRC saves each recorded button immediately.',checked=False,kind='status'))
+            if problem:rows.insert(1,dict(id='flirc-status',text=problem,checked=False,kind='status'))
+            rows.append(dict(id='flirc-erase',text='Erase and relearn this FLIRC button',checked=False,kind='flirc-erase'))
         if self.problem:rows.insert(1,dict(id='problem',text=self.problem,checked=False,kind='status'))
         signature=(title,tuple(r['text'] for r in rows))
         if signature!=self.native_signature:self.native_revision+=1;self.native_signature=signature
@@ -228,6 +247,8 @@ class HostMenu(ServerMenu):
                 kind=self.native_rows[index]['kind']
                 if kind=='cancel':self.finish(False);return 'stay'
                 if kind=='skip':self.advance()
+                if kind=='flirc-erase' and self.program_flirc:
+                    self.flirc_erase=True;self.nonce=secrets.token_hex(16)
             return 'stay'
         if self.native_pages and self.native_mode=='wifi':
             if mode!=2:return 'stay'
@@ -239,6 +260,7 @@ class HostMenu(ServerMenu):
             return 'stay' if self.native_mode=='wifi' else 'back'
         return super().native_action(mode,revision,index,action)
     def advance(self):
+        self.flirc_erase=False
         self.raw_first=None
         self.problem='';self.step+=1;self.nonce=secrets.token_hex(16)
         if self.step>=len(BUTTONS):self.finish(True)

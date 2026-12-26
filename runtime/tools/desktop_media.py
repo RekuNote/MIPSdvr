@@ -64,7 +64,7 @@ def channel_logo_card(channel_id,name='',data=DATA):
                 return ImageFont.load_default()
             draw.text((240,150),str(major),font=font(110),fill=(226,238,250),anchor='mm')
             if name:
-                label=name if len(name)<=22 else name[:21]+'â€¦'
+                label=name if len(name)<=22 else name[:21]+'…'
                 draw.text((240,262),label,font=font(34),fill=(168,196,224),anchor='mm')
         out=io.BytesIO();card.save(out,'JPEG',quality=90);return out.getvalue()
     except (OSError,ValueError,KeyError,sqlite3.Error):return None

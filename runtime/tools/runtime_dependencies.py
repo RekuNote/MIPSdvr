@@ -5,7 +5,8 @@ from pathlib import Path
 PACKAGES=('openssh-server openssl sudo python3 python3-tk python3-av python3-pil libsdl2-2.0-0 '
     'ffmpeg libbluray2 tesseract-ocr tesseract-ocr-eng bubblewrap slirp4netns libfuse2t64 iptables libpixman-1-0 '
     'avahi-daemon nftables lightdm lxde-core pipewire-audio pulseaudio-utils '
-    'libgtk-3-0t64 libnotify4 libnss3 libxss1 libxtst6 libatspi2.0-0t64 libuuid1 libsecret-1-0 libgbm1 libasound2t64').split()
+    'libgtk-3-0t64 libnotify4 libnss3 libxss1 libxtst6 libatspi2.0-0t64 libuuid1 libsecret-1-0 libgbm1 libasound2t64 '
+    'libusb-1.0-0 libhidapi-hidraw0').split()
 REVISION=hashlib.sha256('\n'.join(PACKAGES).encode()).hexdigest()
 MARKER=Path('/etc/opentivo/dependencies-ready.json')
 INSTALLED_APP=Path('/opt/opente3/project')

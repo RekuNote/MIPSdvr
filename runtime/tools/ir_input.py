@@ -3,6 +3,7 @@ import fcntl,hashlib,json,os,re,select,socket,stat,struct,threading,time
 from pathlib import Path
 from urllib.request import Request,urlopen
 from input_bindings import read,learning,root
+from flirc_support import Recorder,is_flirc
 from tivo_remote import RemoteControl
 EVENT=struct.Struct('@llHHi');GRAB=0x40044590
 # Raw IR (LIRC mode2) for remotes no kernel decoder recognises, e.g. TiVo
@@ -187,7 +188,7 @@ def receivers(base=Path('/sys/class/input')):
         # 0766:0204 is Linux hid-topseed's Cyberlink remote; its unrelated
         # RF keyboard/combo devices are deliberately not included here.
         ids=(vendor.lower(),product.lower())
-        flirc='flirc' in name.casefold() or ids in FLIRC_IDS
+        flirc=is_flirc(name,vendor,product) or ids in FLIRC_IDS
         hid=flirc or ids in {('05a4','9881'),('0766','0204')}|APPLE_IR
         if not is_rc and not hid:continue
         keyboard=False
@@ -201,10 +202,12 @@ def receivers(base=Path('/sys/class/input')):
             mouse_buttons=((1<<16)-1)<<272
             if keys and not keys&~mouse_buttons:continue
             keyboard=bool(keys&(1<<30)) if keys is not None else 'consumer' not in name.casefold()
-        identity=(vendor+':'+product+':'+name).strip(':')[:100]
-        rows.append(dict(id=identity,name=name or 'USB IR receiver',path='/dev/input/'+event.name,
+        legacy=(vendor+':'+product+':'+name).strip(':')[:100]
+        identity=vendor+':'+product+':FLIRC' if flirc else legacy
+        physical=next((str(parent) for parent in Path(resolved).parents if (parent/'idVendor').is_file()),identity)
+        rows.append(dict(id=identity,legacy_id=legacy,name=name or 'USB IR receiver',path='/dev/input/'+event.name,
                          kind='rc' if is_rc else 'hid',sysfs=str(device.resolve()),
-                         apple=ids in APPLE_IR,flirc=flirc,keyboard_passthrough=keyboard,
+                         apple=ids in APPLE_IR,flirc=flirc,flirc_device=physical,keyboard_passthrough=keyboard,
                          defaults=FLIRC_DEFAULTS if flirc else APPLE_DEFAULTS if ids in APPLE_IR else DEFAULTS))
     return rows
 
@@ -212,12 +215,13 @@ def capture_receiver(row,profiles,state):
     if not row.get('flirc'):return True
     if state and state.get('kind')=='keyboard':return False
     if state and state.get('kind')=='ir':return True
-    return not row.get('keyboard_passthrough') or bool(profiles.get(row['id']))
+    return not row.get('keyboard_passthrough') or bool(profiles.get(row['id']) or profiles.get(row.get('legacy_id')))
 
 class InputLoop(threading.Thread):
     def __init__(self,account):
         super().__init__(name='Native USB IR input',daemon=True);self.account=account;self.devices={};self.remote=RemoteControl(31340,timeout=.2)
         self.last_scan=0;self.last_send=0;self.protocols=set();self.profile={};self.profile_at=0;self.holds={};self.last_press=0
+        self.flirc=Recorder(self.send_learning)
         self.apple={};self.lirc={};self.raw_pending=[];self.last_decoded={};self.clipped_frames={};self.raw_whole={};self.raw_noisy={}
     def focused(self):
         marker=root()/'viewer-input-active'
@@ -308,7 +312,7 @@ class InputLoop(threading.Thread):
             if any(started-.05<=decoded<=seen+.05
                    for decoded in self.last_decoded.get(row['path'],())):
                 self.clipped_frames.pop(row['path'],None);continue
-            profile=self.profile.get(row['id']) or {}
+            profile=self.profile.get(row['id']) or self.profile.get(row.get('legacy_id')) or {}
             clipped=item[5] if len(item)>5 else None
             if fingerprint not in profile and rc5 is None and clipped and not learning():
                 scan,toggle=clipped
@@ -403,7 +407,9 @@ class InputLoop(threading.Thread):
             fingerprint='scan:'+str(scan) if row['kind']=='rc' and scan is not None else 'key:'+'+'.join(map(str,sorted(held|{code})))
         state=learning();now=time.monotonic()
         is_learning=state and state.get('kind')=='ir'
-        profile=self.profile.get(row['id']) or {}
+        if is_learning and state.get('program_flirc') and state['program_flirc']!=row['id']:
+            return False
+        profile=self.profile.get(row['id']) or self.profile.get(row.get('legacy_id')) or {}
         button=profile.get(fingerprint)
         if fingerprint.startswith('rc5:') and row['kind']=='rc' and scan is not None:
             button=button or profile.get('scan:'+str(scan))
@@ -431,6 +437,7 @@ class InputLoop(threading.Thread):
                 self.last_scan=now
                 try:self.refresh()
                 except OSError:pass
+            self.flirc.update(learning(),[values[1] for values in self.devices.values()])
             by_fd={values[0]:values for values in self.devices.values()}
             raw_fd={values[0]:values for values in self.lirc.values()}
             apple_fd={values[0]:values for values in self.apple.values()}

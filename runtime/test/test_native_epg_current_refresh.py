@@ -1,12 +1,42 @@
 """Provider edits must reach native banner keys despite full future coverage."""
 from pathlib import Path
 import json,sys,tempfile,unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import native_epg_refresher as epg
 import dvr_lineup as lineup
 
 class CurrentRefresh(unittest.TestCase):
+    def test_a_long_current_import_yields_before_the_next_batch(self):
+        from types import SimpleNamespace
+        entries=[{'id':str(n),'number':(n,0)} for n in range(1,13)]
+        channels=[{'Id':str(n)} for n in range(1,13)]
+        source=SimpleNamespace(channels=lambda *args:{'Items':channels,'TotalRecordCount':len(channels)})
+        now=[100.]
+        def prepare(source,path,**kwargs):
+            numbers=kwargs['channel_numbers']
+            return dict(numbers=numbers,channels=len(numbers),programmes=len(numbers),records={})
+        def run(*args):
+            now[0]+=epg.CURRENT_BUDGET+1
+            return True
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(epg,'coverage',return_value={n:epg.HORIZON+10**11 for n in range(1,13)}) as coverage, \
+                patch('live_selection.snapshot',return_value=([(n,0,str(n)) for n in range(1,13)],set(),{})), \
+                patch.object(epg,'run_batch',side_effect=run) as run_batch, \
+                patch.object(epg,'rest_after_batch'),patch.object(epg,'remember'), \
+                patch.object(epg.time,'monotonic',side_effect=lambda:now[0]):
+            pending,stations,programmes=epg.cycle(source,Path(folder),Mock(),prepare,lambda items:entries)
+        self.assertEqual(pending,12)
+        self.assertEqual(stations,epg.BATCH)
+        run_batch.assert_called_once()
+        coverage.assert_called_once()
+
+    def test_sustained_imports_leave_time_for_firmware_playback(self):
+        with patch.object(epg.stopping, 'wait') as wait, patch.object(epg.time, 'monotonic', return_value=100):
+            for start, expected in ((99, epg.PAUSE), (80, 10), (0, 20)):
+                epg.rest_after_batch(start)
+                wait.assert_called_with(expected)
+
     def test_covered_visible_channel_is_reimported_after_provider_changes(self):
         entries=[{'number':(529,0)},{'number':(569,0)},{'number':(571,0)}]
         far=1000+epg.HORIZON

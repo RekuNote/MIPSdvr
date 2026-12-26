@@ -13,6 +13,51 @@ PROJECT=Path(__file__).resolve().parents[1]
 
 
 class DecoderStatus(unittest.TestCase):
+    def test_late_first_frame_cannot_reclaim_newer_video_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plane=decoder_plane_class()(Path(folder)/'video.live')
+            try:
+                old=SimpleNamespace(start_order=10,vod_generation=None,video_enabled=True,
+                                    input=SimpleNamespace(ended=False))
+                current=SimpleNamespace(start_order=20,vod_generation=None)
+                plane.begin(current)
+                current.video_enabled=True
+                current.input=SimpleNamespace(ended=False)
+                self.assertIs(plane.begin(old),False)
+                self.assertIs(plane.owner,current)
+                plane.owner=None  # A seek or stop does not revive the old selection.
+                self.assertIs(plane.begin(old),False)
+                old.start_order=30
+                plane.begin(old)
+                self.assertIs(plane.owner,old)
+            finally:plane.close()
+
+    def test_matching_vod_generation_retains_output_until_native_live_transition(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            plane=decoder_plane_class()(Path(folder)/'video.live')
+            try:
+                generation=('session','film',1,2)
+                film=SimpleNamespace(start_order=10,vod_generation=generation,video_enabled=True,
+                                     input=SimpleNamespace(ended=False))
+                live=SimpleNamespace(start_order=20,vod_generation=None,video_enabled=True,
+                                     input=SimpleNamespace(ended=False))
+                next_film=SimpleNamespace(start_order=30,vod_generation=generation)
+                with patch('native_video_preroll.vod_context',return_value=generation) as active:
+                    plane.begin(live)
+                    plane.begin(film)
+                    self.assertIs(plane.owner,film)
+                    self.assertIs(plane.begin(live),False)
+                    plane.begin(next_film)
+                    self.assertIs(plane.owner,next_film)
+                    next_film.video_enabled=True
+                    next_film.input=SimpleNamespace(ended=False)
+                    active.return_value=None  # Native Play Live retired the VOD marker.
+                    live.start_order=40
+                    plane.begin(live)
+                    self.assertIs(plane.owner,live)
+            finally:plane.close()
+
     def test_v1_wire_remains_available_but_v2_only_reports_the_requested_generation(self):
         import struct
         with tempfile.TemporaryDirectory() as folder:

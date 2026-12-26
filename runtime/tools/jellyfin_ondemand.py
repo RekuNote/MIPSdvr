@@ -1079,6 +1079,8 @@ class OnDemand:
 
     def _prepare_episode_rows(self,item,rows):
         """Keep one playable row while retaining editions for More Options."""
+        if not isinstance(getattr(self,'episode_versions',None),dict):
+            self.episode_versions={}
         enriched=[{**row,'SeriesId':item['Id'],'SeriesName':item['Name']}
                   for row in rows if isinstance(row,dict)]
         versions={}
@@ -1097,6 +1099,8 @@ class OnDemand:
         return selected
 
     def _hydrate_episode_versions(self,number):
+        if not isinstance(getattr(self,'episode_versions',None),dict):
+            self.episode_versions={}
         self.ensure_item(number);item=self.items[number]
         identity=str(item.get('Id') or '').casefold()
         if identity in self.episode_versions or item.get('Type')!='Episode':return

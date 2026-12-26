@@ -30,6 +30,7 @@ if [ -n "$missing" ]; then
     fi
 fi
 python3 -c 'import av; import PIL; import tkinter'
+python3 "$app/tools/flirc_support.py" rules
 python3 "$checker" mark
 if [ "${OPENTIVO_DEPENDENCIES_NO_SERVICE_START:-0}" != 1 ]; then
     # debian_boot_config.py turns SSH on or off from the owner's setting.

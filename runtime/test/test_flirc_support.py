@@ -19,4 +19,6 @@ class FlircSupportTests(unittest.TestCase):
             with patch('flirc_support.subprocess.run') as run:
                 self.assertEqual(install_rule(path),path)
                 self.assertEqual(path.read_text(),RULE)
-                run.assert_called_once()
+                self.assertEqual(run.call_count,2)
+                self.assertIn('--reload-rules',run.call_args_list[0].args[0])
+                self.assertIn('--subsystem-match=usb',run.call_args_list[1].args[0])

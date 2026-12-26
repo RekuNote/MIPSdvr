@@ -753,7 +753,10 @@ class NativeDownloads:
                 if not self._stuck_logged and now-self._started>2*self.refresh_budget+60:
                     self._stuck_logged=True
                     print(f'OPENTE3_MYSHOWS_REFRESH_STUCK s={int(now-self._started)}',flush=True)
-                return self._started+self.reply_wait
+                # Once a partial snapshot is published, later requests can
+                # use it while the same refresh completes. Cold callers still
+                # receive the short initial wait for their first rows.
+                return None if self._state>=STATE_PARTIAL else self._started+self.reply_wait
             if self._slow and self._finished is not None and now-self._finished<self.refresh_cooldown:
                 return None
             self._running=True;self._started=now;self._stuck_logged=False

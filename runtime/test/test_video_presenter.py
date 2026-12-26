@@ -201,7 +201,8 @@ class DecoderTests(unittest.TestCase):
                                origin_pts=None, origin_wall=None, frame_interval=1/24,decode_epoch=0).items():
             setattr(pump, key, value)
         pump.metrics = dict(video_frames=0, audio_frames=0, video_packets=0, audio_packets=0)
-        pump.input = SimpleNamespace(ended=False, size=0, end=lambda: setattr(pump.input, 'ended', True))
+        pump.input = SimpleNamespace(ended=False, size=0, wait_snapshot=lambda: {},
+                                     end=lambda: setattr(pump.input, 'ended', True))
         pump.token=7;pump.received=0;pump.next_audio_stamp=None;pump.stamp_audio_pid=None
         pump.audio_queue=queue.Queue(maxsize=32)
         pump.udp=SimpleNamespace(close=lambda: None)
@@ -213,7 +214,10 @@ class DecoderTests(unittest.TestCase):
             pump.publications.append((value.time, time.monotonic()));return True
         pump.plane.publish_prepared = publish
         pump.plane.lock=threading.RLock();pump.plane.closed_pumps=deque(maxlen=16)
-        pump.plane.diagnostics=SimpleNamespace(with_name=lambda name: SimpleNamespace(write_text=lambda value: None, chmod=lambda mode: None))
+        import tempfile
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        pump.plane.diagnostics = Path(directory.name) / 'plane.json'
         pump.autoplay = SimpleNamespace(presented=lambda *a, **kw: None, control=lambda *a, **kw: None)
         pump.video_presenter = VideoPresenter(pump.present_video)
         def cleanup():

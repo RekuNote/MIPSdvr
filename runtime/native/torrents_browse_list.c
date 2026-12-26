@@ -269,7 +269,9 @@ static void torrent_list_poll(void **out,void *model)
 static void torrent_list_watch(void *model,unsigned scope)
 {
     if(!torrent_refresh_enabled)return;
-    if(!scope){torrent_visible_model=NULL;return;}
+    /* Finished is read afresh when the tab is opened. Keep only In progress
+       on the timer so its changing rows stay current without flicker. */
+    if(scope!=2){torrent_visible_model=NULL;return;}
     struct TorrentListRefresh *state=torrent_refresh_state(model);
     if(!state){
         for(unsigned i=0;i<8;i++)if(!torrent_refresh[i].model){state=&torrent_refresh[i];break;}

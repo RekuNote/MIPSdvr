@@ -6,7 +6,7 @@ import shutil,socket,struct,subprocess,sys,tempfile,time
 import unittest
 
 TOOLS=Path(__file__).resolve().parents[1]/'tools';sys.path.insert(0,str(TOOLS))
-from native_video_preroll import History,Server,fetch,prime_source,before_target,video_pts,NAME,WITNESS,PACKET,LIMIT,WRAP
+from native_video_preroll import History,Server,fetch,prime_source,before_target,video_pts,NAME,VOD_NAME,WITNESS,PACKET,LIMIT,WRAP
 from mpegts_psi import program_tables
 
 
@@ -21,6 +21,40 @@ def fixture():
 
 
 class PrerollIdentity(unittest.TestCase):
+    def test_stale_film_marker_cannot_select_vod_history_for_live_tv(self):
+        import json
+        from native_video_preroll import vod_path, VOD_NAME
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = root / 'linuxfs/sessions/session1/run'
+            run.mkdir(parents=True)
+            (root / 'jellyfin').mkdir()
+            (root / 'viewer-session.json').write_text(json.dumps(dict(running=True, session_id='session1')))
+            (root / 'jellyfin/current-media.json').write_text(json.dumps(dict(kind='vod', session='session1', id='film')))
+            marker = run / 'opente3-vod-active'
+            self.assertIsNone(vod_path(root))
+            marker.write_text('other')
+            self.assertIsNone(vod_path(root))
+            marker.write_text('film')
+            self.assertEqual(vod_path(root), root / VOD_NAME)
+            marker.unlink()
+            self.assertIsNone(vod_path(root))
+
+    def test_vod_seek_keeps_only_the_current_opening(self):
+        from jellyfin_media import MediaGateway
+        gateway = MediaGateway.__new__(MediaGateway)
+        gateway.vod_history = History()
+        previous = gateway.capture_vod_start('previous')
+        current = gateway.capture_vod_start('current')
+        data = fixture()
+        current(data[:777])
+        previous(data)
+        current(data[777:])
+        witness = data[10*PACKET:18*PACKET]
+        self.assertEqual(gateway.vod_history.lookup(witness, 256), data[:10*PACKET])
+        current(b'\x47' * LIMIT)
+        self.assertLessEqual(gateway.vod_history.end, LIMIT)
+
     def test_actual_native_input_probe_deadline_preserves_normal_read_and_fifo(self):
         tree=ast.parse((TOOLS/'nexus_decoder.py').read_text())
         node=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Input')
@@ -46,6 +80,16 @@ class PrerollIdentity(unittest.TestCase):
         history.reset(object());self.assertIsNone(history.lookup(witness,256))
         history.feed(data);now[0]=17.;self.assertIsNone(history.lookup(witness,256))
         self.assertLessEqual(history.length,LIMIT)
+
+    def test_vod_can_be_identified_on_its_first_keyframe_without_a_prefix(self):
+        data=fixture()
+        witness=data[:WITNESS]
+        history=History()
+        history.reset(object())
+        history.feed(data)
+        self.assertEqual(history.lookup(witness,256,identify=True),b'')
+        history.feed(data)
+        self.assertIsNone(history.lookup(witness,256,identify=True))
 
     def test_audio_interleave_does_not_authorize_or_change_video_witness(self):
         history=History();history.reset(object());data=fixture()
@@ -130,6 +174,16 @@ class ActualDecoder(unittest.TestCase):
         try:
             source,target,outcome=prime_source(io.BytesIO(self.native),256,path)
             self.assertEqual(outcome,'unavailable');self.assertIsNone(target)
+        finally:server.close()
+
+    def test_vod_socket_distinguishes_a_matching_opening_without_a_prefix(self):
+        path=Path(self.folder.name)/VOD_NAME
+        server=Server(path,[self.history],os.getuid())
+        try:
+            source,target,outcome=prime_source(io.BytesIO(self.raw),256,path,identify=True)
+            self.assertEqual(outcome,'matched')
+            self.assertIsNone(target)
+            self.assertTrue(source.read())
         finally:server.close()
 
     @unittest.skipUnless(hasattr(os,'geteuid') and os.geteuid()==0,'different-UID socket fixture needs root')

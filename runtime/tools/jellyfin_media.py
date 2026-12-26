@@ -497,6 +497,8 @@ class LiveStream:
                     except (TypeError,ValueError):pass
                 if profile and key=='out_time_us':profile.output(value)
             elif line.startswith('progress='):
+                if value in ('continue','end'):
+                    self.progress['progress']=value
                 if profile:self.progress['source_profile']=profile.snapshot()
                 # Diagnostics only. The recorder writes the same file under another
                 # account; failing here must not end the progress this film needs.
@@ -831,6 +833,17 @@ class Resume:
         if self.short>=self.LIMIT or duration and at>=duration-15000:return None
         self.until=self.clock()+self.SECONDS;return at
 
+    def early_eof(self,start_ms,stream):
+        """Recognize a completed remux that stopped well before the item end."""
+        progress=getattr(stream,'progress',{})
+        thread=getattr(stream,'progress_thread',None)
+        if thread:thread.join(timeout=.3)
+        try:sent_ms=int(progress.get('out_time_us') or 0)//1000
+        except (ValueError,TypeError):return False
+        duration_ms=getattr(stream,'duration_ms',0)
+        return (progress.get('progress')=='end' and sent_ms>=1000
+                and start_ms+sent_ms+60_000<duration_ms)
+
     def again(self):
         """True while another attempt is worthwhile."""
         if not self.until or self.clock()>=self.until:return False
@@ -1022,6 +1035,13 @@ class LibraryStream(LiveStream):
                     video_options=['-c:v','copy']
                 if video_options==['-c:v','copy'] and not server_transport and playable_formats.needs_video(sources[0]):
                     video_options=playable_formats.local_video_options()
+            # Keep malformed H.264 access units out of the TS muxer. Its
+            # implicit Annex B conversion aborts the whole stream on one bad
+            # packet. The explicit filter can skip it and resume at the next
+            # decodable picture without transcoding or losing the seek clock.
+            if (video_options == ['-c:v', 'copy'] and
+                    str(playable_formats.video_stream(track_source).get('Codec', '')).lower() == 'h264'):
+                video_options += ['-bsf:v', 'h264_mp4toannexb']
             if not (local or server_transport or getattr(client,'pc_library',False)):
                 from read_ahead import BufferedFile
                 if shared is not None and isinstance(shared,BufferedFile) and shared.again():
@@ -1095,11 +1115,47 @@ class LibraryStream(LiveStream):
             # A server/range/playlist failure can leave FFmpeg with a valid
             # final packet. It must not become a clean natural-end witness.
             raise MediaError('Disc transport did not finish cleanly')
+        if not result:
+            # A broken remux can close stdout before its exit status is ready.
+            # Route it through the existing bounded continuation, not autoplay.
+            process = getattr(self, 'process', None)
+            if getattr(self, 'read_timed_out', False):
+                raise MediaError('Film transport timed out')
+            if process is not None:
+                code = process.poll()
+                if code is None:
+                    try:
+                        code = process.wait(timeout=.3)
+                    except subprocess.TimeoutExpired:
+                        raise MediaError('Film transport stopped producing data')
+                if code:
+                    raise MediaError('Film transport failed')
         return result
 
 
 class MediaGateway:
     opening=None
+    vod_history = None
+
+    def start_vod_preroll(self, data):
+        from native_video_preroll import History, Server, VOD_NAME
+        self.vod_history = History()
+        return Server(data / VOD_NAME, [self.vod_history], os.getuid())
+
+    def capture_vod_start(self, owner):
+            # Keep first GOP if the player skips the IDR.
+        history = self.vod_history
+        if history is None:
+            return None
+        with history.lock:
+            history.reset(owner)
+        def capture(data):
+            with history.lock:
+                if history.epoch is owner and history.end < history.limit:
+                    remaining = history.limit - history.end - len(history.tail)
+                    if remaining:
+                        history.feed(data[:remaining])
+        return capture
 
     def __init__(self, source, ffmpeg, stream_factory=LiveStream):
         self.source, self.ffmpeg, self.stream_factory = source, ffmpeg, stream_factory
@@ -1428,12 +1484,14 @@ class MediaGateway:
                     gateway.slots.release()
                     print('OPENTE3_MEDIA_STATE_ERROR '+type(error).__name__,flush=True)
                     self.send_error(503,'Playback state unavailable');return
+                capture = gateway.capture_vod_start(request_owner) if kind == 'vod' else None
                 first_byte=0;range_requested=False
                 if kind=='vod':
                     wanted=re.fullmatch(r'bytes=(\d{1,15})-(\d{0,15})',(self.headers.get('Range') or '').strip())
                     if wanted:first_byte=int(wanted.group(1));range_requested=True
                 stream, sent = None, False;filler=None
                 autoplay_proof=None
+                retried_early_eof=False
                 byte_count=0;started=time.monotonic();ending='eof'
                 # A paused/buffering firmware player can apply TCP pressure
                 # for longer than 15 seconds. A write timeout here turned
@@ -1499,19 +1557,8 @@ class MediaGateway:
                                     options.pop('shared',None)
                                     if resume.again():continue
                                     raise
-                                if kind=='vod' and not opening_attempt and not byte_count:
-                                    direct=getattr(failed,'direct',None)
-                                    fallback=bool(film and options.pop('like',None) or try_another_way(failed))
-                                    # Some MKV files return a clean zero-byte
-                                    # FFmpeg exit through the byte-range proxy.
-                                    # Force the server conversion path for the
-                                    # next opening even when no read error was
-                                    # reported by the proxy.
-                                    if direct:
-                                        _direct_failures[direct]=time.monotonic()+600
-                                        fallback=True
-                                    if fallback:
-                                        options.pop('shared',None);film=None;continue
+                                if kind=='vod' and not opening_attempt and not byte_count and (film and options.pop('like',None) or try_another_way(failed)):
+                                    options.pop('shared',None);film=None;continue
                                 if kind!='live' or opening_attempt==5 or not gateway.permitted(identity):raise
                                 if isinstance(error,HiddenChannel) or opening_attempt%2:
                                     if not isinstance(error,HiddenChannel):
@@ -1565,13 +1612,20 @@ class MediaGateway:
                             if remaining is not None:
                                 first=first[:remaining]
                                 if not first:break
+                            if capture:
+                                capture(first)
                             if filler:filler.write(first)
                             else:self.wfile.write(first)
                             byte_count+=len(first)
                             if remaining is not None:
                                 remaining-=len(first)
                                 if remaining<=0:break
-                            try:first = stream.read()
+                            try:
+                                first = stream.read()
+                                if (not first and kind=='vod' and not retried_early_eof
+                                        and resume.early_eof(first_byte//VOD_BYTES_PER_MS,stream)):
+                                    retried_early_eof=True
+                                    raise MediaError('Film transport ended early')
                             except MediaError:
                                 at=resume.position(first_byte//VOD_BYTES_PER_MS,stream) if kind=='vod' else None
                                 if at is None:raise
@@ -1679,7 +1733,18 @@ def main():
     gateway = MediaGateway(configured_source(args.jellyfin_mode), args.ffmpeg)
     with ThreadingHTTPServer(('127.0.0.1', args.port), gateway.handler()) as server:
         print(f'OPENTE3_MEDIA_READY port={args.port}', flush=True)
-        server.serve_forever()
+        preroll = None
+        if sys.platform == 'linux':
+            from setup_linux_translation import data_root
+            try:
+                preroll = gateway.start_vod_preroll(data_root())
+            except (OSError, ValueError) as error:
+                print('OPENTE3_VOD_PREROLL_UNAVAILABLE ' + type(error).__name__, flush=True)
+        try:
+            server.serve_forever()
+        finally:
+            if preroll:
+                preroll.close()
 
 
 if __name__ == '__main__':

@@ -87,6 +87,9 @@ int main(void)
     torrent_list_watch(model,2);assert(!timer_calls); /* Disabled until exact firmware guards pass. */
     torrent_refresh_enabled=1;torrent_list_watch(model,2);
     assert(root_calls==2 && timer_calls==1);poll(model);assert(invalidate_calls==1 && finish_calls==1);
+    torrent_list_watch(other_model,3);assert(timer_calls==1);poll(other_model);assert(invalidate_calls==1);
+    put(other_model,80,"{\"mixId\":\"tivo:mx.1610612738\"}");
+    torrent_list_watch(other_model,2);assert(timer_calls==2);
     pending_count=1;poll(model);assert(invalidate_calls==1);pending_count=0;
     minder[56]=1;poll(model);assert(invalidate_calls==1);minder[56]=0;
     bad_table=1;poll(model);assert(invalidate_calls==1);bad_table=0;

@@ -67,7 +67,7 @@ def assemble(source,payload,key,sequence):
     for path in sorted((source/'media-creation-tool/desktop-bundle').rglob('*')):
         if path.is_file():code_hashes['desktop-bundle/'+path.relative_to(source/'media-creation-tool/desktop-bundle').as_posix()]=digest(path)
     fingerprint=hashlib.sha256(json.dumps({'runtime':hashes,'desktop_and_mct':code_hashes},sort_keys=True,separators=(',',':')).encode()).hexdigest()
-    version={'version':'0.1.5+'+fingerprint[:12],'source_fingerprint':fingerprint,'release_sequence':sequence}
+    version={'version':'0.2.0+'+fingerprint[:12],'source_fingerprint':fingerprint,'release_sequence':sequence}
     # No host paths, device identifiers, accounts or runtime configuration in metadata.
     build={name:old[name] for name in ('vhd_sha256','tivoapp_sha256')}
     build.update(version=version['version'],source_hashes=hashes,build_input_hashes=code_hashes,

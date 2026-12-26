@@ -14,6 +14,7 @@ WITNESS=8*PACKET
 LIMIT=2*1024*1024  # Four tuner histories total at most 8 MiB.
 TTL=6.
 NAME='native-video-preroll.sock'
+VOD_NAME='vod-video-preroll.sock'
 REQUEST=struct.Struct('>4sIIQ')
 REPLY=struct.Struct('>4sI')
 
@@ -90,7 +91,7 @@ class History:
             self.pes={pid:offset for pid,offset in self.pes.items() if offset>=floor}
             self.candidates={pid:c for pid,c in self.candidates.items() if c[0]>=floor}
             self.updated=self.clock()
-    def lookup(self,witness,pid):
+    def lookup(self,witness,pid,*,identify=False):
         if len(witness)!=WITNESS or witness[::PACKET]!=b'G'*8:return None
         # Require real video content; repeated null/PAT/clock packets cannot
         # stand in for a media identity, even if they happen to match.
@@ -104,7 +105,7 @@ class History:
             if at<0 or at%PACKET or video.find(witness,at+1)>=0:return None
             absolute=self.end-self.length+positions[at//PACKET]
             starts=[offset for offset,video in self.starts if video==pid and offset<=absolute]
-            if not starts:return None
+            if not starts:return b'' if identify else None
             first=starts[-1]-(self.end-self.length)
             prefix=b''.join(raw[pos:pos+PACKET] for pos in positions if first<=pos<positions[at//PACKET])
             return prefix if len(prefix)<=LIMIT and len(prefix)%PACKET==0 else None
@@ -149,12 +150,13 @@ class Server:
                     if len(recent)==8 and now-recent[0]<1:continue
                     recent.append(now)
                     magic,pid,length,target=REQUEST.unpack(read_exact(connection,REQUEST.size))
-                    if magic!=b'NPR1' or length!=WITNESS or not 0<pid<0x1fff or target>=WRAP:continue
+                    if magic not in (b'NPR1',b'NPR2') or length!=WITNESS or not 0<pid<0x1fff or target>=WRAP:continue
+                    identify=magic==b'NPR2'
                     witness=read_exact(connection,length);matches=[]
                     if video_pts(witness,pid)!=target:continue
                     for history in self.histories:
                         with history.lock:
-                            prefix=history.lookup(witness,pid)
+                            prefix=history.lookup(witness,pid,identify=identify)
                             if prefix is not None:matches.append((history,history.epoch,prefix))
                     # Two tuners with the same source are ambiguous too: do
                     # not select one by channel, PID, index, or token.
@@ -164,7 +166,8 @@ class Server:
                         # A slow local client has the same .15-second bound.
                         with history.lock:
                             if history.epoch is not epoch:prefix=None
-                            connection.sendall(REPLY.pack(b'NPR1',len(prefix) if prefix else 0)+(prefix or b''))
+                            response=b'NPR2' if identify and prefix is not None else b'NPR1'
+                            connection.sendall(REPLY.pack(response,len(prefix) if prefix else 0)+(prefix or b''))
                     else:connection.sendall(REPLY.pack(b'NPR1',0))
                 except (OSError,ValueError,ConnectionError,struct.error):pass
     def close(self):
@@ -174,16 +177,18 @@ class Server:
         except FileNotFoundError:pass
 
 
-def fetch(path,witness,pid,target):
+def fetch(path,witness,pid,target,*,identify=False):
     """One bounded transition query; absence/ambiguity leaves native TS alone."""
     try:
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
             connection.settimeout(.15);connection.connect(str(path))
             _,uid,_=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
             if uid not in (0,os.geteuid()):return None
-            connection.sendall(REQUEST.pack(b'NPR1',pid,len(witness),target)+witness)
+            requested=b'NPR2' if identify else b'NPR1'
+            connection.sendall(REQUEST.pack(requested,pid,len(witness),target)+witness)
             magic,length=REPLY.unpack(read_exact(connection,REPLY.size))
-            if magic!=b'NPR1' or not 0<length<=LIMIT or length%PACKET:return None
+            if magic!=requested or length>LIMIT or length%PACKET:return None
+            if not length:return b'' if identify else None
             prefix=read_exact(connection,length)
             return prefix if prefix[::PACKET]==b'G'*(length//PACKET) else None
     except (OSError,ValueError,ConnectionError,struct.error):return None
@@ -200,7 +205,36 @@ class Source(io.RawIOBase):
         return self.source.read(size)
 
 
-def prime_source(source,pid,path,query=fetch):
+def vod_context(data, *, require_request=True):
+    """The active native VOD generation, shared across seeks in one title."""
+    import json
+    import re
+    data = Path(data)
+    try:
+        view = json.loads((data / 'viewer-session.json').read_text())
+        session = view['session_id']
+        if not view['running'] or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', session):
+            return None
+        active = data / 'linuxfs/sessions' / session / 'run/opente3-vod-active'
+        with active.open() as marker:
+            identity = marker.read(81).strip()
+            stat = os.fstat(marker.fileno())
+        if not identity:
+            return None
+        if require_request:
+            media = json.loads((data / 'jellyfin/current-media.json').read_text())
+            if media['kind'] != 'vod' or media['session'] != session or media['id'] != identity:
+                return None
+        return session,identity,stat.st_dev,stat.st_ino
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def vod_path(data):
+    return Path(data) / VOD_NAME if vod_context(data) else None
+
+
+def prime_source(source,pid,path,query=fetch,*,identify=False):
     """Consume the normal startup probe once and return an exact video prefix.
 
     Original FIFO accounting still goes through source.read. Only this fresh
@@ -226,8 +260,10 @@ def prime_source(source,pid,path,query=fetch):
             if len(witness)==8:break
         if len(witness)==8 or time.monotonic()-began>=.15:break
     if first is None or len(witness)!=8:return Source(source,bytes(buffered)),None,'no-witness'
-    prefix=query(path,b''.join(witness),pid,target)
-    if not prefix:return Source(source,bytes(buffered)),None,'unavailable'
+    options={'identify':True} if identify else {}
+    prefix=query(path,b''.join(witness),pid,target,**options)
+    if not prefix:
+        return Source(source,bytes(buffered)),None,'matched' if identify and prefix==b'' else 'unavailable'
     # Keep the probe's PSI/audio in front of the earlier video references.
     # Otherwise seconds of video-only preroll exhaust FFmpeg's short probe:
     # PyAV selects video alone, or opens AAC without its parser and drops

@@ -161,6 +161,9 @@ class Hardware:
             if action=='receivers':
                 from ir_input import receivers
                 return receivers()
+            if action=='flirc-prepare':
+                from flirc_support import prepare
+                return prepare()
             raise ValueError('Unsupported hardware action')
 
 

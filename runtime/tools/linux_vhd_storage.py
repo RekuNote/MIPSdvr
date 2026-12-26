@@ -23,10 +23,25 @@ class CowDisk:
         self.database.execute("INSERT OR IGNORE INTO metadata VALUES ('source',?)",(identity,));self.database.commit()
         count_started=time.monotonic()
         print('OPENTE3_STORAGE_COUNTING_PAGES',flush=True)
-        self.page_count=self.database.execute('SELECT COUNT(*) FROM pages').fetchone()[0]
+        # Each full 4 KiB overlay block occupies at least one SQLite page
+        # when the database page size is <= 4 KiB. Counting rows on a cold
+        # DVR otherwise reads the entire recording store before mounting.
+        self.page_count_is_bound = False
+        size = self.database.execute('PRAGMA page_size').fetchone()[0]
+        allocated = self.database.execute('PRAGMA page_count').fetchone()[0]
+        if size <= PAGE and 65536 < allocated < self.max_pages:
+            self.page_count = allocated
+            self.page_count_is_bound = True
+        else:
+            self.count_pages()
         print('OPENTE3_STORAGE_OVERLAY_READY pages='+str(self.page_count)+
+              ' upper_bound='+str(int(self.page_count_is_bound))+
               ' count_seconds='+format(time.monotonic()-count_started,'.3f'),flush=True)
         self.read_bytes=0;self.written_bytes=0
+    def count_pages(self):
+        self.page_count = self.database.execute('SELECT COUNT(*) FROM pages').fetchone()[0]
+        self.page_count_is_bound = False
+
     def read(self,offset,length):
         if offset<0 or length<0 or offset+length>self.source.size:raise ValueError('Read outside virtual disk')
         if not length:return b''
@@ -42,6 +57,8 @@ class CowDisk:
         first=offset//PAGE;last=(offset+len(payload)-1)//PAGE
         existing={number:data for number,data in self.database.execute('SELECT number,data FROM pages WHERE number BETWEEN ? AND ?',(first,last))}
         added=last-first+1-len(existing)
+        if self.page_count_is_bound and self.page_count + added > self.max_pages:
+            self.count_pages()
         if self.page_count+added>self.max_pages:raise OSError(errno.ENOSPC,'Private overlay size limit reached')
         with self.database:
             for number in range(first,last+1):
@@ -97,7 +114,8 @@ def main():
     try:FUSE(DiskFiles(),str(args.mount),foreground=True,nothreads=True,allow_other=True,direct_io=True,fsname='OpenTE3-private-VHD')
     finally:
         args.stats.write_text(json.dumps({'source_read_only':True,'read_bytes':disk.read_bytes,'written_bytes':disk.written_bytes,
-                                         'overlay_pages':disk.page_count,'views':views},indent=2))
+                                         'overlay_pages':disk.page_count,'overlay_pages_upper_bound':disk.page_count_is_bound,
+                                         'views':views},indent=2))
         disk.close()
 
 if __name__=='__main__':main()
